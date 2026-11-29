@@ -1026,6 +1026,7 @@ a Coherence-hidden screen with `tab-bar-lines' 0, and restores them on unlock."
                 ((symbol-function 'set-face-background)
                  (lambda (_face color &rest _) (setq fringe-bg color)))
                 ((symbol-function 'set-face-attribute) #'ignore)
+                ((symbol-function 'lispm-auth--page-redraw) #'ignore)
                 ((symbol-function 'redisplay) #'ignore))
         (unwind-protect
             (progn
