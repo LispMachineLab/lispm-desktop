@@ -182,6 +182,9 @@ This is one of `lispm-desktop-platinum-buffer-icon-functions'."
 (defvar lispm-agents-region-action-display-function nil)
 (defvar lispm-agents-default-directory-function nil)
 (defvar lispm-desktop-conversation-modes)
+(defvar lispm-agents-actions-mode)
+(defvar unload-function-defs-list)
+(declare-function internal-delete-indirect-variable "eval.c" (symbol))
 
 (defun lispm-desktop-agent--splash-buffer-p (&optional buffer)
   "Return non-nil when BUFFER is a splash, welcome, or sidebar list buffer."
@@ -255,38 +258,158 @@ This is one of `lispm-desktop-platinum-buffer-icon-functions'."
                                 (max (point-min)
                                      (min (point-max) position))))))))))
 
-;; On the desktop the agents run in its terminals and show in its windows.
-(setq lispm-agents-terminal-make-function #'lispm-desktop-terminal-make
-      lispm-agents-terminal-live-p-function #'lispm-desktop-terminal-live-p
-      lispm-agents-terminal-paste-function #'lispm-desktop-terminal-paste
-      lispm-agents-terminal-send-function #'lispm-desktop-terminal-send
-      lispm-agents-show-function #'lispm-desktop-agent--show
-      lispm-agents-work-display-function #'lispm-desktop-agent--show-work
-      lispm-agents-region-action-prepare-function #'lispm-desktop-agent--prepare-region-action
-      lispm-agents-region-action-display-function #'lispm-desktop-agent--display-region-action
-      lispm-agents-main-window-function #'lispm-desktop-platinum-main-window
-      lispm-agents-default-directory-function #'lispm-desktop-agent--default-directory
-      lispm-agents-confirm-function #'lispm-desktop-agent--confirm
-      lispm-agents-context-display-action '(lispm-desktop-main-area-display-file))
-;; Work views are session-area content.  This is host layout policy: the
-;; Agent list and its optional Office renderer remain ordinary Emacs modes.
-(with-eval-after-load 'lispm-desktop-interface
-  (dolist (mode '(lispm-agents-work-mode lispm-office-mode))
-    (add-to-list 'lispm-desktop-conversation-modes mode)))
-(dolist (mode lispm-desktop-terminal-major-modes)
-  (add-to-list 'lispm-agents-terminal-modes mode))
-;; The servers showing agents Emacs's state stop with their terminals.
-(add-hook 'lispm-desktop-term-exit-functions #'lispm-agents-context-terminal-exited)
-(keymap-set lispm-agents-map "n" #'lispm-desktop-agent-next-waiting)
+(defconst lispm-desktop-ai--callbacks
+  '((lispm-agents-terminal-make-function . lispm-desktop-terminal-make)
+    (lispm-agents-terminal-live-p-function . lispm-desktop-terminal-live-p)
+    (lispm-agents-terminal-paste-function . lispm-desktop-terminal-paste)
+    (lispm-agents-terminal-send-function . lispm-desktop-terminal-send)
+    (lispm-agents-show-function . lispm-desktop-agent--show)
+    (lispm-agents-work-display-function . lispm-desktop-agent--show-work)
+    (lispm-agents-region-action-prepare-function . lispm-desktop-agent--prepare-region-action)
+    (lispm-agents-region-action-display-function . lispm-desktop-agent--display-region-action)
+    (lispm-agents-main-window-function . lispm-desktop-platinum-main-window)
+    (lispm-agents-default-directory-function . lispm-desktop-agent--default-directory)
+    (lispm-agents-confirm-function . lispm-desktop-agent--confirm)
+    (lispm-agents-context-display-action lispm-desktop-main-area-display-file))
+  "Agent interface values owned by the desktop while attached.")
+
+(defvar lispm-desktop-ai--attached nil
+  "Non-nil while the desktop owns its Agent interface bindings.")
+
+(defvar lispm-desktop-ai--presented nil
+  "Non-nil while the desktop owns Agent window labels and global keys.")
+
+(defvar lispm-desktop-ai--release-functions nil
+  "Functions releasing the current attachment's bindings, newest first.")
+
+(defun lispm-desktop-ai--bind (variable value)
+  "Bind VARIABLE's default to VALUE until the desktop detaches.
+Restore its previous default only while VALUE is still installed.
+Buffer-local host overrides remain untouched."
+  (let ((bound (default-boundp variable))
+        (previous (and (default-boundp variable) (default-value variable))))
+    (push (lambda ()
+            (when (and (default-boundp variable) (eq (default-value variable) value))
+              (if bound (set-default variable previous)
+                (with-temp-buffer (makunbound variable)))))
+          lispm-desktop-ai--release-functions)
+    (set-default variable value)))
+
+(defun lispm-desktop-ai--include (variable value)
+  "Include VALUE in VARIABLE's default list until the desktop detaches.
+Pre-existing entries, later additions and buffer-local lists remain untouched."
+  (unless (and (default-boundp variable) (member value (default-value variable)))
+    (let ((bound (default-boundp variable)))
+      (push (lambda ()
+              (when (default-boundp variable)
+                (set-default variable (remove value (default-value variable)))
+                (when (and (not bound) (null (default-value variable)))
+                  (with-temp-buffer (makunbound variable)))))
+            lispm-desktop-ai--release-functions)
+      (set-default variable (cons value (and bound (default-value variable)))))))
+
+(defun lispm-desktop-ai--add-hook (hook function)
+  "Add FUNCTION to HOOK until the desktop detaches, if not present.
+Keep existing hook depths and entries owned by another host."
+  (unless (and (default-boundp hook) (member function (default-value hook)))
+    (let ((bound (default-boundp hook)))
+      (push (lambda ()
+              ;; Hook APIs infer LOCAL when the current buffer has a local
+              ;; hook without t, even when their LOCAL argument is nil.
+              (with-temp-buffer (remove-hook hook function))
+              (when (and (not bound) (null (default-value hook)))
+                (with-temp-buffer (makunbound hook))))
+            lispm-desktop-ai--release-functions)
+      (with-temp-buffer (add-hook hook function)))))
+
+(defun lispm-desktop-ai--bind-key (map key command)
+  "Bind KEY in MAP to COMMAND until the desktop detaches.
+Restore the previous binding unless another host has replaced COMMAND."
+  (let ((previous (keymap-lookup map key)))
+    (keymap-set map key command)
+    (push (lambda ()
+            (when (eq (keymap-lookup map key) command)
+              (keymap-set map key previous)))
+          lispm-desktop-ai--release-functions)))
+
+(defun lispm-desktop-ai-uninstall ()
+  "Detach the desktop's Agent interface, preserving later host changes.
+Only bindings and list entries installed by this attachment are released."
+  (let ((releases lispm-desktop-ai--release-functions)
+        first-error)
+    (setq lispm-desktop-ai--attached nil
+          lispm-desktop-ai--presented nil
+          lispm-desktop-ai--release-functions nil)
+    (dolist (release releases)
+      (condition-case err (funcall release)
+        (error (unless first-error (setq first-error err)))))
+    (when first-error (signal (car first-error) (cdr first-error)))))
+
+(defun lispm-desktop-ai-install ()
+  "Attach the desktop's Agent interface once, with its terminal ready.
+Loading this library alone does not change the Agent host bindings."
+  (unless lispm-desktop-ai--attached
+    (require 'lispm-desktop-term)
+    (require 'lispm-desktop-interface)
+    (require 'lispm-desktop-sidebar)
+    (let (complete)
+      (unwind-protect
+          (progn
+            (pcase-dolist (`(,variable . ,value) lispm-desktop-ai--callbacks)
+              (lispm-desktop-ai--bind variable value))
+            (dolist (mode lispm-desktop-terminal-major-modes)
+              (lispm-desktop-ai--include 'lispm-agents-terminal-modes mode))
+            (dolist (mode '(lispm-agents-work-mode lispm-office-mode))
+              (lispm-desktop-ai--include 'lispm-desktop-conversation-modes mode))
+            (lispm-desktop-ai--add-hook 'lispm-desktop-term-exit-functions
+                                        #'lispm-agents-context-terminal-exited)
+            (lispm-desktop-ai--bind-key (default-value 'lispm-agents-map)
+                                        "n" #'lispm-desktop-agent-next-waiting)
+            (setq lispm-desktop-ai--attached t complete t))
+        (unless complete (lispm-desktop-ai-uninstall))))))
+
+(defun lispm-desktop-ai-unload-function ()
+  "Release the Agent interface before this library is unloaded."
+  (lispm-desktop-ai-uninstall)
+  ;; Standard unloading visits variable aliases as variables: it kills the
+  ;; Agent target's buffer-local values before unlinking the alias.  Emacs 30
+  ;; also unbinds the target default and has no safe unlink primitive, so its
+  ;; obsolete compatibility aliases must remain after this library unloads.
+  (when (boundp 'unload-function-defs-list)
+    (setq unload-function-defs-list
+          (seq-remove
+           (lambda (definition)
+             (when (and (symbolp definition)
+                        (not (eq definition (indirect-variable definition))))
+               (when (fboundp 'internal-delete-indirect-variable)
+                 (internal-delete-indirect-variable definition))
+               t))
+           unload-function-defs-list)))
+  nil)
 
 (defun lispm-desktop-setup-ai ()
-  "Set up the editor's agents: their windows wear the agent's mark and
-the session's title, and \\`C-c a' holds their commands."
-  (add-hook 'lispm-desktop-platinum-buffer-icon-functions #'lispm-desktop-agent--buffer-icon)
-  (add-hook 'lispm-desktop-platinum-buffer-title-functions #'lispm-agents-buffer-label)
-  (keymap-global-set "C-c a" lispm-agents-map)
-  (when (fboundp 'lispm-agents-actions-mode)
-    (lispm-agents-actions-mode 1)))
+  "Attach Agent window labels and global commands to the desktop.
+Focus uses `lispm-desktop-ai-install' without these presentation bindings."
+  (lispm-desktop-ai-install)
+  (unless lispm-desktop-ai--presented
+    (let (complete)
+      (unwind-protect
+          (progn
+            (lispm-desktop-ai--add-hook 'lispm-desktop-platinum-buffer-icon-functions
+                                        #'lispm-desktop-agent--buffer-icon)
+            (lispm-desktop-ai--add-hook 'lispm-desktop-platinum-buffer-title-functions
+                                        #'lispm-agents-buffer-label)
+            (lispm-desktop-ai--bind-key (current-global-map) "C-c a"
+                                        (default-value 'lispm-agents-map))
+            (when (and (fboundp 'lispm-agents-actions-mode)
+                       (not (bound-and-true-p lispm-agents-actions-mode)))
+              (push (lambda ()
+                      (when (bound-and-true-p lispm-agents-actions-mode)
+                        (lispm-agents-actions-mode -1)))
+                    lispm-desktop-ai--release-functions)
+              (lispm-agents-actions-mode 1))
+            (setq lispm-desktop-ai--presented t complete t))
+        (unless complete (lispm-desktop-ai-uninstall))))))
 
 ;;;; Names of old
 
@@ -324,8 +447,9 @@ the session's title, and \\`C-c a' holds their commands."
      sessions-changed-hook sessions-list sessions-snapshot show state-file
      terminal-agent title-width toggle-archive-session transcript-head-bytes
      transcript-tail-bytes undefine uuid))
-  "Names LispM Agent gave what moved there: (FROM TO NAME...), FROM and TO
-prefixes, NAME the rest.  Each FROM NAME stays, obsolete, for TO NAME.")
+  "Names LispM Agent gave what moved there, as (FROM TO NAME...) entries.
+FROM and TO are prefixes, NAME the rest.  Each FROM NAME stays,
+obsolete, for TO NAME.")
 
 (cl-defstruct (lispm-desktop-agent-mcp (:include lispm-agents-mcp) (:constructor nil))
   "Obsolete: `lispm-agents-mcp', for agents that include it by its old name.")

@@ -91,11 +91,11 @@
 (declare-function lispm-character-generate-avatar "lispm-characters" (character &optional prompt callback))
 (declare-function lispm-character-conversations "lispm-characters" (character))
 (declare-function lispm-character-days "lispm-characters" (character &optional count))
-(declare-function lispm-skills--find "lispm-skills" (name &optional agent))
-(declare-function lispm-skills--index "lispm-skills" (skill))
-(declare-function lispm-skills--text "lispm-skills" (file))
-(declare-function lispm-memory--entries "lispm-memory" (buffer))
-(declare-function lispm-memory--visit "lispm-memory" (file header &optional to-change))
+(declare-function lispm-skills-find "lispm-skills-core" (name agent))
+(declare-function lispm-skills-index "lispm-skills" (skill))
+(declare-function lispm-skills-text "lispm-skills" (file))
+(declare-function lispm-memory-entries "lispm-memory" (buffer))
+(declare-function lispm-memory-visit "lispm-memory" (file header &optional to-change))
 (declare-function lispm-desktop-app-ui-define "lispm-desktop-app-ui" (key &rest properties))
 (declare-function lispm-desktop-app-ui-menus "lispm-desktop-app-ui" (app))
 (declare-function lispm-desktop-finder-folder-changed "lispm-desktop-finder" (key))
@@ -536,14 +536,14 @@ group box's sides; THIN makes it a gap of a few pixels."
 (defun lispm-desktop-characters--skill-info (character)
   "Return (:file FILE :summary TEXT :tools LIST) for CHARACTER's skill, or nil."
   (when-let* ((name (lispm-character-skill character))
-              (skill (and (fboundp 'lispm-skills--find) (ignore-errors (lispm-skills--find name))))
+              (skill (and (fboundp 'lispm-skills-find) (ignore-errors (lispm-skills-find name nil))))
               (file (plist-get skill :file)))
-    (let* ((raw (and (fboundp 'lispm-skills--text) (ignore-errors (lispm-skills--text file))))
+    (let* ((raw (and (fboundp 'lispm-skills-text) (ignore-errors (lispm-skills-text file))))
            (body (and raw (string-trim (replace-regexp-in-string
                                         "\\`\\(?:#\\+.*\n\\)+" ""
                                         (car (split-string raw "^\\* "))))))
-           (tools (and (fboundp 'lispm-skills--index)
-                       (ignore-errors (mapcar #'car (plist-get (lispm-skills--index skill) :tools))))))
+           (tools (and (fboundp 'lispm-skills-index)
+                       (ignore-errors (mapcar #'car (plist-get (lispm-skills-index skill) :tools))))))
       (list :file file
             :summary (or (and body (not (string-empty-p body)) body)
                          (plist-get skill :description))
@@ -551,7 +551,7 @@ group box's sides; THIN makes it a gap of a few pixels."
 
 (defun lispm-desktop-characters--memories (character)
   "Personal memory entries of CHARACTER from its memory.org, as plists."
-  (when (and (fboundp 'lispm-character-directory) (fboundp 'lispm-memory--entries))
+  (when (and (fboundp 'lispm-character-directory) (fboundp 'lispm-memory-entries))
     (let ((file (expand-file-name "memory.org"
                                   (lispm-character-directory (lispm-character-name character)))))
       (when (file-readable-p file)
@@ -559,7 +559,7 @@ group box's sides; THIN makes it a gap of a few pixels."
           (insert-file-contents file)
           (delay-mode-hooks (org-mode))
           (mapcar (lambda (entry) (plist-put entry :file file))
-                  (ignore-errors (lispm-memory--entries (current-buffer)))))))))
+                  (ignore-errors (lispm-memory-entries (current-buffer)))))))))
 
 (defun lispm-desktop-characters--tab-keymap (tab)
   "Keymap selecting TAB on click or Return."

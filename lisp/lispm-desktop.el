@@ -371,6 +371,7 @@ are set up as there; then the first frame becomes the terminal, see
   (lispm-desktop-setup-i18n)
   (lispm-desktop-setup-langs)
   (lispm-desktop-assistant-progress 2 3 "Finishing setup")
+  (lispm-desktop-ai-install)
   (lispm-desktop-form-setup)
   (condition-case err
       (lispm-desktop-setup-lispm)

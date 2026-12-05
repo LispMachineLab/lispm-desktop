@@ -37,8 +37,12 @@ test:
 	  -l test/lispm-desktop-app-manager-test.el \
 	  -l test/lispm-desktop-auth-test.el \
 	  -l test/lispm-desktop-documents-test.el \
+	  -l test/lispm-desktop-ai-lifecycle-test.el \
+	  -l test/lispm-desktop-request-context-test.el \
+	  -l test/lispm-desktop-agent-api-test.el \
 	  -f ert-run-tests-batch-and-exit
 	EMACS="$(EMACS)" sh test/install-update-safety.sh
+	sh test/compile-isolation.sh
 
 # The messages each catalog of i18n/ lacks, and those it holds that the code
 # no longer gives; the tests fail on either.
@@ -47,12 +51,17 @@ i18n:
 	  -L lisp -L $(LISPM_UI) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -l test/lispm-desktop-test.el \
 	  -f lispm-desktop-test-report-catalogs
 
-# A check: the .elc files are removed again, as they would shadow the
-# sources of a checkout Emacs loads from.
+# Compile into a temporary directory: checking Desktop must not replace or
+# remove bytecode belonging to this checkout or any of its dependencies.
 compile:
-	$(EMACS) -Q --batch --eval '(package-initialize)' --eval '(setq byte-compile-error-on-warn t)' -L lisp -L $(LISPM_UI) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) \
-	  -f batch-byte-compile lisp/*.el bench/*.el; \
-	status=$$?; rm -f lisp/*.elc bench/*.elc $(LISPM_UI)/*.elc $(LISPM_BROWSER)/*.elc $(LISPM_AGENT)/*.elc; exit $$status
+	@compile_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/lispm-desktop-compile.XXXXXX") || exit 1; \
+	trap 'rm -rf "$$compile_dir"' 0; \
+	trap 'exit 130' INT; trap 'exit 143' TERM; \
+	LISPM_DESKTOP_COMPILE_DIRECTORY="$$compile_dir" $(EMACS) -Q --batch \
+	  --eval '(package-initialize)' --eval '(setq byte-compile-error-on-warn t)' \
+	  --eval '(setq byte-compile-dest-file-function (lambda (file) (expand-file-name (concat (secure-hash (quote sha256) file) ".elc") (getenv "LISPM_DESKTOP_COMPILE_DIRECTORY"))))' \
+	  -L lisp -L $(LISPM_UI) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) \
+	  -f batch-byte-compile lisp/*.el bench/*.el
 
 bench:
 	python3 scripts/bench-frp-csp.py --emacs $(EMACS) --repeats $(BENCH_REPEATS) \
