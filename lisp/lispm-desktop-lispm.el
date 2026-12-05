@@ -87,7 +87,7 @@
 (declare-function lispm-system-agent-p "lispm-bar" (agent))
 (declare-function lispm-bar-open-p "lispm-bar" ())
 (declare-function lispm-desktop-genera--look-p "lispm-desktop-genera" (&optional look))
-(defvar lispm-bar--asked)
+(defvar lispm-bar-asked)
 (defvar lispm-bar-entrypoint nil)
 (defvar lispm-system-prompt-functions)
 (defvar lispm-request-context-functions nil)
@@ -96,6 +96,7 @@
 (defvar lispm-desktop-finder--directory)
 (declare-function lispm-agent-status-record "lispm-runtime" (agent))
 (declare-function lispm-tell "lispm-turns" (agent text &rest args))
+(declare-function lispm-request-source "lispm-turns" (agent))
 (declare-function lispm-stop-at-condition "lispm-conditions" (agent))
 (declare-function lispm-chat-schedule "lispm-chat-view" (agent))
 (declare-function lispm-read-role "lispm" (prompt))
@@ -557,27 +558,33 @@ Panels and its App Store, `lispm-desktop-skill-directory'."
     (format "%s (%S, app: %s%s%s)"
             id title app (or finder-detail "") (or rolled ""))))
 
+(defun lispm-desktop-lispm--request-source (agent genera-p)
+  "Return AGENT's request source, with a fallback for older Agent versions.
+GENERA-P identifies the current look for the legacy Listener inference."
+  (if (fboundp 'lispm-request-source)
+      (lispm-request-source agent)
+    (let* ((asked (bound-and-true-p lispm-bar-asked))
+           (entry-id (and (fboundp 'lispm-agent-entry)
+                          (plist-get (ignore-errors (funcall 'lispm-agent-entry agent)) :id)))
+           (from-bar-ask (and asked entry-id (equal entry-id (cdr asked)))))
+      (cond
+       ((and from-bar-ask
+             (or (eq lispm-bar-entrypoint 'genera-listener)
+                 (and (null lispm-bar-entrypoint) genera-p
+                      (bound-and-true-p lispm-desktop-genera--listener-ai-active))))
+        'genera-listener)
+       ((or from-bar-ask (and (fboundp 'lispm-bar-open-p) (lispm-bar-open-p)))
+        'bar)))))
+
 (defun lispm-desktop-lispm--active-surface (agent system-p genera-p in-focus)
-  "Describe the active interaction surface for AGENT."
-  (let* ((entry-id (and (fboundp 'lispm-agent-entry)
-                        (plist-get (ignore-errors (funcall 'lispm-agent-entry agent)) :id)))
-         (from-bar-ask (and system-p
-                            (bound-and-true-p lispm-bar--asked)
-                            entry-id
-                            (equal entry-id (cdr lispm-bar--asked)))))
+  "Describe the interaction surface of AGENT's current request."
+  (let ((source (and system-p (lispm-desktop-lispm--request-source agent genera-p))))
     (cond
-     ((and system-p
-           from-bar-ask
-           (or (eq (bound-and-true-p lispm-bar-entrypoint) 'genera-listener)
-               (and (null (bound-and-true-p lispm-bar-entrypoint))
-                    genera-p
-                    (bound-and-true-p lispm-desktop-genera--listener-ai-active))))
+     ((eq source 'genera-listener)
       (concat
        "Active surface: Dynamic Lisp Listener 1 (\"Command: █\" prompt at the bottom of the Open Genera 2.0 screen; there is NO top LispM bar in the genera look, and this is NOT a separate chat window).\n"
        "Listener dispatch rules: Typing at \"Command: █\" and pressing Return first matches built-in Genera commands (e.g. \"Home\", \"Emacs\", \"Browser\", \"Applications\", \"App Store\", \"Control Panels\", \"Focus Mode\", \"Help Commands\", \"Clear\"), evaluates \"(...)\" S-expressions locally as Emacs Lisp, and routes other inputs to you (LispM). Your reply streams inline directly above \"Command: █\"."))
-     ((and system-p
-           (or (and (fboundp 'lispm-bar-open-p) (lispm-bar-open-p))
-               from-bar-ask))
+     ((eq source 'bar)
       "Active surface: LispM Bar (one-line popup field with compact reply panel).")
      (in-focus
       "Active surface: Focus Mode (LispM full-frame keyboard terminal with *LispM Sessions* on the left, active chat listener on the right, and who-line at the bottom).")

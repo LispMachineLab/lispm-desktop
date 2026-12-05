@@ -36,6 +36,10 @@
 (cl-letf (((symbol-function 'lispm-desktop-deps--requirements) #'ignore))
   (require 'lispm-desktop))
 
+;; Integration tests exercise the installed host adapter.  Requiring its
+;; definitions alone leaves an independent Agent's defaults unchanged.
+(lispm-desktop-ai-install)
+
 ;; LispM Agent's terminal, which the desktop enters; bound by tests.
 (defvar lispm-terminal-mode)
 (defvar lispm-terminal-mode-hook)
@@ -17493,7 +17497,8 @@ once the turn that asked is over and saved: then only, and once."
   '(lispm-desktop-setup-proxy lispm-desktop-setup-common-packages lispm-desktop-setup-clipboard
     lispm-desktop-setup-keymapping lispm-desktop-setup-plain-interface lispm-desktop-setup-update
     lispm-desktop-setup-emacs lispm-desktop-setup-startup lispm-desktop-setup-i18n
-    lispm-desktop-setup-langs lispm-desktop-form-setup lispm-desktop-setup-lispm
+    lispm-desktop-setup-langs lispm-desktop-ai-install
+    lispm-desktop-form-setup lispm-desktop-setup-lispm
     lispm-desktop-store-startup lispm-desktop-setup-kernel)
   "What LispM's terminal sets up, in its order.")
 
@@ -17512,6 +17517,8 @@ once the turn that asked is over and saved: then only, and once."
       (fset step (lambda (&rest _) (push step steps) (eq step 'lispm-desktop--first-start))))
     (unwind-protect
         (cl-letf (((symbol-function 'lispm-desktop-setup-start-as) (lambda () as))
+                  ((symbol-function 'lispm-desktop-auth-prepare) #'ignore)
+                  ((symbol-function 'lispm-desktop-auth-start-lispm) #'ignore)
                   ((symbol-function 'add-variable-watcher) #'ignore))
           (lispm-desktop-setup))
       (pcase-dolist (`(,step . ,definition) saved)
@@ -17534,6 +17541,7 @@ frame.  The desktop sets up all it did, and opens no terminal."
     ;; The desktop's interface and Store setup call these steps themselves.
     (should (equal (seq-difference (seq-difference lispm-desktop-test--terminal-setup
                                                   '(lispm-desktop-setup-plain-interface
+                                                    lispm-desktop-ai-install
                                                     lispm-desktop-store-startup))
                                    steps)
                    nil))
@@ -20488,7 +20496,7 @@ application items."
               ((symbol-function 'lispm-bar-ask)
                (lambda (req &optional text)
                  (push (cons req text) asked-inputs)
-                 (setq lispm-bar--asked (cons (or text req) "turn-1")))))
+                 (setq lispm-bar-asked (cons (or text req) "turn-1")))))
       (should (lispm-desktop-genera-agent-ready-p))
       ;; S-expression still evaluates locally without calling AI.
       (lispm-desktop-genera-command "(* 6 7)")
@@ -20527,7 +20535,7 @@ application items."
         (lispm-bar--found nil)
         (lispm-bar--choice 0)
         (lispm-bar--evaluated nil)
-        (lispm-bar--asked nil)
+        (lispm-bar-asked nil)
         (lispm-bar--reply nil))
     (lispm-bar-ready-p)
     (lispm-bar-gather)
@@ -20629,9 +20637,11 @@ empty Return behavior at `Command: █', and AI scenario introspection."
           (should-not prompted)))
       ;; 5. AI scenario introspection accurately reports `Dynamic Lisp Listener 1',
       ;;    `genera' look, and recent Listener Command history.
-      (dlet ((lispm-bar--asked '("why home" . "entry-42"))
+      (dlet ((lispm-bar-asked '("why home" . "entry-42"))
              (lispm-bar-entrypoint 'genera-listener))
         (cl-letf (((symbol-function 'lispm-system-agent-p) #'always)
+                  ((symbol-function 'lispm-request-source)
+                   (lambda (_a) 'genera-listener))
                   ((symbol-function 'lispm-agent-entry)
                    (lambda (_a) '(:id "entry-42"))))
           (let ((ctx (lispm-desktop-lispm--request-context 'fake-system-agent)))
@@ -20641,14 +20651,16 @@ empty Return behavior at `Command: █', and AI scenario introspection."
             (should (string-search "(\"Home\" \"hi\")" ctx)))))
       ;; 6. Asking from LispM Bar (`lispm-bar-entrypoint' = `bar') or from the
       ;;    session buffer (different `entry-id') does not misreport Listener.
-      (dlet ((lispm-bar--asked '("from bar" . "entry-43"))
+      (dlet ((lispm-bar-asked '("from bar" . "entry-43"))
              (lispm-bar-entrypoint 'bar))
         (cl-letf (((symbol-function 'lispm-system-agent-p) #'always)
+                  ((symbol-function 'lispm-request-source) (lambda (_a) 'bar))
                   ((symbol-function 'lispm-agent-entry)
                    (lambda (_a) '(:id "entry-43"))))
           (let ((ctx (lispm-desktop-lispm--request-context 'fake-system-agent)))
             (should (string-search "Active surface: LispM Bar" ctx))))
         (cl-letf (((symbol-function 'lispm-system-agent-p) #'always)
+                  ((symbol-function 'lispm-request-source) (lambda (_a) nil))
                   ((symbol-function 'lispm-agent-entry)
                    (lambda (_a) '(:id "entry-99"))))
           (let ((ctx (lispm-desktop-lispm--request-context 'fake-system-agent)))
