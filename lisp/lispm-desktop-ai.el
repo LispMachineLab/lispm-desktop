@@ -183,6 +183,8 @@ This is one of `lispm-desktop-platinum-buffer-icon-functions'."
 (defvar lispm-agents-default-directory-function nil)
 (defvar lispm-desktop-conversation-modes)
 (defvar lispm-agents-actions-mode)
+(defvar unload-function-defs-list)
+(declare-function internal-delete-indirect-variable "eval.c" (symbol))
 
 (defun lispm-desktop-agent--splash-buffer-p (&optional buffer)
   "Return non-nil when BUFFER is a splash, welcome, or sidebar list buffer."
@@ -281,40 +283,44 @@ This is one of `lispm-desktop-platinum-buffer-icon-functions'."
   "Functions releasing the current attachment's bindings, newest first.")
 
 (defun lispm-desktop-ai--bind (variable value)
-  "Bind VARIABLE to VALUE until the desktop detaches.
-Restore its previous value only while VALUE is still installed."
-  (let ((bound (boundp variable))
-        (previous (and (boundp variable) (symbol-value variable))))
+  "Bind VARIABLE's default to VALUE until the desktop detaches.
+Restore its previous default only while VALUE is still installed.
+Buffer-local host overrides remain untouched."
+  (let ((bound (default-boundp variable))
+        (previous (and (default-boundp variable) (default-value variable))))
     (push (lambda ()
-            (when (and (boundp variable) (eq (symbol-value variable) value))
-              (if bound (set variable previous) (makunbound variable))))
+            (when (and (default-boundp variable) (eq (default-value variable) value))
+              (if bound (set-default variable previous)
+                (with-temp-buffer (makunbound variable)))))
           lispm-desktop-ai--release-functions)
-    (set variable value)))
+    (set-default variable value)))
 
 (defun lispm-desktop-ai--include (variable value)
-  "Include VALUE in list VARIABLE until the desktop detaches.
-Pre-existing entries and other entries added later remain untouched."
-  (unless (and (boundp variable) (member value (symbol-value variable)))
-    (let ((bound (boundp variable)))
+  "Include VALUE in VARIABLE's default list until the desktop detaches.
+Pre-existing entries, later additions and buffer-local lists remain untouched."
+  (unless (and (default-boundp variable) (member value (default-value variable)))
+    (let ((bound (default-boundp variable)))
       (push (lambda ()
-              (when (boundp variable)
-                (set variable (remove value (symbol-value variable)))
-                (when (and (not bound) (null (symbol-value variable)))
-                  (makunbound variable))))
+              (when (default-boundp variable)
+                (set-default variable (remove value (default-value variable)))
+                (when (and (not bound) (null (default-value variable)))
+                  (with-temp-buffer (makunbound variable)))))
             lispm-desktop-ai--release-functions)
-      (set variable (cons value (and bound (symbol-value variable)))))))
+      (set-default variable (cons value (and bound (default-value variable)))))))
 
 (defun lispm-desktop-ai--add-hook (hook function)
   "Add FUNCTION to HOOK until the desktop detaches, if not present.
 Keep existing hook depths and entries owned by another host."
-  (unless (and (boundp hook) (member function (symbol-value hook)))
-    (let ((bound (boundp hook)))
+  (unless (and (default-boundp hook) (member function (default-value hook)))
+    (let ((bound (default-boundp hook)))
       (push (lambda ()
-              (remove-hook hook function)
-              (when (and (not bound) (null (symbol-value hook)))
-                (makunbound hook)))
+              ;; Hook APIs infer LOCAL when the current buffer has a local
+              ;; hook without t, even when their LOCAL argument is nil.
+              (with-temp-buffer (remove-hook hook function))
+              (when (and (not bound) (null (default-value hook)))
+                (with-temp-buffer (makunbound hook))))
             lispm-desktop-ai--release-functions)
-      (add-hook hook function))))
+      (with-temp-buffer (add-hook hook function)))))
 
 (defun lispm-desktop-ai--bind-key (map key command)
   "Bind KEY in MAP to COMMAND until the desktop detaches.
@@ -357,13 +363,28 @@ Loading this library alone does not change the Agent host bindings."
               (lispm-desktop-ai--include 'lispm-desktop-conversation-modes mode))
             (lispm-desktop-ai--add-hook 'lispm-desktop-term-exit-functions
                                         #'lispm-agents-context-terminal-exited)
-            (lispm-desktop-ai--bind-key lispm-agents-map "n" #'lispm-desktop-agent-next-waiting)
+            (lispm-desktop-ai--bind-key (default-value 'lispm-agents-map)
+                                        "n" #'lispm-desktop-agent-next-waiting)
             (setq lispm-desktop-ai--attached t complete t))
         (unless complete (lispm-desktop-ai-uninstall))))))
 
 (defun lispm-desktop-ai-unload-function ()
   "Release the Agent interface before this library is unloaded."
   (lispm-desktop-ai-uninstall)
+  ;; Standard unloading visits variable aliases as variables: it kills the
+  ;; Agent target's buffer-local values before unlinking the alias.  Emacs 30
+  ;; also unbinds the target default and has no safe unlink primitive, so its
+  ;; obsolete compatibility aliases must remain after this library unloads.
+  (when (boundp 'unload-function-defs-list)
+    (setq unload-function-defs-list
+          (seq-remove
+           (lambda (definition)
+             (when (and (symbolp definition)
+                        (not (eq definition (indirect-variable definition))))
+               (when (fboundp 'internal-delete-indirect-variable)
+                 (internal-delete-indirect-variable definition))
+               t))
+           unload-function-defs-list)))
   nil)
 
 (defun lispm-desktop-setup-ai ()
@@ -378,7 +399,8 @@ Focus uses `lispm-desktop-ai-install' without these presentation bindings."
                                         #'lispm-desktop-agent--buffer-icon)
             (lispm-desktop-ai--add-hook 'lispm-desktop-platinum-buffer-title-functions
                                         #'lispm-agents-buffer-label)
-            (lispm-desktop-ai--bind-key (current-global-map) "C-c a" lispm-agents-map)
+            (lispm-desktop-ai--bind-key (current-global-map) "C-c a"
+                                        (default-value 'lispm-agents-map))
             (when (and (fboundp 'lispm-agents-actions-mode)
                        (not (bound-and-true-p lispm-agents-actions-mode)))
               (push (lambda ()

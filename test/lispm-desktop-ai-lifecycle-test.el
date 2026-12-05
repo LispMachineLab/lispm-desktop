@@ -111,6 +111,63 @@
         (should (eq (keymap-lookup lispm-agents-map "n") #'ignore))
         (should (eq (keymap-lookup (current-global-map) "C-c a") #'ignore))))))
 
+(ert-deftest lispm-desktop-ai-lifecycle-keeps-buffer-local-host-overrides ()
+  (lispm-desktop-ai-lifecycle-test--fresh
+   '(progn
+      (require 'lispm-desktop-ai)
+      (require 'lispm-desktop-term)
+      (require 'lispm-desktop-interface)
+      (setq lispm-agents-show-function #'ignore
+            lispm-desktop-term-exit-functions '(lispm-agents-context-terminal-exited))
+      (let ((owner (generate-new-buffer " *local host*"))
+            (other (generate-new-buffer " *detaching host*"))
+            (modes (copy-sequence lispm-agents-terminal-modes))
+            (global-map (default-value 'lispm-agents-map)))
+        (unwind-protect
+            (progn
+              (with-current-buffer owner
+                (setq-local lispm-agents-show-function #'forward-char)
+                (setq-local lispm-agents-terminal-modes '(local-terminal-mode))
+                (setq-local lispm-desktop-conversation-modes '(local-conversation-mode))
+                (setq-local lispm-desktop-term-exit-functions '(ignore t))
+                (setq-local lispm-desktop-platinum-buffer-icon-functions
+                            '(lispm-desktop-agent--buffer-icon t))
+                (setq-local lispm-agents-map (make-sparse-keymap))
+                (keymap-set lispm-agents-map "n" #'forward-char)
+                (lispm-desktop-setup-ai)
+                (should (eq lispm-agents-show-function #'forward-char))
+                (should (equal lispm-agents-terminal-modes '(local-terminal-mode)))
+                (should (equal lispm-desktop-conversation-modes '(local-conversation-mode)))
+                (should (equal lispm-desktop-term-exit-functions '(ignore t)))
+                (should (eq (keymap-lookup lispm-agents-map "n") #'forward-char)))
+              (should (eq (default-value 'lispm-agents-show-function)
+                          #'lispm-desktop-agent--show))
+              (should (eq (keymap-lookup (current-global-map) "C-c a") global-map))
+              (should (memq #'lispm-desktop-agent--buffer-icon
+                            (default-value 'lispm-desktop-platinum-buffer-icon-functions)))
+              (with-current-buffer other
+                (setq-local lispm-agents-show-function #'backward-char)
+                (setq-local lispm-desktop-term-exit-functions '(local-handler t))
+                (lispm-desktop-ai-uninstall)
+                (should (eq lispm-agents-show-function #'backward-char))
+                (should (equal lispm-desktop-term-exit-functions '(local-handler t))))
+              (should (eq (default-value 'lispm-agents-show-function) #'ignore))
+              (should (equal (default-value 'lispm-agents-terminal-modes) modes))
+              (should (equal (default-value 'lispm-desktop-term-exit-functions)
+                             '(lispm-agents-context-terminal-exited)))
+              (should-not (memq #'lispm-desktop-agent--buffer-icon
+                               (default-value 'lispm-desktop-platinum-buffer-icon-functions)))
+              (with-current-buffer owner (lispm-desktop-ai-install))
+              (with-current-buffer other (unload-feature 'lispm-desktop-ai t))
+              (should (eq (default-value 'lispm-agents-show-function) #'ignore))
+              (with-current-buffer owner
+                (should (eq lispm-agents-show-function #'forward-char))
+                (should (equal lispm-agents-terminal-modes '(local-terminal-mode)))
+                (should (local-variable-p 'lispm-agents-map))
+                (should (eq (keymap-lookup lispm-agents-map "n") #'forward-char))))
+          (kill-buffer owner)
+          (kill-buffer other))))))
+
 (ert-deftest lispm-desktop-ai-lifecycle-unload-restores-working-callbacks ()
   (lispm-desktop-ai-lifecycle-test--fresh
    '(progn
@@ -126,6 +183,59 @@
         (should (fboundp lispm-agents-terminal-make-function))
         (should-not (eq (keymap-lookup lispm-agents-map "n")
                         'lispm-desktop-agent-next-waiting))))))
+
+(ert-deftest lispm-desktop-ai-lifecycle-emacs30-alias-unload-preserves-agent ()
+  (lispm-desktop-ai-lifecycle-test--fresh
+   '(progn
+      (require 'lispm-desktop-ai)
+      (require 'loadhist)
+      (let ((map lispm-agents-map)
+            (original-makunbound (symbol-function 'makunbound)))
+        (with-temp-buffer
+          (setq-local lispm-agents-buffer-session-id "local-session")
+          (lispm-desktop-ai-install)
+          ;; Emacs 30 lacks the unlink primitive, and makunbound follows an
+          ;; alias to its target.  Emulate both facts on newer test runtimes.
+          (cl-letf (((symbol-function 'internal-delete-indirect-variable) nil)
+                    ((symbol-function 'makunbound)
+                     (lambda (variable)
+                       (funcall original-makunbound (indirect-variable variable)))))
+            (unload-feature 'lispm-desktop-ai t))
+          (should (eq map lispm-agents-map))
+          (should (equal lispm-agents-buffer-session-id "local-session"))
+          (should (local-variable-p 'lispm-agents-buffer-session-id))
+          (should (eq (indirect-variable 'lispm-desktop-agent-map) 'lispm-agents-map))
+          (should-not (featurep 'lispm-desktop-ai)))))))
+
+(ert-deftest lispm-desktop-ai-lifecycle-void-defaults-keep-local-overrides ()
+  (lispm-desktop-ai-lifecycle-test--fresh
+   '(progn
+      (require 'lispm-desktop-ai)
+      (let ((variable (make-symbol "unbound-callback"))
+            (modes (make-symbol "unbound-modes"))
+            (hook (make-symbol "unbound-hook")))
+        (with-temp-buffer
+          (let ((owner (current-buffer)))
+            (set (make-local-variable variable) 'local-owner)
+            (set (make-local-variable modes) '(owner-mode))
+            (set (make-local-variable hook) '(owner-handler))
+            (lispm-desktop-ai--bind variable #'ignore)
+            (lispm-desktop-ai--include modes 'desktop-mode)
+            (lispm-desktop-ai--add-hook hook #'ignore)
+            (with-temp-buffer
+              (set (make-local-variable variable) 'local-other)
+              (set (make-local-variable modes) '(other-mode))
+              (set (make-local-variable hook) '(other-handler))
+              (lispm-desktop-ai-uninstall)
+              (should (eq (symbol-value variable) 'local-other))
+              (should (equal (symbol-value modes) '(other-mode)))
+              (should (equal (symbol-value hook) '(other-handler))))
+            (should (eq (buffer-local-value variable owner) 'local-owner))
+            (should (equal (buffer-local-value modes owner) '(owner-mode)))
+            (should (equal (buffer-local-value hook owner) '(owner-handler)))
+            (should-not (default-boundp variable))
+            (should-not (default-boundp modes))
+            (should-not (default-boundp hook))))))))
 
 (ert-deftest lispm-desktop-ai-lifecycle-failed-install-rolls-back ()
   (lispm-desktop-ai-lifecycle-test--fresh
