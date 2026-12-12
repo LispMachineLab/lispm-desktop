@@ -14,6 +14,25 @@
 
 set -eu
 
+# Retained so `lispm-desktop-emacs-builds' still reads the pinned Emacs builds
+# on legacy checkouts before they relaunch into the unified monorepo.
+# shellcheck disable=SC2034
+EMACS_31_RELEASE=Emacs-31.1
+# shellcheck disable=SC2034
+EMACS_31_BUILD=Emacs.2026-08-24.a360712.emacs-31-1.macOS-11
+# shellcheck disable=SC2034
+EMACS_31_SHA256_ARM64=41d118033eb766f14f853c2cdbce7a27cfed99fe244c7d9c9552a8dc22508480
+# shellcheck disable=SC2034
+EMACS_31_VERSION=31.1
+# shellcheck disable=SC2034
+EMACS_32_RELEASE=Emacs.2026-11-22.6522098.master
+# shellcheck disable=SC2034
+EMACS_32_BUILD=Emacs.2026-11-22.6522098.master.macOS-11
+# shellcheck disable=SC2034
+EMACS_32_SHA256_ARM64=18bdc1dc164e80af47d291ea437f4ad912ef3fc2bb26666cfbd72c4f04c7d25b
+# shellcheck disable=SC2034
+EMACS_32_VERSION=32.0.50
+
 INSTALLER_URL=${LISPM_INSTALLER_URL:-https://lispm.ai/install.sh}
 TMP_SCRIPT=$(mktemp "${TMPDIR:-/tmp}/lispm-bridge-install.XXXXXX")
 

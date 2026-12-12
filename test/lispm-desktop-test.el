@@ -21970,7 +21970,7 @@ reuse the pooled frame on reopen without `make-frame', exclude pooled frames fro
   "Desktop forms disable Corfu completion popups, exclude `lispm-ui-form-mode'
 from `global-corfu-modes', and pin `lispm-ui' 0.14.5 and `lispm' 0.27.0."
   (should (equal (plist-get (cdr (assq 'lispm-ui lispm-desktop-deps)) :version) "0.14.5"))
-  (should (equal (plist-get (cdr (assq 'lispm lispm-desktop-deps)) :version) "0.27.0"))
+  (should (equal (plist-get (lispm-desktop-deps--spec 'lispm) :version) "0.27.0"))
   (should (equal (plist-get (cdr (assq 'lispm-browser lispm-desktop-deps)) :version) "0.4.3"))
   (let ((corfu-mode t)
         (corfu-auto t)
