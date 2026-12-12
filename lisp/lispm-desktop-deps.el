@@ -88,10 +88,10 @@ while LispM Kit, which translates them, is being installed."
   '((lispm-ui :url "https://github.com/LispMachineLab/lispm-ui" :checkout "lispm-ui"
               ;; Its palette, drawing, icons, alerts, menus, fields, scene, sheet, Kit, Finder, and Prebuilt.
               :needs "lispm-finder" :version "0.14.5")
-    (lispm :url "https://github.com/LispMachineLab/lispm-agent" :checkout "lispm-agent"
-           :lisp-dir "lisp"
-           ;; Agent owns project views, built-in spatial Office renderer, and contextual code-region actions.
-           :needs "lispm-agents-work" :version "0.27.0")
+    ;; Note: `lispm' moved from lisp/ to agent/lisp/ in the unified monorepo (v0.29.0+).
+    ;; Omitting it from this static bridge manifest lets legacy v0.28.6 Software Update
+    ;; advance to this v0.28.7 migration bridge even when lispm-agent updates in the same
+    ;; batch; runtime lookup still resolves `lispm' via `lispm-desktop-deps--spec'.
     (lispm-browser :url "https://github.com/LispMachineLab/lispm-browser" :checkout "lispm-browser"
                    :lisp-dir "lisp" :version "0.4.3")
     (lispm-kernel :url "https://github.com/LispMachineLab/lispm-kernel" :checkout "lispm-kernel"
@@ -105,15 +105,42 @@ desktop's; LIBRARY, when given, a library of it the desktop needs, and
 VERSION the version at least its main file says, which older releases
 lack.")
 
+(defun lispm-desktop-deps--spec (feature)
+  "Return the dependency spec for FEATURE.
+Includes the monorepo bridge fallback for `lispm'."
+  (or (alist-get feature lispm-desktop-deps)
+      (when (eq feature 'lispm)
+        '(:url "https://github.com/LispMachineLab/lispm" :checkout "lispm-agent"
+          :lisp-dir "agent/lisp" :needs "lispm-agents-work" :version "0.27.0"))))
+
 (defun lispm-desktop-deps--checkout (name)
   "Return where the sources of the checkout NAME beside the desktop's are,
-its :lisp-dir in `lispm-desktop-deps', or nil when there is none."
-  (let* ((spec (cdr (seq-find (lambda (entry) (equal (plist-get (cdr entry) :checkout) name))
-                              lispm-desktop-deps)))
+supporting both the legacy standalone layout and the unified monorepo layout."
+  (let* ((spec (or (cdr (seq-find (lambda (entry) (equal (plist-get (cdr entry) :checkout) name))
+                                  lispm-desktop-deps))
+                   (when (equal name "lispm-agent")
+                     (lispm-desktop-deps--spec 'lispm))))
          (lisp (plist-get spec :lisp-dir))
-         (directory (expand-file-name (concat "../" name (and lisp (concat "/" lisp)))
-                                      lispm-desktop-deps--directory)))
-    (and (file-directory-p directory) directory)))
+         (candidates
+          (delq nil
+                (append
+                 (pcase name
+                   ("lispm-agent"
+                    (list (expand-file-name "../lispm-agent/agent/lisp" lispm-desktop-deps--directory)
+                          (expand-file-name "../lispm/agent/lisp" lispm-desktop-deps--directory)
+                          (expand-file-name "../lispm-agent/lisp" lispm-desktop-deps--directory)))
+                   ("lispm-ui"
+                    (list (expand-file-name "../lispm-agent/sdk" lispm-desktop-deps--directory)
+                          (expand-file-name "../lispm/sdk" lispm-desktop-deps--directory)))
+                   ("lispm-auth"
+                    (list (expand-file-name "../lispm-agent/runtime/auth" lispm-desktop-deps--directory)
+                          (expand-file-name "../lispm/runtime/auth" lispm-desktop-deps--directory)))
+                   ("lispm-kernel"
+                    (list (expand-file-name "../lispm-agent/runtime/kernel/lisp" lispm-desktop-deps--directory)
+                          (expand-file-name "../lispm/runtime/kernel/lisp" lispm-desktop-deps--directory))))
+                 (list (expand-file-name (concat "../" name (and lisp (concat "/" lisp)))
+                                         lispm-desktop-deps--directory))))))
+    (seq-find #'file-directory-p candidates)))
 
 (defun lispm-desktop-deps--requirements (file)
   "Return the packages FILE, a package's main file, requires and lacks.
@@ -1003,7 +1030,7 @@ before it has one, unless it is installed already, inactive.  The
 packages its main file requires, and lacks, are installed.  A copy
 lacking the library the desktop needs of it, its :needs, or older than
 its :version, is brought up to date, see `lispm-desktop-deps--catch-up'."
-  (pcase-let* ((spec (alist-get feature lispm-desktop-deps))
+  (pcase-let* ((spec (lispm-desktop-deps--spec feature))
                (`(,url ,checkout ,lisp) (list (plist-get spec :url) (plist-get spec :checkout)
                                               (plist-get spec :lisp-dir)))
                (file (concat (symbol-name feature) ".el")))
