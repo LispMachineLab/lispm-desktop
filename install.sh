@@ -231,18 +231,21 @@ settle_places() {
   LISPM_HOME=$(cd "$LISPM_HOME" && pwd)
   SYS_DIR=$LISPM_HOME/sys
   USER_DIR=$LISPM_HOME/user
-  if [ "${LISPM_LAYOUT:-}" = split ] || { [ -z "${LISPM_LAYOUT:-}" ] && [ -r "$SYS_DIR/lispm-desktop/init.el" ]; }; then
-    LISPM_LAYOUT=split
-    LISPM_REPO=$SYS_DIR/lispm-desktop
-    DESKTOP=$LISPM_REPO
-    DESKTOP_SHIM_PREFIX=../sys/lispm-desktop
-    DESKTOP_REPO_NAME=lispm-desktop
-  else
+  if [ "${LISPM_LAYOUT:-}" = monorepo ] ||
+     { [ -z "${LISPM_LAYOUT:-}" ] &&
+       [ ! -r "$SYS_DIR/lispm-desktop/init.el" ] &&
+       [ -r "$SYS_DIR/lispm/desktop/init.el" ]; }; then
     LISPM_LAYOUT=monorepo
     LISPM_REPO=$SYS_DIR/lispm
     DESKTOP=$LISPM_REPO/desktop
     DESKTOP_SHIM_PREFIX=../sys/lispm/desktop
     DESKTOP_REPO_NAME=lispm
+  else
+    LISPM_LAYOUT=split
+    LISPM_REPO=$SYS_DIR/lispm-desktop
+    DESKTOP=$LISPM_REPO
+    DESKTOP_SHIM_PREFIX=../sys/lispm-desktop
+    DESKTOP_REPO_NAME=lispm-desktop
   fi
   if [ -n "${LISPM_APP_DIR:-}" ]; then
     APP_DIR=$LISPM_APP_DIR
@@ -550,7 +553,7 @@ fetch_project() {
 prepare_desktop_update() {
   DESKTOP_FROM=
   DESKTOP_CANDIDATE=
-  PENDING_SPLIT_SHIM=
+  PENDING_SPLIT_SHIM=${PENDING_SPLIT_SHIM:-}
   desktop_repo=${DESKTOP_REPO_NAME:-lispm}
   layout=${LISPM_LAYOUT:-monorepo}
   if [ ! -e "$LISPM_REPO/.git" ]; then

@@ -413,3 +413,68 @@ if (
 fi
 grep -q 'refusing migration with non-absolute paths' "$test_root/non-abs.log"
 printf 'PASS migrate_legacy_user_dir refuses non-absolute paths\n'
+
+# Fresh split install defaults to 4-repo layout and writes user shims after fetch.
+split_repos="$test_root/split-repos"
+mkdir -p "$split_repos"
+for name in lispm-desktop lispm-ui lispm-kernel lispm-agent lispm-browser; do
+  work="$test_root/split-work-$name"
+  mkdir -p "$work"
+  git init -q -b main "$work"
+  git -C "$work" config user.name test
+  git -C "$work" config user.email test@example.com
+  if [ "$name" = lispm-desktop ]; then
+    printf ';;; init.el\n' >"$work/init.el"
+    printf ';;; early-init.el\n' >"$work/early-init.el"
+  else
+    printf ';;; %s\n' "$name" >"$work/$name.el"
+  fi
+  git -C "$work" add .
+  git -C "$work" commit -q -m "Initial $name"
+  git -C "$work" tag v0.1.0
+  git clone -q --bare "$work" "$split_repos/$name.git"
+done
+
+split_home="$test_root/fresh-split-home"
+# shellcheck disable=SC1091,SC2034
+(
+  . "$test_root/functions.sh"
+  OS=darwin
+  REPOSITORIES=$split_repos
+  LISPM_HOME=$split_home
+  settle_places
+  [ "$LISPM_LAYOUT" = split ]
+  prepare_user_dir
+  [ "$PENDING_SPLIT_SHIM" = 1 ]
+  fetch_projects
+) >"$test_root/fresh-split.log" 2>&1
+[ ! -e "$split_home/sys/lispm" ]
+[ -r "$split_home/sys/lispm-desktop/init.el" ]
+[ -d "$split_home/sys/lispm-ui/.git" ]
+[ -d "$split_home/sys/lispm-kernel/.git" ]
+[ -d "$split_home/sys/lispm-agent/.git" ]
+[ -d "$split_home/sys/lispm-browser/.git" ]
+grep -Fq '../sys/lispm-desktop/init.el' "$split_home/user/init.el"
+grep -Fq '../sys/lispm-desktop/early-init.el' "$split_home/user/early-init.el"
+printf 'PASS fresh split install defaults to 4-repo layout and writes user shims\n'
+
+# Recovery: if sys/lispm already lost desktop/init.el (e.g. fast-forwarded to lispm-agent),
+# settle_places picks split and rewrites managed user shims to ../sys/lispm-desktop.
+broken_home="$test_root/broken-monorepo-home"
+mkdir -p "$broken_home/sys/lispm" "$broken_home/user"
+git init -q -b main "$broken_home/sys/lispm"
+printf ';;; init.el\n;; Managed by LispM install.sh\n(load "../sys/lispm/desktop/init.el")\n' >"$broken_home/user/init.el"
+# shellcheck disable=SC1091,SC2034
+(
+  . "$test_root/functions.sh"
+  OS=darwin
+  REPOSITORIES=$split_repos
+  LISPM_HOME=$broken_home
+  settle_places
+  [ "$LISPM_LAYOUT" = split ]
+  prepare_user_dir
+  fetch_projects
+) >"$test_root/broken-recovery.log" 2>&1
+grep -Fq '../sys/lispm-desktop/init.el' "$broken_home/user/init.el"
+grep -Fq '../sys/lispm-desktop/early-init.el' "$broken_home/user/early-init.el"
+printf 'PASS install.sh recovers monorepo missing desktop/init.el into 4-repo split layout\n'
