@@ -234,7 +234,7 @@ settle_places() {
   if [ "${LISPM_LAYOUT:-}" = monorepo ] ||
      { [ -z "${LISPM_LAYOUT:-}" ] &&
        [ ! -r "$SYS_DIR/lispm-desktop/init.el" ] &&
-       [ -r "$SYS_DIR/lispm/desktop/init.el" ]; }; then
+       [ -r "$SYS_DIR/lispm/desktop/lisp/lispm-desktop-deps.el" ]; }; then
     LISPM_LAYOUT=monorepo
     LISPM_REPO=$SYS_DIR/lispm
     DESKTOP=$LISPM_REPO/desktop
@@ -559,15 +559,20 @@ prepare_desktop_update() {
   if [ ! -e "$LISPM_REPO/.git" ]; then
     fetch_project "$desktop_repo"
     if [ "$layout" = monorepo ] &&
-       [ ! -r "$LISPM_REPO/desktop/init.el" ] &&
        [ ! -r "$LISPM_REPO/desktop/lisp/lispm-desktop-deps.el" ]; then
       note "LispM has migrated to the split repository layout; switching to lispm-desktop, lispm-ui, lispm-kernel, and lispm-agent"
       migrate_to_split_layout
+    elif [ "$layout" = split ] && [ -d "$SYS_DIR/lispm/.git" ] &&
+         [ -x "${EMACS_PROGRAM:-}" ] && [ -d "$LISPM_REPO/.git" ]; then
+      # Recovering an existing monorepo checkout that lost desktop/lisp/lispm-desktop-deps.el:
+      # record the cloned Desktop HEAD so finish_desktop_update runs the
+      # dependency safety preflight before rewriting managed user shims.
+      DESKTOP_FROM=$(git -C "$LISPM_REPO" rev-parse HEAD)
+      DESKTOP_CANDIDATE=$DESKTOP_FROM
     fi
     return
   fi
   if [ "$layout" = monorepo ] &&
-     [ ! -r "$LISPM_REPO/desktop/init.el" ] &&
      [ ! -r "$LISPM_REPO/desktop/lisp/lispm-desktop-deps.el" ]; then
     note "LispM has migrated to the split repository layout; switching to lispm-desktop, lispm-ui, lispm-kernel, and lispm-agent"
     migrate_to_split_layout
@@ -586,7 +591,6 @@ prepare_desktop_update() {
   DESKTOP_FROM=$(git -C "$LISPM_REPO" rev-parse HEAD)
   DESKTOP_CANDIDATE=$(git -C "$LISPM_REPO" rev-parse "$desktop_target^{commit}")
   if [ "$layout" = monorepo ] &&
-     ! git -C "$LISPM_REPO" cat-file -e "$DESKTOP_CANDIDATE:desktop/init.el" 2>/dev/null &&
      ! git -C "$LISPM_REPO" cat-file -e "$DESKTOP_CANDIDATE:desktop/lisp/lispm-desktop-deps.el" 2>/dev/null; then
     note "LispM has migrated to the split repository layout; switching to lispm-desktop, lispm-ui, lispm-kernel, and lispm-agent"
     DESKTOP_FROM=

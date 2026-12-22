@@ -470,6 +470,7 @@ printf ';;; init.el\n;; Managed by LispM install.sh\n(load "../sys/lispm/desktop
   OS=darwin
   REPOSITORIES=$split_repos
   LISPM_HOME=$broken_home
+  LISPM_APP_DIR=$broken_home/apps
   settle_places
   [ "$LISPM_LAYOUT" = split ]
   prepare_user_dir
