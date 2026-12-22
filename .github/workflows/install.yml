@@ -65,9 +65,9 @@ jobs:
       # the change under test is what LispM.app runs.
       - name: Check out the change as LispM's
         run: |
-          mkdir -p "$LISPM_HOME"
-          git clone -q "$GITHUB_WORKSPACE" "$LISPM_HOME/lispm-desktop"
-          git -C "$LISPM_HOME/lispm-desktop" checkout -q --detach "$GITHUB_SHA"
+          mkdir -p "$LISPM_HOME/sys"
+          git clone -q "$GITHUB_WORKSPACE" "$LISPM_HOME/sys/lispm-desktop"
+          git -C "$LISPM_HOME/sys/lispm-desktop" checkout -q --detach "$GITHUB_SHA"
       - name: Install
         shell: bash
         run: sh install.sh | tee "$RUNNER_TEMP/install.out"
@@ -82,6 +82,7 @@ jobs:
         run: |
           app=$LISPM_APP_DIR/LispM.app
           codesign --verify --strict "$app"
+          test "$(git -C "$LISPM_HOME/sys/lispm-desktop" rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = org.lispmachinelab.lispm
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")" = LispM
           # The launcher starts Emacs on the checkout, its packages installed
@@ -95,7 +96,7 @@ jobs:
               (dolist (package (quote (vertico consult magit exec-path-from-shell)))
                 (unless (package-installed-p package)
                   (error "Not installed: %s" package)))
-              (load (expand-file-name "sys/lispm/desktop/lisp/lispm-desktop-early" (getenv "LISPM_HOME")) nil t)
+              (load (expand-file-name "sys/lispm-desktop/lisp/lispm-desktop-early" (getenv "LISPM_HOME")) nil t)
               (require (quote comp))
               (native-compile (quote (lambda (x) (1+ x))))
               (unless (= emacs-major-version (string-to-number (getenv "LISPM_EMACS")))
@@ -134,9 +135,9 @@ jobs:
       - name: Check out the change as LispM's
         run: |
           git config --global --add safe.directory '*'
-          mkdir -p "$LISPM_HOME"
-          git clone -q "$GITHUB_WORKSPACE" "$LISPM_HOME/lispm-desktop"
-          git -C "$LISPM_HOME/lispm-desktop" checkout -q --detach "$GITHUB_SHA"
+          mkdir -p "$LISPM_HOME/sys"
+          git clone -q "$GITHUB_WORKSPACE" "$LISPM_HOME/sys/lispm-desktop"
+          git -C "$LISPM_HOME/sys/lispm-desktop" checkout -q --detach "$GITHUB_SHA"
       - name: Install
         shell: bash
         run: set -o pipefail && sh install.sh | tee "$RUNNER_TEMP/install.out"
@@ -148,6 +149,7 @@ jobs:
       - name: Check LispM
         run: |
           grep -q '^Exec="'"$HOME"'/.local/bin/lispm" %F$' "$HOME/.local/share/applications/lispm.desktop"
+          test "$(git -C "$LISPM_HOME/sys/lispm-desktop" rev-parse HEAD)" = "$GITHUB_SHA"
           test -s "$HOME/.local/share/icons/hicolor/512x512/apps/lispm.png"
           # The command starts LispM's Emacs on the checkout, its packages
           # installed, with xwidgets, and native compilation working.
