@@ -36,10 +36,6 @@
 (cl-letf (((symbol-function 'lispm-desktop-deps--requirements) #'ignore))
   (require 'lispm-desktop))
 
-;; Integration tests exercise the installed host adapter.  Requiring its
-;; definitions alone leaves an independent Agent's defaults unchanged.
-(lispm-desktop-ai-install)
-
 ;; LispM Agent's terminal, which the desktop enters; bound by tests.
 (defvar lispm-terminal-mode)
 (defvar lispm-terminal-mode-hook)
@@ -6063,6 +6059,7 @@ test is skipped with a LispM Agent older than 0.6.0."
             (lispm-model nil)
             (lispm-effort "medium")
             (lispm-default-policy (copy-tree lispm-default-policy))
+            (lispm-auto-approve-all nil)
             (lispm-trusted-skills nil)
             (lispm-compact-threshold 120000)
             (lispm-compact-save-memory t)
@@ -6106,6 +6103,22 @@ and draw the panel again as a change made elsewhere would."
     (should button)
     (button-activate (button-at button))
     (run-hooks 'lispm-settings-change-hook)))
+
+(ert-deftest lispm-desktop-test-settings-auto-approve-all ()
+  "The LispM Control Panel exposes `lispm-auto-approve-all' under Permissions
+and saves toggles."
+  (skip-unless (image-type-available-p 'svg))
+  (lispm-desktop-test--with-lispm-settings
+    (lispm-desktop-setup-settings)
+    (with-current-buffer (lispm-desktop-settings-select 'lispm)
+      (should (string-search "Auto-approve outside root and always-ask tools"
+                             (lispm-desktop-test--settings-text)))
+      (should-not lispm-auto-approve-all)
+      (lispm-desktop-test--press "Auto-approve outside root and always-ask tools")
+      (should lispm-auto-approve-all)
+      (should (memq 'lispm-auto-approve-all saved))
+      (lispm-desktop-test--press "Auto-approve outside root and always-ask tools")
+      (should-not lispm-auto-approve-all))))
 
 (ert-deftest lispm-desktop-test-settings-lispm-panel ()
   "The LispM panel shows the model and how its backend stands, the default
@@ -17497,8 +17510,7 @@ once the turn that asked is over and saved: then only, and once."
   '(lispm-desktop-setup-proxy lispm-desktop-setup-common-packages lispm-desktop-setup-clipboard
     lispm-desktop-setup-keymapping lispm-desktop-setup-plain-interface lispm-desktop-setup-update
     lispm-desktop-setup-emacs lispm-desktop-setup-startup lispm-desktop-setup-i18n
-    lispm-desktop-setup-langs lispm-desktop-ai-install
-    lispm-desktop-form-setup lispm-desktop-setup-lispm
+    lispm-desktop-setup-langs lispm-desktop-form-setup lispm-desktop-setup-lispm
     lispm-desktop-store-startup lispm-desktop-setup-kernel)
   "What LispM's terminal sets up, in its order.")
 
@@ -17517,8 +17529,6 @@ once the turn that asked is over and saved: then only, and once."
       (fset step (lambda (&rest _) (push step steps) (eq step 'lispm-desktop--first-start))))
     (unwind-protect
         (cl-letf (((symbol-function 'lispm-desktop-setup-start-as) (lambda () as))
-                  ((symbol-function 'lispm-desktop-auth-prepare) #'ignore)
-                  ((symbol-function 'lispm-desktop-auth-start-lispm) #'ignore)
                   ((symbol-function 'add-variable-watcher) #'ignore))
           (lispm-desktop-setup))
       (pcase-dolist (`(,step . ,definition) saved)
@@ -17541,7 +17551,6 @@ frame.  The desktop sets up all it did, and opens no terminal."
     ;; The desktop's interface and Store setup call these steps themselves.
     (should (equal (seq-difference (seq-difference lispm-desktop-test--terminal-setup
                                                   '(lispm-desktop-setup-plain-interface
-                                                    lispm-desktop-ai-install
                                                     lispm-desktop-store-startup))
                                    steps)
                    nil))
@@ -20496,7 +20505,7 @@ application items."
               ((symbol-function 'lispm-bar-ask)
                (lambda (req &optional text)
                  (push (cons req text) asked-inputs)
-                 (setq lispm-bar-asked (cons (or text req) "turn-1")))))
+                 (setq lispm-bar--asked (cons (or text req) "turn-1")))))
       (should (lispm-desktop-genera-agent-ready-p))
       ;; S-expression still evaluates locally without calling AI.
       (lispm-desktop-genera-command "(* 6 7)")
@@ -20535,7 +20544,7 @@ application items."
         (lispm-bar--found nil)
         (lispm-bar--choice 0)
         (lispm-bar--evaluated nil)
-        (lispm-bar-asked nil)
+        (lispm-bar--asked nil)
         (lispm-bar--reply nil))
     (lispm-bar-ready-p)
     (lispm-bar-gather)
@@ -20637,11 +20646,9 @@ empty Return behavior at `Command: █', and AI scenario introspection."
           (should-not prompted)))
       ;; 5. AI scenario introspection accurately reports `Dynamic Lisp Listener 1',
       ;;    `genera' look, and recent Listener Command history.
-      (dlet ((lispm-bar-asked '("why home" . "entry-42"))
+      (dlet ((lispm-bar--asked '("why home" . "entry-42"))
              (lispm-bar-entrypoint 'genera-listener))
         (cl-letf (((symbol-function 'lispm-system-agent-p) #'always)
-                  ((symbol-function 'lispm-request-source)
-                   (lambda (_a) 'genera-listener))
                   ((symbol-function 'lispm-agent-entry)
                    (lambda (_a) '(:id "entry-42"))))
           (let ((ctx (lispm-desktop-lispm--request-context 'fake-system-agent)))
@@ -20651,16 +20658,14 @@ empty Return behavior at `Command: █', and AI scenario introspection."
             (should (string-search "(\"Home\" \"hi\")" ctx)))))
       ;; 6. Asking from LispM Bar (`lispm-bar-entrypoint' = `bar') or from the
       ;;    session buffer (different `entry-id') does not misreport Listener.
-      (dlet ((lispm-bar-asked '("from bar" . "entry-43"))
+      (dlet ((lispm-bar--asked '("from bar" . "entry-43"))
              (lispm-bar-entrypoint 'bar))
         (cl-letf (((symbol-function 'lispm-system-agent-p) #'always)
-                  ((symbol-function 'lispm-request-source) (lambda (_a) 'bar))
                   ((symbol-function 'lispm-agent-entry)
                    (lambda (_a) '(:id "entry-43"))))
           (let ((ctx (lispm-desktop-lispm--request-context 'fake-system-agent)))
             (should (string-search "Active surface: LispM Bar" ctx))))
         (cl-letf (((symbol-function 'lispm-system-agent-p) #'always)
-                  ((symbol-function 'lispm-request-source) (lambda (_a) nil))
                   ((symbol-function 'lispm-agent-entry)
                    (lambda (_a) '(:id "entry-99"))))
           (let ((ctx (lispm-desktop-lispm--request-context 'fake-system-agent)))
@@ -21982,7 +21987,7 @@ reuse the pooled frame on reopen without `make-frame', exclude pooled frames fro
   "Desktop forms disable Corfu completion popups, exclude `lispm-ui-form-mode'
 from `global-corfu-modes', and pin `lispm-ui' 0.14.5 and `lispm' 0.27.0."
   (should (equal (plist-get (cdr (assq 'lispm-ui lispm-desktop-deps)) :version) "0.14.5"))
-  (should (equal (plist-get (lispm-desktop-deps--spec 'lispm) :version) "0.27.0"))
+  (should (equal (plist-get (cdr (assq 'lispm lispm-desktop-deps)) :version) "0.27.0"))
   (should (equal (plist-get (cdr (assq 'lispm-browser lispm-desktop-deps)) :version) "0.4.3"))
   (let ((corfu-mode t)
         (corfu-auto t)
@@ -22132,6 +22137,92 @@ a cleanup prompt."
                 (kill-buffer lispm-desktop-update-log-buffer-name)))
           (when (buffer-live-p agent-buf)
             (kill-buffer agent-buf)))))))
+
+(ert-deftest lispm-desktop-flymake-echo-shows-full-diagnostic-at-point ()
+  "Clicking or echoing on a Flymake diagnostic shows its full explanation."
+  (require 'flymake)
+  (with-temp-buffer
+    (insert "alpha beta gamma")
+    (let ((diag (flymake-make-diagnostic
+                 (current-buffer) 1 6 :error
+                 "Line 1: undefined symbol\nLine 2: check spelling"))
+          (echoed nil)
+          (log-max 'unset))
+      (flymake--highlight-line diag)
+      (setq-local flymake-mode t)
+      (cl-letf (((symbol-function 'message)
+                 (lambda (fmt &rest args)
+                   (setq log-max message-log-max
+                         echoed (apply #'format fmt args)))))
+        (goto-char 3)
+        (lispm-desktop-flymake-echo-at-point)
+        (should (stringp echoed))
+        (should (string-search "Line 1: undefined symbol" echoed))
+        (should (string-search "Line 2: check spelling" echoed))
+        (should (null log-max))
+        ;; Outside diagnostic range: stays quiet.
+        (setq echoed nil)
+        (goto-char 12)
+        (lispm-desktop-flymake-echo-at-point)
+        (should (null echoed))
+        ;; Disabled flymake-mode: stays quiet even on the range.
+        (setq-local flymake-mode nil)
+        (goto-char 3)
+        (lispm-desktop-flymake-echo-at-point)
+        (should (null echoed))))))
+
+(ert-deftest lispm-desktop-flymake-echo-keeps-mouse-set-point-interactive ()
+  "Advised with the echo, `mouse-set-point' still gets the click's event."
+  (let ((form (interactive-form 'mouse-set-point))
+        (advised (advice-member-p #'lispm-desktop-flymake-echo-at-point 'mouse-set-point)))
+    (unwind-protect
+        (save-window-excursion
+          (with-temp-buffer
+            (insert "alpha beta gamma")
+            (switch-to-buffer (current-buffer))
+            (goto-char 1)
+            (advice-add 'mouse-set-point :after #'lispm-desktop-flymake-echo-at-point)
+            (should (equal (interactive-form 'mouse-set-point) form))
+            (let ((click `(mouse-1 (,(selected-window) 7 (6 . 0) 0 nil 7 (6 . 0)
+                                    nil (0 . 0) (1 . 1)))))
+              (call-interactively #'mouse-set-point nil (vector click)))
+            (should (= (point) 7))))
+      (unless advised
+        (advice-remove 'mouse-set-point #'lispm-desktop-flymake-echo-at-point)))))
+
+(ert-deftest lispm-desktop-flymake-prioritize-eldoc-places-flymake-first ()
+  "Flymake Eldoc source runs ahead of mode-default Eldoc functions."
+  (require 'flymake)
+  (require 'eldoc)
+  (with-temp-buffer
+    (setq-local flymake-mode t)
+    (setq-local eldoc-documentation-functions nil)
+    (add-hook 'eldoc-documentation-functions #'ignore 0 t)
+    (add-hook 'eldoc-documentation-functions #'flymake-eldoc-function 0 t)
+    (lispm-desktop-flymake-prioritize-eldoc)
+    (let ((fns (seq-filter #'symbolp eldoc-documentation-functions)))
+      (should (eq (car fns) 'flymake-eldoc-function)))))
+
+(ert-deftest lispm-desktop-platinum-scroll-ui-clamps-bottom-only ()
+  "UI windows clamp downward scroll to keep the last line at bottom; editors do not."
+  (require 'lispm-desktop-platinum-scroll)
+  (require 'lispm-ui-form)
+  (with-temp-buffer
+    (emacs-lisp-mode)
+    (save-window-excursion
+      (set-window-buffer (selected-window) (current-buffer))
+      (should-not (lispm-desktop-platinum-scroll-ui-window-p (selected-window)))))
+  (let ((buf (lispm-ui-form "Scroll Test" '((name :type text :label "Name")))))
+    (unwind-protect
+        (save-window-excursion
+          (set-window-buffer (selected-window) buf)
+          (should (lispm-desktop-platinum-scroll-ui-window-p (selected-window)))
+          (let ((max-start (lispm-desktop-platinum-scroll--max-start (selected-window))))
+            (should (<= max-start (with-current-buffer buf (point-max))))
+            (set-window-start (selected-window) (with-current-buffer buf (point-max)) t)
+            (lispm-desktop-platinum-scroll--clamp-window (selected-window))
+            (should (<= (window-start (selected-window)) max-start))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
 
 (provide 'lispm-desktop-test)
 ;;; lispm-desktop-test.el ends here

@@ -271,5 +271,108 @@
         (lispm-desktop-platinum--scroll-to-fraction (selected-window) 1.0)
         (should (= jumped 10))))))
 
+(ert-deftest lispm-desktop-documents-test-files-agents-files-restores-file ()
+  "Switching Files -> Agents -> Files restores the opened file buffer.
+Regression test for #254: agent buffers (including `lispm-session-mode' or
+`lispm-agents-buffer-p' buffers without `lispm-desktop-conversation-buffer')
+must never satisfy `lispm-desktop-sidebar--editable-buffer-p' or displace the
+file buffer opened via `find-file'."
+  (let* ((file (make-temp-file "lispm-sidebar-restore-" nil ".el"))
+         (agent-buf (generate-new-buffer "*Agent Session*"))
+         (shell-empty (generate-new-buffer "*Shells*"))
+         (files-shown t)
+         (lispm-desktop-sidebar--main-memory (make-hash-table :test #'equal))
+         (lispm-desktop-sidebar-prepare-function nil)
+         (opened nil))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (tab-bar-rename-tab "Home")
+          (with-current-buffer agent-buf
+            (setq major-mode 'lispm-session-mode))
+          (with-current-buffer shell-empty
+            (setq major-mode 'lispm-desktop-shell-empty-mode))
+          (should-not (lispm-desktop-sidebar--editable-buffer-p agent-buf))
+          (should-not (lispm-desktop-sidebar--editable-buffer-p shell-empty))
+          (cl-letf (((symbol-function 'lispm-desktop-sidebar--files-visible-p)
+                     (lambda () files-shown))
+                    ((symbol-function 'lispm-desktop-sidebar--files-show)
+                     (lambda () (setq files-shown t)))
+                    ((symbol-function 'lispm-desktop-sidebar--files-hide)
+                     (lambda () (setq files-shown nil)))
+                    ((symbol-function 'lispm-desktop-sidebar--treemacs-matches-main-p)
+                     (lambda () t))
+                    ((symbol-function 'lispm-desktop-agent-list--render) #'ignore)
+                    ((symbol-function 'lispm-desktop-agent-list--main-fallback)
+                     (lambda () agent-buf)))
+            ;; 1. Open file in Files mode, switch to Agents, then back to Files.
+            (setq opened (find-file file))
+            (should (eq (window-buffer (lispm-desktop-platinum-main-window)) opened))
+            (lispm-desktop-sidebar-select 'agents)
+            (should (eq (window-buffer (lispm-desktop-platinum-main-window)) agent-buf))
+            (lispm-desktop-sidebar-select 'files)
+            (should (eq (window-buffer (lispm-desktop-platinum-main-window)) opened))
+            ;; 2. Hidden sidebar (from-view nil): open file, switch to Agents, then Files.
+            (setq files-shown nil)
+            (lispm-desktop-sidebar--hide-all)
+            (clrhash lispm-desktop-sidebar--main-memory)
+            (set-window-buffer (lispm-desktop-platinum-main-window) opened)
+            (lispm-desktop-sidebar-select 'agents)
+            (should (eq (window-buffer (lispm-desktop-platinum-main-window)) agent-buf))
+            (lispm-desktop-sidebar-select 'files)
+            (should (eq (window-buffer (lispm-desktop-platinum-main-window)) opened))))
+      (dolist (b (list opened agent-buf shell-empty
+                       (get-buffer lispm-desktop-agent-list-buffer-name)))
+        (when (buffer-live-p b) (kill-buffer b)))
+      (ignore-errors (delete-file file)))))
+
+(ert-deftest lispm-desktop-agents-startup-keeps-splash-over-background-session ()
+  "Selecting Agents with only background session transcripts shows `*GNU Emacs*'."
+  (let* ((splash (generate-new-buffer "*Test GNU Emacs*"))
+         (bg-session (generate-new-buffer "2026-12-19-lispm.org"))
+         (hidden-transcript (generate-new-buffer " *lispm transcript 2026-12-19*"))
+         (chat-buf (generate-new-buffer "*lispm demo*"))
+         (fake-sys-agent (list :system t))
+         (lispm-interface 'chat)
+         (lispm-desktop-sidebar--main-memory (make-hash-table :test #'equal))
+         (lispm-desktop-sidebar-prepare-function nil))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (tab-bar-rename-tab "Home")
+          (with-current-buffer bg-session
+            (setq-local lispm-session-mode t)
+            (setq-local lispm-session-agent fake-sys-agent))
+          (with-current-buffer hidden-transcript
+            (setq-local lispm-session-mode t)
+            (setq-local lispm-session-agent fake-sys-agent))
+          (with-current-buffer chat-buf
+            (setq major-mode 'lispm-chat-mode))
+          (cl-letf (((symbol-function 'lispm-desktop-editor-splash-buffer)
+                     (lambda () splash))
+                    ((symbol-function 'lispm-system-agent-p)
+                     (lambda (a) (eq a fake-sys-agent)))
+                    ((symbol-function 'lispm-agents-buffer-p)
+                     (lambda (b) (memq b (list bg-session hidden-transcript))))
+                    ((symbol-function 'lispm-desktop-agent-list--render) #'ignore))
+            ;; Kill interactive chat so only background transcripts remain.
+            (kill-buffer chat-buf)
+            (set-window-buffer (lispm-desktop-platinum-main-window) splash)
+            (lispm-desktop-sidebar--hide-all)
+            (lispm-desktop-sidebar-select 'agents)
+            (should (eq (window-buffer (lispm-desktop-platinum-main-window)) splash))
+            ;; Even in org interface, standing system agent's background session
+            ;; must not hijack the welcome screen.
+            (let ((lispm-interface 'org))
+              (should (eq (lispm-desktop-agent-list--main-fallback) splash)))
+            ;; Once an interactive chat buffer exists, fallback selects it.
+            (setq chat-buf (generate-new-buffer "*lispm demo*"))
+            (with-current-buffer chat-buf
+              (setq major-mode 'lispm-chat-mode))
+            (should (eq (lispm-desktop-agent-list--main-fallback) chat-buf))))
+      (dolist (b (list splash bg-session hidden-transcript chat-buf
+                       (get-buffer lispm-desktop-agent-list-buffer-name)))
+        (when (buffer-live-p b) (kill-buffer b))))))
+
 (provide 'lispm-desktop-documents-test)
 ;;; lispm-desktop-documents-test.el ends here
