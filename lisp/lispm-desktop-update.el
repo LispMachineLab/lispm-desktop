@@ -449,13 +449,17 @@ background: until it is, this returns nil, and once it is,
              nil)))
 
 (defun lispm-desktop-update--desktop-p (directory)
-  "Return non-nil when DIRECTORY is the top of the desktop's own checkout."
-  (equal (file-name-as-directory (file-truename directory))
-         (file-name-as-directory (file-truename lispm-desktop-directory))))
+  "Return non-nil when DIRECTORY is the top of the desktop's own checkout.
+Matches both standalone `lispm-desktop' and the monorepo containing `desktop/'."
+  (let ((dir (file-name-as-directory (file-truename directory)))
+        (desktop (file-name-as-directory (file-truename lispm-desktop-directory))))
+    (or (equal dir desktop)
+        (equal (expand-file-name "desktop/" dir) desktop))))
 
-(defconst lispm-desktop-update-app-files '("install.sh" "macos")
+(defconst lispm-desktop-update-app-files
+  '("install.sh" "macos" "desktop/install.sh" "desktop/macos")
   "The files of lispm-desktop LispM.app is made of: install.sh, and macos/,
-its launcher and icon.")
+its launcher and icon (at the root or under desktop/ in a monorepo).")
 
 (defun lispm-desktop-update--check-checkout (name directory callback)
   "Fetch the branch the checkout DIRECTORY of the project NAME follows, and
@@ -562,9 +566,20 @@ Such a checkout is fetched down to the release before its own, see
                t))
          (,(lambda () `("diff" "--name-only" "HEAD" ,release "--" ,@lispm-desktop-update-app-files))
           . ,(lambda (output _errors)
-               (plist-put (plist-put result :state 'update)
-                          :app (and (lispm-desktop-update--desktop-p directory)
-                                    (not (member output '(nil ""))))))))
+               (setq result
+                     (plist-put (plist-put result :state 'update)
+                                :app (and (lispm-desktop-update--desktop-p directory)
+                                          (not (member output '(nil ""))))))
+               t))
+         (,(lambda ()
+             (and (lispm-desktop-update--desktop-p directory)
+                  (file-readable-p (expand-file-name "desktop/lisp/lispm-desktop-deps.el" directory))
+                  (list "ls-tree" "--name-only" release "--"
+                        "lisp/lispm-desktop-deps.el" "desktop/lisp/lispm-desktop-deps.el")))
+          . ,(lambda (output _errors)
+               (when (member output '(nil ""))
+                 (setq result (plist-put (plist-put result :split-migration t) :app t)))
+               result)))
        (lambda (stopped) (funcall callback (or stopped result)))))))
 
 ;;;; Checking
@@ -742,11 +757,13 @@ releases once."
 ;;;; Installing
 
 (defun lispm-desktop-update-needs-installer-p (&optional updates)
-  "Return non-nil when UPDATES, by default those found, change LispM.app
-and this Emacs runs in it, so that install.sh installs them."
-  (and (lispm-desktop-update--app)
-       (seq-find (lambda (update) (plist-get update :app))
-                 (or updates (lispm-desktop-update-updates)))))
+  "Return non-nil when UPDATES, by default those found, need install.sh:
+either a monorepo-to-split layout migration, or a change to LispM.app
+while this Emacs runs in it."
+  (let ((list (or updates (lispm-desktop-update-updates))))
+    (or (seq-find (lambda (update) (plist-get update :split-migration)) list)
+        (and (lispm-desktop-update--app)
+             (seq-find (lambda (update) (plist-get update :app)) list)))))
 
 (defun lispm-desktop-update-installs-on-quit-p ()
   "Return non-nil when the updates found are installed as LispM quits,
@@ -857,16 +874,26 @@ Only an application install.sh made carries LispMEmacsBuild."
 
 (defun lispm-desktop-update--installer-command (app reopen)
   "Return the shell command running install.sh once this Emacs has quit,
-to make APP again, opening it after when REOPEN."
-  (let ((home (lispm-desktop-home-directory)))
-    (format (concat "while kill -0 %d 2>/dev/null; do sleep 0.5; done; "
-                    "LISPM_HOME=%s LISPM_APP_DIR=%s LISPM_OPEN=%d /bin/sh %s >%s 2>&1")
-            (emacs-pid)
-            (shell-quote-argument home)
-            (shell-quote-argument (directory-file-name (file-name-directory app)))
-            (if reopen 1 0)
-            (shell-quote-argument (expand-file-name "install.sh" lispm-desktop-directory))
-            (shell-quote-argument (expand-file-name "update.log" home)))))
+to make APP again (or migrate checkouts when APP is nil), opening APP
+after when REOPEN."
+  (let ((home (lispm-desktop-home-directory))
+        (script (expand-file-name "install.sh" lispm-desktop-directory))
+        (log (expand-file-name "update.log" (lispm-desktop-home-directory))))
+    (if app
+        (format (concat "while kill -0 %d 2>/dev/null; do sleep 0.5; done; "
+                        "LISPM_HOME=%s LISPM_APP_DIR=%s LISPM_OPEN=%d /bin/sh %s >%s 2>&1")
+                (emacs-pid)
+                (shell-quote-argument home)
+                (shell-quote-argument (directory-file-name (file-name-directory app)))
+                (if reopen 1 0)
+                (shell-quote-argument script)
+                (shell-quote-argument log))
+      (format (concat "while kill -0 %d 2>/dev/null; do sleep 0.5; done; "
+                      "LISPM_HOME=%s LISPM_OPEN=0 /bin/sh %s >%s 2>&1")
+              (emacs-pid)
+              (shell-quote-argument home)
+              (shell-quote-argument script)
+              (shell-quote-argument log)))))
 
 (defun lispm-desktop-update--run-installer (app reopen)
   "Run install.sh once this Emacs has quit, apart from it, to make APP
@@ -893,10 +920,16 @@ An update to LispM.app is installed by install.sh, once Emacs is gone."
                (fboundp 'lispm-desktop-assistant-ensure-progress))
       (with-demoted-errors "Software Update progress UI: %S"
         (lispm-desktop-assistant-ensure-progress "Installing updates…")))
-    (let* ((app (lispm-desktop-update-needs-installer-p))
-           (installed (lispm-desktop-update-install)))
-      (when (and app (seq-some (lambda (update) (plist-get update :app)) installed))
-        (lispm-desktop-update--run-installer (lispm-desktop-update--app) lispm-desktop-update--reopen)))))
+    (let* ((updates (lispm-desktop-update-updates))
+           (split-migration (seq-some (lambda (update) (plist-get update :split-migration)) updates))
+           (app (lispm-desktop-update-needs-installer-p updates)))
+      (if split-migration
+          ;; Hand off directly to install.sh so migrate_to_split_layout
+          ;; clones the 4 split repos without fast-forwarding away desktop/.
+          (lispm-desktop-update--run-installer (lispm-desktop-update--app) lispm-desktop-update--reopen)
+        (let ((installed (lispm-desktop-update-install)))
+          (when (and app (seq-some (lambda (update) (plist-get update :app)) installed))
+            (lispm-desktop-update--run-installer (lispm-desktop-update--app) lispm-desktop-update--reopen)))))))
 
 (defun lispm-desktop-update--quit ()
   "Install the updates found as Emacs quits, when they are to be; a batch
