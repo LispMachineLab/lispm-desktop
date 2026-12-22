@@ -4,7 +4,7 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm-desktop
-;; Version: 0.28.7
+;; Version: 0.30.0
 ;; Package-Requires: ((emacs "30.1") (avy "0") (cape "0") (consult "0")
 ;;                    (corfu "0") (dirvish "0") (dracula-theme "0")
 ;;                    (eat "0") (embark "0") (embark-consult "0")
@@ -97,10 +97,11 @@
 (require 'lispm-desktop-deps)
 (unwind-protect
     (progn
-      ;; LispM UI (including Kit, Finder, and Prebuilt), which draws the
-      ;; forms and asks what LispM and its applications ask; LispM's agent
-      ;; requires it too.
+      ;; LispM UI (including Kit and Prebuilt), which draws the forms and asks
+      ;; what LispM and its applications ask; LispM's agent requires it too.
       (lispm-desktop-deps-ensure 'lispm-ui)
+      ;; Built-in Finder lives under builtin/finder in the unified monorepo.
+      (lispm-desktop-deps-ensure 'lispm-finder)
       ;; The browser is lispm-browser, which the desktop's browser files require.
       (lispm-desktop-deps-ensure 'lispm-browser)
       ;; Auth is installed before LispM Agent, which actively depends on it,
@@ -160,6 +161,7 @@
 (require 'lispm-desktop-app-window)
 (require 'lispm-desktop-needs)
 (require 'lispm-desktop-store)
+(require 'lispm-desktop-bundles)
 (require 'lispm-desktop-console)
 (require 'lispm-desktop-app-yeetube)
 (require 'lispm-desktop-app-games)
@@ -173,6 +175,7 @@
 (require 'lispm-desktop-guide)
 (require 'lispm-desktop-exwm)
 (require 'lispm-desktop-languages)
+(require 'lispm-desktop-preview)
 (require 'lispm-desktop-ai)
 (require 'lispm-desktop-agent-list)
 (require 'lispm-desktop-shells)
@@ -264,6 +267,19 @@ boxes.  A download that fails, as offline, is only reported."
              (not (lispm-desktop-sidebar-current-view)))
     (lispm-desktop-sidebar-select lispm-desktop-startup-view)))
 
+(defun lispm-desktop--reveal-for-auth ()
+  "Show the initial frame for an interactive password prompt without `*scratch*'.
+Replace `*scratch*' in the selected window with `lispm-desktop-empty-buffer'
+before revealing the frame so neither the pre-prompt draw nor restoring the
+window configuration after unlock exposes `*scratch*'."
+  (let ((window (selected-window)))
+    (when (and (window-live-p window)
+               (equal (buffer-name (window-buffer window)) "*scratch*")
+               (fboundp 'lispm-desktop-empty-buffer))
+      (set-window-buffer window (lispm-desktop-empty-buffer))))
+  (when (fboundp 'lispm-desktop-early-reveal-frame)
+    (lispm-desktop-early-reveal-frame)))
+
 (defun lispm-desktop--setup-desktop (first)
   "Set Emacs up as the desktop; FIRST is non-nil at the first start."
   (lispm-desktop-assistant-progress 0 4 "Preparing common packages")
@@ -299,6 +315,7 @@ boxes.  A download that fails, as offline, is only reported."
   (lispm-desktop-setup-needs)
   (lispm-desktop-setup-app-games)
   (lispm-desktop-setup-store)
+  (lispm-desktop-setup-bundles)
   (lispm-desktop-setup-strip)
   (lispm-desktop-setup-guide)
   (setq lispm-desktop--set-up t)
@@ -308,6 +325,7 @@ boxes.  A download that fails, as offline, is only reported."
   (lispm-desktop-setup-glass)
   (lispm-desktop-setup-i18n)
   (lispm-desktop-setup-langs)
+  (lispm-desktop-setup-preview)
   (when (and (bound-and-true-p lispm-desktop-deps--fast-install-active)
              (fboundp 'lispm-desktop-deps-flush-deferred-compiles))
     (lispm-desktop-deps-flush-deferred-compiles t))
@@ -335,6 +353,8 @@ boxes.  A download that fails, as offline, is only reported."
     (lispm-desktop--remove-package-assistant-advice)
     (if prepared
         (unless (lispm-desktop-auth-started-hidden-p)
+          (when (lispm-desktop-auth-will-prompt-p)
+            (lispm-desktop--reveal-for-auth))
           (lispm-desktop-auth-setup))
       (when (lispm-desktop-auth-started-hidden-p)
         (lispm-desktop-auth-ensure))))
@@ -370,8 +390,8 @@ are set up as there; then the first frame becomes the terminal, see
   (add-variable-watcher 'lispm-desktop-theme #'lispm-desktop--theme-changed)
   (lispm-desktop-setup-i18n)
   (lispm-desktop-setup-langs)
+  (lispm-desktop-setup-preview)
   (lispm-desktop-assistant-progress 2 3 "Finishing setup")
-  (lispm-desktop-ai-install)
   (lispm-desktop-form-setup)
   (condition-case err
       (lispm-desktop-setup-lispm)
@@ -401,6 +421,8 @@ are set up as there; then the first frame becomes the terminal, see
              (timerp lispm-desktop-update--timer))
     (cancel-timer lispm-desktop-update--timer)
     (setq lispm-desktop-update--timer nil))
+  (when (fboundp 'lispm-desktop-early-reveal-frame)
+    (lispm-desktop-early-reveal-frame))
   (dolist (fn '(lispm-desktop-activate
                 lispm-desktop--show-startup-view
                 lispm-desktop-start-as--open-terminal
