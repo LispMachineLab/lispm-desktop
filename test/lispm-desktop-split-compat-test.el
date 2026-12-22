@@ -31,8 +31,10 @@
 ;;; Code:
 
 (require 'ert)
+(require 'cl-lib)
 (require 'lispm-desktop-deps)
 (require 'lispm-desktop-update-safety)
+(require 'lispm-desktop-update)
 
 (ert-deftest lispm-desktop-deps-split-candidates-finder-bundled ()
   "Finder is discoverable both in monorepo and bundled inside standalone `lispm-desktop'."
@@ -88,6 +90,40 @@ but never as a bare `lispm-kernel' directory without `runtime/auth'."
     (should (member "/tmp/sys/lispm-kernel/lisp" kernel))
     (should (member "/tmp/sys/agent/lisp" agent))
     (should (member "/tmp/sys/lispm-agent/lisp" agent))))
+
+(ert-deftest lispm-desktop-update-desktop-p-recognizes-monorepo ()
+  "`lispm-desktop-update--desktop-p' matches both standalone and monorepo roots."
+  (let* ((root (make-temp-file "lispm-desktop-p-" t))
+         (desktop-dir (expand-file-name "desktop/" root)))
+    (unwind-protect
+        (progn
+          (make-directory desktop-dir t)
+          (let ((lispm-desktop-directory desktop-dir))
+            (should (lispm-desktop-update--desktop-p desktop-dir))
+            (should (lispm-desktop-update--desktop-p root))))
+      (delete-directory root t))))
+
+(ert-deftest lispm-desktop-update-split-migration-hands-off-to-installer ()
+  "A split-migration update needs install.sh even outside LispM.app and
+hands off to `lispm-desktop-update--run-installer' without calling git merge."
+  (let ((lispm-desktop-update--results (list '(:name "LispM" :state update :app t :split-migration t)))
+        (lispm-desktop-update--requested t)
+        (lispm-desktop-update--reopen t)
+        (lispm-desktop-directory "/Users/me/.lispm/lispm/desktop/")
+        (ran nil)
+        (installed 0))
+    (cl-letf (((symbol-function 'lispm-desktop-update--app) #'ignore)
+              ((symbol-function 'lispm-desktop-update-install) (lambda (&rest _) (cl-incf installed) nil))
+              ((symbol-function 'lispm-desktop-update--run-installer)
+               (lambda (app reopen) (setq ran (list app reopen)))))
+      (should (lispm-desktop-update-needs-installer-p))
+      (lispm-desktop-update--install-on-quit)
+      (should (= installed 0))
+      (should (equal ran '(nil t)))
+      (let ((cmd (lispm-desktop-update--installer-command nil t)))
+        (should (string-search "LISPM_OPEN=0" cmd))
+        (should-not (string-search "LISPM_APP_DIR=" cmd))
+        (should (string-search "/Users/me/.lispm/lispm/desktop/install.sh" cmd))))))
 
 (provide 'lispm-desktop-split-compat-test)
 ;;; lispm-desktop-split-compat-test.el ends here
