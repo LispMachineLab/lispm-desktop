@@ -85,11 +85,9 @@ but never as a bare `lispm-kernel' directory without `runtime/auth'."
     (should (member "/tmp/sys/sdk" ui))
     (should (member "/tmp/sys/lispm-ui" ui))
     (should (member "/tmp/sys/runtime/kernel/lisp" kernel))
-    (should (member "/tmp/sys/lispm-kernel/runtime/kernel/lisp" kernel))
     (should (member "/tmp/sys/lispm-kernel/lisp" kernel))
     (should (member "/tmp/sys/agent/lisp" agent))
-    (should (member "/tmp/sys/lispm-agent/lisp" agent))
-    (should (member "/tmp/sys/lispm-agent/agent/lisp" agent))))
+    (should (member "/tmp/sys/lispm-agent/lisp" agent))))
 
 (provide 'lispm-desktop-split-compat-test)
 ;;; lispm-desktop-split-compat-test.el ends here

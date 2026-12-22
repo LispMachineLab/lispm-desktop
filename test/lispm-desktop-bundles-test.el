@@ -22,6 +22,7 @@
   "Bind DIR-VAR to a fresh temporary directory and clean up after BODY."
   (declare (indent 1) (debug (symbolp body)))
   `(let ((,dir-var (make-temp-file "lispm-bundles-test-" t))
+         (lispm-desktop-apps (copy-alist lispm-desktop-apps))
          (lispm-desktop-bundle-directories nil)
          (lispm-desktop-bundle-data-root nil)
          (lispm-desktop-bundle-trusted nil)

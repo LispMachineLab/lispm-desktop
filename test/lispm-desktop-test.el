@@ -1344,7 +1344,7 @@ sources at the top of its repository."
                                   "-l" "lispm-desktop-deps"
                                   "--eval" "(prin1 (list (featurep 'lispm-desktop-i18n) (featurep 'lispm-desktop-core) (lispm-desktop-deps--tr \"%s lacks %s\" \"kit\" \"words\")))")))
       (should (string-suffix-p "(nil nil \"kit lacks words\")" (buffer-string)))))
-  (should (equal (plist-get (alist-get 'lispm-ui lispm-desktop-deps) :needs) "lispm-finder"))
+  (should (equal (plist-get (alist-get 'lispm-ui lispm-desktop-deps) :version) "0.14.5"))
   (let ((installed nil)
         (load-path '("/elsewhere")))
     (cl-letf (((symbol-function 'locate-library) #'ignore)

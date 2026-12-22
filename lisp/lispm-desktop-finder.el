@@ -273,6 +273,9 @@ externally, and all other files open in the editor's Files mode."
     (derived-mode-add-parents 'lispm-desktop-finder-mode '(lispm-desktop-app-window-mode))
   (put 'lispm-desktop-finder-mode 'derived-mode-extra-parents '(lispm-desktop-app-window-mode)))
 
+(with-eval-after-load 'lispm-desktop-platinum-scroll
+  (add-to-list 'lispm-desktop-platinum-scroll-ui-modes 'lispm-desktop-finder-mode))
+
 (defun lispm-desktop-finder--maybe-configure-buffer ()
   "Configure the desktop's Finder buffer when initialized in `lispm-finder-mode'."
   (when (and (eq major-mode 'lispm-finder-mode)

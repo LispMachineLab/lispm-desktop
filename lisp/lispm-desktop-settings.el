@@ -2788,6 +2788,9 @@ window opened in needs it.  This is one of
   (add-hook 'post-command-hook #'lispm-ui-show-focus nil t)
   (hl-line-mode -1))
 
+(with-eval-after-load 'lispm-desktop-platinum-scroll
+  (add-to-list 'lispm-desktop-platinum-scroll-ui-modes 'lispm-desktop-settings-mode))
+
 (defun lispm-desktop-settings--buffer-name (category)
   "Return the name of the buffer of CATEGORY's window, CATEGORY a key of
 `lispm-desktop-settings-categories'."

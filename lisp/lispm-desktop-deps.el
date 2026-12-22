@@ -85,23 +85,23 @@ while LispM Kit, which translates them, is being installed."
 `lispm-desktop-directory' says once the desktop's core is loaded.")
 
 (defconst lispm-desktop-deps
-  '((lispm-ui :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-ui"
-              :monorepo-dir "sdk" :lisp-dir "sdk"
+  '((lispm-ui :url "https://github.com/LispMachineLab/lispm-ui" :checkout "lispm-ui"
+              :monorepo-dir "sdk"
               ;; Its palette, drawing, icons, alerts, menus, fields, scene, sheet, Kit, and Prebuilt.
               :version "0.14.5")
-    (lispm-finder :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-finder"
+    (lispm-finder :url "https://github.com/LispMachineLab/lispm-desktop" :checkout "lispm-finder"
                   :bundled-dir "builtin/finder"
                   :monorepo-dir "builtin/finder" :lisp-dir "builtin/finder"
                   :version "0.2.0")
-    (lispm :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-agent"
-           :monorepo-dir "agent/lisp" :lisp-dir "agent/lisp"
+    (lispm :url "https://github.com/LispMachineLab/lispm-agent" :checkout "lispm-agent"
+           :monorepo-dir "agent/lisp" :lisp-dir "lisp"
            ;; Agent owns project views, built-in spatial Office renderer, and contextual code-region actions.
            :needs "lispm-agents-work" :version "0.27.0")
     (lispm-browser :url "https://github.com/LispMachineLab/lispm-browser" :checkout "lispm-browser"
                    :lisp-dir "lisp" :version "0.4.3")
-    (lispm-kernel :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-kernel"
-                  :monorepo-dir "runtime/kernel/lisp" :lisp-dir "runtime/kernel/lisp")
-    (lispm-auth :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-auth"
+    (lispm-kernel :url "https://github.com/LispMachineLab/lispm-kernel" :checkout "lispm-kernel"
+                  :monorepo-dir "runtime/kernel/lisp" :lisp-dir "lisp")
+    (lispm-auth :url "https://github.com/LispMachineLab/lispm-kernel" :checkout "lispm-auth"
                 :split-checkout "lispm-kernel" :split-dir "runtime/auth"
                 :monorepo-dir "runtime/auth" :lisp-dir "runtime/auth"))
   "The LispM projects the desktop runs: (FEATURE :url URL :checkout NAME

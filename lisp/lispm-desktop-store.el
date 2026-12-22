@@ -5095,6 +5095,9 @@ a grid of icons in pages, or an item's page in its place.
   (add-hook 'post-command-hook #'lispm-desktop-store--hold-still nil t)
   (hl-line-mode -1))
 
+(with-eval-after-load 'lispm-desktop-platinum-scroll
+  (add-to-list 'lispm-desktop-platinum-scroll-ui-modes 'lispm-desktop-store-mode))
+
 (defun lispm-desktop-store--hold-still ()
   "Show the App Store's buffer from its start in each window showing it,
 never scrolled down or sideways, as a command such as \\`C-l' may

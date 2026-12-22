@@ -233,12 +233,9 @@ It takes no focus and hooks run for new frames do not see it."
                                     (window-end window t)
                                     (point-min) (point-max)))))))
 
-(defconst lispm-desktop-platinum-scroll-ui-modes
+(defvar lispm-desktop-platinum-scroll-ui-modes
   '(lispm-ui-form-mode
-    lispm-desktop-settings-mode
     lispm-finder-mode
-    lispm-desktop-finder-mode
-    lispm-desktop-store-mode
     lispm-desktop-app-ui-mode
     lispm-security-mode
     lispm-security-finding-mode)
