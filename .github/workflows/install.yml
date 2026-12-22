@@ -95,7 +95,7 @@ jobs:
               (dolist (package (quote (vertico consult magit exec-path-from-shell)))
                 (unless (package-installed-p package)
                   (error "Not installed: %s" package)))
-              (load (expand-file-name "sys/lispm/desktop/lisp/lispm-desktop-early" (getenv "LISPM_HOME")) nil t)
+              (load (expand-file-name "sys/lispm-desktop/lisp/lispm-desktop-early" (getenv "LISPM_HOME")) nil t)
               (require (quote comp))
               (native-compile (quote (lambda (x) (1+ x))))
               (unless (= emacs-major-version (string-to-number (getenv "LISPM_EMACS")))
