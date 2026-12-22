@@ -8,12 +8,11 @@ LISPM_AGENT ?= ../lispm-agent/lisp
 # forms, translates words, and manages files: a checkout beside this one by
 # default, as lispm-desktop-deps.el looks for it.
 LISPM_UI ?= ../lispm-ui
-# lispm-stickies, whose notes the desktop shows: with a checkout beside this
-# one, the tests of Stickies on the desktop run too.
-LISPM_STICKIES ?= ../lispm-stickies
-# lispm-auth, whose store the desktop opens at the first start: a checkout
-# beside this one by default, as lispm-desktop-auth.el looks for it.
-LISPM_AUTH ?= ../lispm-auth
+# lispm-stickies, whose notes the desktop shows: bundled under builtin/stickies.
+LISPM_STICKIES ?= builtin/stickies
+# lispm-auth, whose store the desktop opens at the first start: under
+# lispm-kernel/runtime/auth by default, as lispm-desktop-deps.el looks for it.
+LISPM_AUTH ?= ../lispm-kernel/runtime/auth
 STICKIES = $(if $(wildcard $(LISPM_STICKIES)/lispm-stickies.el),-L $(LISPM_STICKIES))
 # Package workflow tests must never discover the user's installed packages.
 TEST_PROFILE = --eval '(setq user-emacs-directory (file-name-as-directory (make-temp-file "lispm-desktop-test-profile-" t)) package-user-dir (expand-file-name "elpa" user-emacs-directory) package-directory-list nil package-alist nil)'
