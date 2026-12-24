@@ -611,9 +611,12 @@ candidate box align with the inline `Command: █' prompt.")
 (defvar lispm-desktop-genera--listener-timer nil
   "Debounce timer refreshing `Dynamic Lisp Listener 1' during AI streaming.")
 
+(declare-function lispm-desktop-agent-enabled-p "lispm-desktop" ())
 (defun lispm-desktop-genera-agent-ready-p ()
   "Return non-nil when LispM's system agent has a configured model backend."
-  (and (or (featurep 'lispm-bar) (require 'lispm-bar nil t))
+  (and (or (not (fboundp 'lispm-desktop-agent-enabled-p))
+           (lispm-desktop-agent-enabled-p))
+       (or (featurep 'lispm-bar) (require 'lispm-bar nil t))
        (fboundp 'lispm-bar-ready-p)
        (ignore-errors (lispm-bar-ready-p))))
 
@@ -776,16 +779,28 @@ candidate box align with the inline `Command: █' prompt.")
 (declare-function lispm-desktop-guide "lispm-desktop-guide" ())
 (declare-function lispm-terminal-quit "lispm-terminal" ())
 
+(defun lispm-desktop-genera--welcome-agent-command ()
+  "Return the command for the welcome page New Agent button, or nil if none."
+  (if (or (not (fboundp 'lispm-desktop-agent-enabled-p))
+          (lispm-desktop-agent-enabled-p))
+      'lispm-desktop-agent-lispm-new
+    (when-let* ((available (and (fboundp 'lispm-agents-available)
+                                (lispm-agents-available)))
+                (entry (seq-find (lambda (item) (not (eq (car item) 'lispm))) available)))
+      (plist-get (cdr entry) :command))))
+
 (defun lispm-desktop-genera-welcome-actions ()
   "Return the quick-action button specifications for the unified welcome page:
 \((KEY LABEL COMMAND SHORTCUT) ...)."
   (let ((in-focus (bound-and-true-p lispm-terminal-mode))
         (has-focus (or (bound-and-true-p lispm-terminal-mode)
                        (and (fboundp 'lispm-desktop-lispm-terminal-available-p)
-                            (lispm-desktop-lispm-terminal-available-p)))))
+                            (lispm-desktop-lispm-terminal-available-p))))
+        (agent-cmd (lispm-desktop-genera--welcome-agent-command)))
     `((file ,(lispm-desktop-tr "New File…") find-file "C-x C-f")
       (project ,(lispm-desktop-tr "Open Project…") project-switch-project "C-c p")
-      (agent "New Agent" lispm-desktop-agent-lispm-new "C-c a")
+      ,@(when agent-cmd
+          `((agent "New Agent" ,agent-cmd "C-c a")))
       (terminal "New Terminal" lispm-desktop-shell-toggle "C-c t")
       ,@(when has-focus
           `((focus ,(if in-focus

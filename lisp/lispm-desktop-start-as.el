@@ -129,9 +129,12 @@ line, so its process id tells it from any other start."
              (rassq (cdr note) lispm-desktop-start-as-choices)
              (cdr note))))))
 
+(declare-function lispm-desktop-agent-enabled-p "lispm-desktop" ())
 (defun lispm-desktop-lispm-terminal-available-p ()
-  "Return non-nil when LispM Agent has its terminal, lispm-terminal.el."
-  (locate-library "lispm-terminal"))
+  "Return non-nil when LispM Agent is enabled and has lispm-terminal.el."
+  (and (or (not (fboundp 'lispm-desktop-agent-enabled-p))
+           (lispm-desktop-agent-enabled-p))
+       (locate-library "lispm-terminal")))
 
 (defun lispm-desktop-start-as--choose ()
   "Settle what this start is, `lispm-desktop-started-as', and return it.

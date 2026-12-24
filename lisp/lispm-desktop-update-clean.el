@@ -152,6 +152,7 @@
                (memq (lispm-desktop-sidebar-current-view) '(files shells)))
       (lispm-desktop-sidebar-select 'agents))))
 
+(declare-function lispm-desktop-agent-enabled-p "lispm-desktop" ())
 (defun lispm-desktop-update--open-clean-agent (directory)
   "Start and display an agent session in DIRECTORY; return its buffer."
   (let* ((available (and (fboundp 'lispm-agents-available)
@@ -161,7 +162,9 @@
     (cond
      ((and agent (fboundp 'lispm-agents-new))
       (lispm-agents-new agent directory))
-     ((fboundp 'lispm-desktop-lispm-new)
+     ((and (fboundp 'lispm-desktop-lispm-new)
+           (or (not (fboundp 'lispm-desktop-agent-enabled-p))
+               (lispm-desktop-agent-enabled-p)))
       (let ((buffer (lispm-desktop-lispm-new directory)))
         (if (fboundp 'lispm-agents-show)
             (lispm-agents-show buffer)
