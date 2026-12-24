@@ -17,8 +17,11 @@ these views in the session area and handles sidebar hit regions.
 
 * The LispM projects
 
+| [[https://github.com/LispMachineLab/lispm][lispm]]           | top-level umbrella and release manifest (=components.eld=)        |
 | [[https://github.com/LispMachineLab/lispm-agent][lispm-agent]]     | AI agents inside Emacs                                            |
 | *lispm-desktop* | Emacs as a classic-style desktop, set up as a workspace for agents (this repository) |
+| [[https://github.com/LispMachineLab/lispm-kernel][lispm-kernel]]    | Common Lisp (SBCL) runtime kernel, =lispm-exec=, HTTP/WS, auth, and security |
+| [[https://github.com/LispMachineLab/lispm-ui][lispm-ui]]        | pure UI & SDK layer (controls, forms, looks, =lispm-kit=, =lispm-prebuilt=) |
 | [[https://github.com/LispMachineLab/lispm-browser][lispm-browser]]   | a WebKit browser in Emacs, with keyboard hints and Chrome extensions |
 | [[https://github.com/LispMachineLab/lispm-store][lispm-store]]     | the catalog LispM Desktop's App Store installs from               |
 
@@ -47,7 +50,7 @@ itself up to date (see [[*Updating][Updating]]); to uninstall, delete =/Applicat
 =~/.lispm=.
 
 LispM.app runs on Emacs 31.  The experimental LispM runs on Emacs 32, still in development, for
-what only it can do, as OpenGL drawn in a buffer ([[https://github.com/LispMachineLab/lispm-gl][lispm-gl]]):
+what only it can do, as OpenGL drawn in a buffer (=lispm-gl=, bundled in [[https://github.com/LispMachineLab/lispm-ui][lispm-ui]]):
 
 #+begin_src sh
 curl -fsSL https://lispm.ai/install.sh | LISPM_EMACS=32 sh
@@ -265,7 +268,7 @@ speaks, or of =LANGUAGE=, =LC_ALL=, =LC_MESSAGES= and =LANG=; else American Engl
 
 The code writes its words in English through ~lispm-desktop-tr~ and its kin (see
 =lisp/lispm-desktop-i18n.el=); =i18n/= holds a catalog per language, and the engine of
-[[https://github.com/LispMachineLab/lispm-kit][LispM Kit]], which every LispM program shares, translates them.  The desktop installs LispM Kit
+=lispm-kit= (bundled in [[https://github.com/LispMachineLab/lispm-ui][LispM UI]]), which every LispM program shares, translates them.  The desktop installs LispM UI
 at its first start, as it does the agents and the browser.
 
 ** A proxy
@@ -311,7 +314,7 @@ its output in =*Service: NAME*=.
 ** Security
 
 LispM keeps the keys its agents use encrypted under one password, and asks for it when it starts
-(LispM Auth, [[https://github.com/LispMachineLab/lispm-auth][lispm-auth]]).  The Security control panel says how the
+(LispM Auth, [[https://github.com/LispMachineLab/lispm-kernel/tree/main/runtime/auth][lispm-kernel/runtime/auth]]).  The Security control panel says how the
 password stands, sets it the first time, changes it, locks the store now, and says whether the
 Desktop asks for the password when it starts; the Desktop asks by default, and the panel revokes
 that.  LispM itself always asks, and the panel cannot revoke it.
@@ -507,7 +510,7 @@ desktop's in one way, the App Store's, at its install and at every start.
    autoloaded command showing its buffer, which the App Store runs in the application's window, and
    says what that window shows with public functions of its own: what its status is, the text and
    buttons of a page while it has nothing to show, as [[https://github.com/LispMachineLab/lispm-rotom][Rotom]] gives ~lispm-rotom-installed-p~ and
-   ~lispm-rotom-running-p~.  It declares each of its commands once with [[https://github.com/LispMachineLab/lispm-kit][LispM Kit]]'s
+   ~lispm-rotom-running-p~.  It declares each of its commands once with =lispm-kit= (in [[https://github.com/LispMachineLab/lispm-ui][LispM UI]])'s
    ~lispm-kit-define-commands~: its keys, its menu item, what it does, when it is enabled and, for
    the main ones, the words of a button.  Emacs shows the keys and menus as any mode's; the desktop
    reads the rest from the mode's ~lispm-kit-commands~ property, plain data, for the window's
@@ -518,7 +521,7 @@ desktop's in one way, the App Store's, at its install and at every start.
    the rest (status, pages) is said with ~lispm-desktop-app-ui-define~ in
    =lisp/lispm-desktop-app-skins.el=, made of those public functions, as Rotom's skin there is; a
    skin's own ~:buttons~ and ~:keys~ still come before what the package declares.  An
-   application running windows of its own, as [[https://github.com/LispMachineLab/lispm-stickies][Stickies]] does, gives a ~:feature~ instead of a command:
+   application running windows of its own, as Stickies (=builtin/stickies/=) does, gives a ~:feature~ instead of a command:
    its library offers the variables and hooks a frontend sets, as Stickies'
    ~lispm-stickies-show-note-function~, and a file of the desktop's, as
    =lisp/lispm-desktop-app-stickies.el=, sets them once the library is loaded and makes it the desktop's
