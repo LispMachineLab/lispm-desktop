@@ -117,10 +117,15 @@
       ;; The editor's agents are lispm-agent's, which lispm-desktop-ai.el requires.
       (lispm-desktop-deps-ensure 'lispm)
       ;; Runtime primitives (lispm-exec, lispm-local-http, lispm-websocket)
-      ;; and the kernel client live in lispm-kernel/lisp.  Ensure Kernel after
-      ;; Agent so lispm-kernel/lisp prepends ahead of Agent on `load-path'
-      ;; while legacy monorepo checkouts still resolve `lispm-exec'.
-      (lispm-desktop-deps-ensure 'lispm-kernel))
+      ;; and the kernel client live in lispm-kernel/lisp.  Promote its directory
+      ;; to the front of `load-path' when it supplies `lispm-exec' so Kernel's
+      ;; runtime implementations take precedence over older Agent copies even if
+      ;; Kernel was already activated earlier.
+      (lispm-desktop-deps-ensure 'lispm-kernel)
+      (when-let* ((kernel-main (locate-library "lispm-kernel"))
+                  (kernel-dir (directory-file-name (file-name-directory kernel-main)))
+                  ((file-readable-p (expand-file-name "lispm-exec.el" kernel-dir))))
+        (setq load-path (cons kernel-dir (delete kernel-dir load-path)))))
   (when (and (bound-and-true-p lispm-desktop-deps--fast-install-active)
              (fboundp 'lispm-desktop-deps-flush-deferred-compiles))
     (lispm-desktop-deps-flush-deferred-compiles t))
