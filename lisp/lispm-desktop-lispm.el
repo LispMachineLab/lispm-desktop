@@ -687,7 +687,8 @@ Panels and its App Store, `lispm-desktop-skill-directory'."
 (defun lispm-desktop-setup-lispm ()
   "Load LispM and register its agents with the agent tools."
   (lispm-desktop-deps-ensure 'lispm)
-  (require 'lispm)
+  (or (require 'lispm-agent nil t)
+      (require 'lispm))
   (lispm-desktop-lispm--setup-stage)
   ;; LispM's agents find the desktop's skills, and those the App Store
   ;; installed with its applications; LispM knows nothing of the desktop,
