@@ -50,6 +50,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'svg)
+(require 'lispm-ui-look-genera)
 (require 'lispm-desktop-look)
 (require 'lispm-desktop-platinum)
 (require 'lispm-desktop-popup)
@@ -77,13 +78,10 @@
   '((:eval (lispm-desktop-genera-who-line)))
   "LispM's Who-Line on the root screen in the `genera' look.")
 
-(lispm-ui-look-define
+(lispm-ui-look-extend
  'genera
- :title "Symbolics Genera"
  :description (lispm-desktop-tr-noop "Symbolics Genera's monochrome Dynamic Windows: inverse-video labels, Who-Line and Command Menus")
  :theme 'genera
- :system-families lispm-desktop-genera-families
- :list-families lispm-desktop-genera-families
  :menu-bar nil
  :control-strip nil
  :icon-side nil
@@ -113,32 +111,8 @@
 
 ;;;; Paper-white bold-italic pane headers and Pane Command Menu
 
-(defun lispm-desktop-genera--ink-label (label ink)
-  "Return LABEL coloured in INK, keeping its own faces under it."
-  (let ((copy (copy-sequence label)))
-    (add-face-text-property 0 (length copy) `(:foreground ,ink) nil copy)
-    copy))
-
-(defun lispm-desktop-genera-draw-caption (palette width &optional active label label-x)
-  "Return an SVG of a Genera Dynamic Windows pane header WIDTH pixels wide.
-Panes wear a crisp paper-white header with bold-italic black text when
-ACTIVE (italic when inactive) and a 1px solid black rule below."
-  (let* ((h lispm-ui-title-bar-height)
-         (svg (svg-create width h))
-         (outline (plist-get palette :outline))
-         (ground (plist-get palette :content))
-         (ink (plist-get palette (if active :outline :muted))))
-    (lispm-ui-svg-paint svg 0 0 width (1- h) ground)
-    (lispm-ui-svg-paint svg 0 (1- h) width 1 outline)
-    (when label
-      (let ((label (copy-sequence label)))
-        (add-face-text-property 0 (length label)
-                                `(:foreground ,ink :slant italic :weight ,(if active 'bold 'normal))
-                                nil label)
-        (lispm-ui-svg-content
-         svg label (or label-x 6) 0 (1- h) ink
-         (if active 'lispm-ui-title 'lispm-ui-title-inactive))))
-    svg))
+(defalias 'lispm-desktop-genera--ink-label #'lispm-ui-genera-ink-label)
+(defalias 'lispm-desktop-genera-draw-caption #'lispm-ui-genera-draw-caption)
 
 (defun lispm-desktop-genera-draw-box (palette kind &optional pressed)
   "Return an SVG of a Genera 1-bit pane header box of KIND (`menu',
@@ -171,21 +145,6 @@ ACTIVE (italic when inactive) and a 1px solid black rule below."
          (lispm-ui-svg-outline svg 5 4 (- w 8) (- h 9) fg)
          (lispm-ui-svg-paint svg 5 4 (- w 8) 2 fg))))
     svg))
-
-(cl-defmethod lispm-ui-title-layout (width title-width
-                                           &context (lispm-ui-look (lispm-desktop-genera-look genera))
-                                           &optional _controls margins)
-  "Lay a Genera Dynamic Windows pane header WIDTH pixels wide out:
-a pure paper-white label bar with bold-italic text and no control buttons."
-  (pcase-let* ((`(,lead . ,trail) (or margins '(0 . 0)))
-               (lead (lispm-desktop-look-box-margin lead))
-               (trail (lispm-desktop-look-box-margin trail))
-               (start lead)
-               (end (- width trail))
-               (title (max 0 (min title-width (- end start 12))))
-               (label-x (+ start 6)))
-    (list :start start :end end :title title :label-x label-x :margins (cons lead trail)
-          :ridges nil)))
 
 (defvar lispm-desktop-editor--frame)
 (declare-function lispm-desktop-editor-activate "lispm-desktop-editor" ())
@@ -482,184 +441,7 @@ inner 1px black rule around the pane."
     (lispm-ui-svg-paint svg 9 (+ y 5) 2 7 outline)
     svg))
 
-;;;; 1-bit Command Menus and Notification Alerts
-
-(cl-defmethod lispm-ui-draw-menu (palette items width highlight
-                                          &context (lispm-ui-look (lispm-desktop-genera-look genera)))
-  "Return a 1-bit Genera Command Menu of ITEMS WIDTH pixels wide, in PALETTE:
-paper white framed with a black border and 2px bottom/right drop shadow,
-the highlighted row inverted in solid black."
-  (pcase-let* ((`(,tops . ,height) (lispm-ui-menu--rows items))
-               (svg (svg-create width height))
-               (icons (lispm-ui-menu--icon-room items))
-               (outline (plist-get palette :outline))
-               (ground (plist-get palette :content))
-               (muted (plist-get palette :muted))
-               (inset 2))
-    (lispm-ui-svg-paint svg 0 0 width height ground)
-    (lispm-ui-svg-outline svg 0 0 width height outline)
-    (lispm-ui-svg-paint svg 1 (1- height) (1- width) 1 outline)
-    (lispm-ui-svg-paint svg (1- width) 1 1 (1- height) outline)
-    (seq-do-indexed
-     (lambda (item index)
-       (let ((top (nth index tops)))
-         (if (lispm-ui-menu--separator-p item)
-             (lispm-ui-svg-paint svg 2 (+ top (/ lispm-ui-menu-separator-height 2))
-                                 (- width 4) 1 outline)
-           (let* ((h (lispm-ui-menu--item-height))
-                  (lit (eql index highlight))
-                  (enabled (lispm-ui-menu--enabled-p item))
-                  (ink (cond (lit ground)
-                             (enabled outline)
-                             (t muted)))
-                  (face (lispm-ui-menu--face (or lit enabled)))
-                  (key (and (not (plist-get item :submenu)) (lispm-ui-menu--key item)))
-                  (label (lispm-desktop-genera--ink-label (plist-get item :label) ink)))
-             (when lit
-               (lispm-ui-svg-paint svg inset top (- width inset inset) h outline))
-             (when (plist-get item :checked)
-               (lispm-ui-svg-content svg (propertize "✓" 'face `(:foreground ,ink))
-                                     (if lispm-ui-menu-small 3 5) top h ink face))
-             (when-let* ((icon (plist-get item :icon))
-                         (size (min lispm-ui-menu-icon-size h)))
-               (lispm-ui-svg-emacs-image svg icon (lispm-ui-menu--label-x)
-                                         (+ top (/ (- h size) 2)) size size))
-             (lispm-ui-svg-content svg label (+ (lispm-ui-menu--label-x) icons) top h ink face)
-             (cond ((plist-get item :submenu)
-                    (lispm-ui-svg-arrow svg (- width 10) (+ top (/ (- h 7) 2)) 4 'right ink))
-                   (key
-                    (lispm-ui-svg-content
-                     svg (propertize key 'face `(:foreground ,ink))
-                     (- width (lispm-ui-menu--key-margin) (lispm-ui-menu--label-width key))
-                     top h ink face)))))))
-     items)
-    svg))
-
-(defun lispm-desktop-genera--svg-alert-icon (svg icon x y)
-  "Draw a 1-bit monochrome Genera notification glyph for ICON at X, Y on SVG."
-  (let ((s 32))
-    (lispm-ui-svg-paint svg x y s s "#FFFFFF")
-    (lispm-ui-svg-outline svg x y s s "#000000")
-    (lispm-ui-svg-outline svg (+ x 2) (+ y 2) (- s 4) (- s 4) "#000000")
-    (svg-text svg (pcase icon ('stop "ABORT") ('caution "WARN") (_ "LISP"))
-              :x (+ x 16) :y (+ y 19) :text-anchor "middle" :fill "#000000"
-              :font-family "monospace" :font-size 8 :font-weight "bold")))
-
-(cl-defmethod lispm-ui-alert-layout (message detail buttons
-                                             &context (lispm-ui-look (lispm-desktop-genera-look genera)))
-  "Lay a 1-bit Genera notification box of MESSAGE, DETAIL and BUTTONS out."
-  (let* ((w lispm-desktop-look-alert-width)
-         (border lispm-desktop-genera-alert-border)
-         (gap 10)
-         (caption lispm-ui-title-bar-height)
-         (text-width (- w lispm-desktop-look-alert-text-x 20))
-         (lines (lispm-ui-alert--wrap message text-width 'lispm-ui-title))
-         (details (and detail (lispm-ui-alert--wrap detail text-width 'lispm-ui-list)))
-         (body (+ border caption 16))
-         (text-bottom (+ body (* 16 (length lines)) (if details (+ 6 (* 16 (length details))) 0)))
-         (top (+ (max text-bottom (+ body 32)) 16))
-         (ordered (lispm-desktop-look-button-order buttons))
-         (widths (mapcar (lambda (button) (lispm-desktop-look-push-button-width (car button))) ordered))
-         (total (+ (apply #'+ widths) (* gap (max 0 (1- (length ordered))))))
-         (x (/ (- w total) 2))
-         (placed nil))
-    (cl-mapc (lambda (button width)
-               (pcase-let ((`(,label ,value ,role) button))
-                 (push (list label value role x top width) placed)
-                 (setq x (+ x width gap))))
-             ordered widths)
-    (list :width w
-          :height (+ top lispm-ui-button-height 14 border)
-          :message lines :detail details
-          :buttons (seq-sort-by (lambda (button) (seq-position buttons (nth 1 button)
-                                                               (lambda (b value) (equal (nth 1 b) value))))
-                                #'< placed))))
-
-(cl-defmethod lispm-ui-draw-alert (palette icon message detail buttons pressed focused
-                                           &context (lispm-ui-look (lispm-desktop-genera-look genera)))
-  "Return a 1-bit Genera notification dialog of ICON, MESSAGE, DETAIL and
-BUTTONS."
-  (let* ((layout (lispm-ui-alert-layout message detail buttons))
-         (w (plist-get layout :width))
-         (h (plist-get layout :height))
-         (b lispm-desktop-genera-alert-border)
-         (caption lispm-ui-title-bar-height)
-         (svg (svg-create w h))
-         (outline (plist-get palette :outline))
-         (ground (plist-get palette :content))
-         (y (+ b caption 16))
-         (title lispm-desktop-look-alert-title)
-         (header (lispm-desktop-genera-draw-caption palette (- w b b) t title 8)))
-    (lispm-ui-svg-paint svg 0 0 w h ground)
-    (lispm-ui-svg-outline svg 0 0 w h outline)
-    (lispm-ui-svg-outline svg 1 1 (- w 2) (- h 2) outline)
-    (lispm-ui-svg-outline svg 4 4 (- w 8) (- h 8) outline)
-    (dom-set-attribute header 'x b)
-    (dom-set-attribute header 'y b)
-    (dom-append-child svg header)
-    (lispm-desktop-genera--svg-alert-icon svg icon (+ b 16) y)
-    (lispm-ui-svg-alert-contents svg layout lispm-desktop-look-alert-text-x y palette
-                                 pressed focused)
-    svg))
-
-;;;; 1-bit Controls, Placards, Tabs and Scroll Bars
-
-(cl-defmethod lispm-ui-svg-focus-ring (svg x y width height _radius palette
-                                           &context (lispm-ui-look (lispm-desktop-genera-look genera)))
-  "Mark on SVG the control in the WIDTH by HEIGHT box at X, Y with a 1-bit
-dotted ring."
-  (lispm-ui-svg-dotted svg (+ x 2) (+ y 2) (- width 4) (- height 4)
-                       (plist-get palette :outline)))
-
-(cl-defmethod lispm-ui-svg-push-button (svg x y palette label width
-                                            &context (lispm-ui-look (lispm-desktop-genera-look genera))
-                                            &key state default focused font)
-  "Draw on SVG at X, Y a 1-bit Genera command button WIDTH pixels wide:
-paper white outlined in black with a 2px bottom/right drop shadow, or
-solid black inverse video when STATE is `pressed'."
-  (let* ((h lispm-ui-button-height)
-         (outline (plist-get palette :outline))
-         (pressed (eq state 'pressed))
-         (disabled (eq state 'disabled))
-         (bg (if pressed outline (plist-get palette :content)))
-         (fg (cond (pressed (plist-get palette :content))
-                   (disabled (plist-get palette :muted))
-                   (t outline)))
-         (font (or font (lispm-ui-svg-font))))
-    (lispm-ui-svg-paint svg x y width h bg)
-    (lispm-ui-svg-outline svg x y width h (if disabled fg outline))
-    (when (and default (not pressed))
-      (lispm-ui-svg-outline svg (1+ x) (1+ y) (- width 2) (- h 2) (if disabled fg outline)))
-    (unless (or pressed disabled)
-      (lispm-ui-svg-paint svg (+ x 2) (- (+ y h) 2) (- width 2) 2 outline)
-      (lispm-ui-svg-paint svg (- (+ x width) 2) (+ y 2) 2 (- h 2) outline))
-    (when focused
-      (lispm-ui-svg-dotted svg (+ x 3) (+ y 3) (- width 6) (- h 6) fg))
-    (lispm-ui-svg-label svg label (+ x (/ width 2.0)) (+ y 14) fg font)))
-
-(cl-defmethod lispm-ui-svg-bevel-button (svg x y palette width height
-                                             &context (lispm-ui-look (lispm-desktop-genera-look genera))
-                                             &key state label face)
-  "Draw on SVG at X, Y a 1-bit Genera button WIDTH by HEIGHT pixels,
-inverted in solid black when STATE is `pressed'."
-  (let* ((face (or face 'lispm-ui-list))
-         (outline (plist-get palette :outline))
-         (pressed (eq state 'pressed))
-         (disabled (eq state 'disabled))
-         (bg (if pressed outline (plist-get palette :content)))
-         (fg (cond (pressed (plist-get palette :content))
-                   (disabled (plist-get palette :muted))
-                   (t outline))))
-    (lispm-ui-svg-paint svg x y width height bg)
-    (lispm-ui-svg-outline svg x y width height (if disabled fg outline))
-    (unless (or pressed disabled)
-      (lispm-ui-svg-paint svg (1+ x) (+ y height -1) (1- width) 1 outline)
-      (lispm-ui-svg-paint svg (+ x width -1) (1+ y) 1 (1- height) outline))
-    (when label
-      (lispm-ui-svg-content
-       svg (lispm-desktop-genera--ink-label label fg)
-       (+ x (/ (- width (lispm-ui-text-width label face)) 2)) y height
-       fg face))))
+;;;; 1-bit Desktop Chrome (controls, menus, alerts and scroll bars live in `lispm-ui-look-genera')
 
 (cl-defmethod lispm-desktop-platinum--draw-header-ground (svg width palette
                                                               &context (lispm-desktop-look (lispm-desktop-genera-look genera)))
@@ -685,14 +467,6 @@ paper white over a 1px black rule."
                               (plist-get palette :outline) 'lispm-ui-small)))
     svg))
 
-(cl-defmethod lispm-ui-draw-group-side (palette height
-                                                &context (lispm-ui-look (lispm-desktop-genera-look genera)))
-  "Return a side of a 1-bit Genera group box: a 1px black line and pane."
-  (let ((svg (svg-create 2 height)))
-    (lispm-ui-svg-paint svg 0 0 1 height (plist-get palette :outline))
-    (lispm-ui-svg-paint svg 1 0 1 height (plist-get palette :content))
-    svg))
-
 (cl-defmethod lispm-desktop-platinum-draw-placard (palette width height
                                                            &context (lispm-desktop-look (lispm-desktop-genera-look genera))
                                                            &key label font state)
@@ -711,85 +485,6 @@ black-outlined box on paper white with a 1px drop edge when active."
         (lispm-ui-svg-label svg label (/ width 2.0)
                             (round (+ (/ height 2.0) (* 0.35 (plist-get font :size))))
                             outline font)))
-    svg))
-
-(cl-defmethod lispm-ui-draw-check-box (palette on
-                                               &context (lispm-ui-look (lispm-desktop-genera-look genera))
-                                               &key state focused pad)
-  "Return a 1-bit Genera check box: a square outlined in black, filled with
-an inverse-video black square when ON."
-  (let* ((pad (max (or pad 0) (if focused 2 0)))
-         (svg (svg-create (+ 14 (* 2 pad)) (+ 14 (* 2 pad))))
-         (x pad)
-         (y (+ pad 1))
-         (ink (if (eq state 'disabled) (plist-get palette :muted) (plist-get palette :outline))))
-    (when focused
-      (lispm-ui-svg-dotted svg (- x 2) (- y 2) 17 17 ink))
-    (lispm-ui-svg-paint svg x y 13 13 ink)
-    (lispm-ui-svg-paint svg (1+ x) (1+ y) 11 11 (plist-get palette :content))
-    (when on
-      (lispm-ui-svg-paint svg (+ x 3) (+ y 3) 7 7 ink))
-    svg))
-
-(cl-defmethod lispm-ui-draw-radio (palette on
-                                           &context (lispm-ui-look (lispm-desktop-genera-look genera))
-                                           &key state focused pad)
-  "Return a 1-bit Genera option circle: a white circle outlined in black,
-holding a solid black dot when ON."
-  (let* ((pad (max (or pad 0) (if focused 2 0)))
-         (size (+ 12 (* 2 pad)))
-         (middle (/ size 2.0))
-         (svg (svg-create size size))
-         (ink (if (eq state 'disabled) (plist-get palette :muted) (plist-get palette :outline))))
-    (when focused
-      (svg-circle svg middle middle 7 :fill "none" :stroke ink
-                  :stroke-width 1 :stroke-dasharray "1,1"))
-    (svg-circle svg middle middle 5.5 :stroke ink :stroke-width 1
-                :fill (plist-get palette :content))
-    (when on
-      (svg-circle svg middle middle 3.0 :fill ink))
-    svg))
-
-(cl-defmethod lispm-ui-draw-triangle (palette open
-                                              &context (lispm-ui-look (lispm-desktop-genera-look genera)))
-  "Return a 1-bit Genera tree disclosure box, twelve pixels square."
-  (let ((svg (svg-create 12 12))
-        (ink (plist-get palette :outline)))
-    (lispm-ui-svg-paint svg 1 1 9 9 (plist-get palette :content))
-    (lispm-ui-svg-outline svg 1 1 9 9 ink)
-    (lispm-ui-svg-paint svg 3 5 5 1 ink)
-    (unless open
-      (lispm-ui-svg-paint svg 5 3 1 5 ink))
-    svg))
-
-(cl-defmethod lispm-ui-draw-list-header (palette columns
-                                                 &context (lispm-ui-look (lispm-desktop-genera-look genera))
-                                                 &optional label-x)
-  "Return a 1-bit Genera list column header row in PALETTE: paper-white
-cells framed by 1px black rules, the sorted column marked by a 2px black
-bottom rule and a 1-bit sort arrow at the right."
-  (let* ((h lispm-ui-list-header-height)
-         (width (+ 16 (apply #'+ (mapcar #'cadr columns))))
-         (svg (svg-create width h))
-         (outline (plist-get palette :outline))
-         (content (plist-get palette :content))
-         (x 0))
-    (lispm-ui-svg-paint svg 0 0 width h content)
-    (lispm-ui-svg-paint svg 0 0 width 1 outline)
-    (lispm-ui-svg-paint svg 0 (1- h) width 1 outline)
-    (pcase-dolist (`(,label ,w ,sorted ,x-in) (append columns '((nil 16 nil))))
-      (when (> x 0)
-        (lispm-ui-svg-paint svg x 0 1 h outline))
-      (when sorted
-        (lispm-ui-svg-paint svg x (- h 2) w 2 outline))
-      (when label
-        (let ((styled (copy-sequence label)))
-          (when sorted
-            (add-face-text-property 0 (length styled) '(:weight bold) nil styled))
-          (lispm-ui-svg-content svg styled (+ x (or x-in label-x 8)) 0 h
-                                outline 'lispm-ui-list)))
-      (setq x (+ x w)))
-    (lispm-ui-svg-arrow svg (- width 12) 8 4 'down outline)
     svg))
 
 (cl-defmethod lispm-desktop-platinum-draw-tab (palette label width
@@ -822,63 +517,6 @@ black when in FRONT, paper white outlined in black when behind."
     (lispm-ui-svg-paint svg 0 0 width h (plist-get palette :chrome))
     (lispm-ui-svg-paint svg 0 h width 1 (plist-get palette :outline))
     (lispm-ui-svg-paint svg 0 (1+ h) width 2 (plist-get palette :content))
-    svg))
-
-(defun lispm-desktop-genera--svg-hatch (svg x y width height color)
-  "Draw Genera's 1-bit 45-degree hatch (`////') in X, Y, WIDTH, HEIGHT, COLOR."
-  (let ((step 3)
-        (limit (+ width height)))
-    (lispm-ui-svg-outline svg x y width height color)
-    (let ((d 2))
-      (while (< d limit)
-        (let ((x1 (+ x (max 1 (- d height -1))))
-              (y1 (+ y (min (1- height) d)))
-              (x2 (+ x (min (1- width) d)))
-              (y2 (+ y (max 1 (- d width -1)))))
-          (when (and (< x1 (+ x width)) (< y2 (+ y height)))
-            (svg-line svg x1 y1 x2 y2 :stroke color :stroke-width 1)))
-        (setq d (+ d step))))))
-
-(cl-defmethod lispm-ui-scroll-layout (height &context (lispm-ui-look (lispm-desktop-genera-look genera)))
-  "Lay a Genera 1-bit scroll bar HEIGHT pixels tall out: a square end-box at
-either end and the track between."
-  (let ((b lispm-desktop-genera-scroll-button))
-    (list :track b :track-length (max 0 (- height b b)) :up 0 :down (- height b) :arrow b)))
-
-(cl-defmethod lispm-ui-scroll-thumb (height start end min max
-                                            &context (lispm-ui-look (lispm-desktop-genera-look genera)))
-  "Return the thumb of a Genera 1-bit scroll bar HEIGHT pixels tall, as long as
-the part of the buffer from MIN to MAX shown, START to END, is of it,
-sixteen pixels at least; nil when everything shows, or the track is too
-short."
-  (let* ((layout (lispm-ui-scroll-layout height))
-         (track (plist-get layout :track-length))
-         (size (- max min))
-         (shown (- end start)))
-    (when (and (> size 0) (> track 32) (or (> start min) (< end max)))
-      (let* ((length (max 16 (min track (round (* track (/ (float shown) size))))))
-             (fraction (/ (float (- start min)) (max 1 (- size shown)))))
-        (cons (+ (plist-get layout :track) (round (* (- track length) (min 1.0 fraction))))
-              length)))))
-
-(cl-defmethod lispm-ui-draw-scroll-bar (palette height thumb active
-                                                &context (lispm-ui-look (lispm-desktop-genera-look genera)))
-  "Return a Genera 1-bit scroll bar HEIGHT pixels tall: a paper-white
-track outlined in black, 1-bit empty square end-boxes at top and bottom,
-and a 45-degree diagonal-hatched (`////') elevator bar."
-  (let* ((w lispm-ui-scroll-width)
-         (svg (svg-create w height))
-         (layout (lispm-ui-scroll-layout height))
-         (outline (plist-get palette :outline))
-         (ink (if (and active thumb) outline (plist-get palette :muted)))
-         (btn lispm-desktop-genera-scroll-button))
-    (lispm-ui-svg-paint svg 0 0 w height (plist-get palette :content))
-    (lispm-ui-svg-outline svg 0 0 w height outline)
-    (dolist (y (list (plist-get layout :up) (plist-get layout :down)))
-      (lispm-ui-svg-outline svg 0 y w btn outline)
-      (lispm-ui-svg-outline svg 3 (+ y 3) (- w 6) (- btn 6) ink))
-    (when thumb
-      (lispm-desktop-genera--svg-hatch svg 1 (car thumb) (- w 2) (cdr thumb) ink))
     svg))
 
 (cl-defmethod lispm-desktop--draw-icon (spec x y selected label-width family size ascent

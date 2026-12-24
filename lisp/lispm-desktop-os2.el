@@ -61,26 +61,11 @@
 (defconst lispm-desktop-os2-button-width 18
   "Width in pixels of a title bar's buttons, the system menu's included.")
 
-(lispm-ui-look-define
+(lispm-ui-look-extend
  'os2
- :title "OS/2 2.0"
  :description (lispm-desktop-tr-noop "OS/2 2.0's Workplace Shell: teal title bars, pale yellow borders")
  :theme 'os2
  :icons '("os2")
- :system-families '("Helvetica" "Helv" "Arial")
- :list-families '("Helvetica" "Helv" "Arial")
- :family 'pc
- ;; See lispm-desktop-pc.el.
- :metrics `(:box-width ,lispm-desktop-os2-button-width :system-icon t
-            :bevels (:raised ((:light) (:shadow)) :pushed ((:shadow) (:light))
-                     :button ((:light :light) (:shadow :shadow)) :button-pushed ((:shadow :shadow) (:light))
-                     :tab ((:light) (:shadow)) :dialog ((:light) (:shadow)) :menu ((:light) (:shadow)))
-            :button-focus 4
-            :alert-gap 8 :alert-bottom 12
-            :dialog-ground :border-inactive :dialog-inset 0 :dialog-body :chrome
-            :strip-lines (:shadow :light) :strip-ink :text :tree-box :text :group-side (:shadow :light)
-            :radio-sunk t :radio-dot 2 :child-frame-border :shadow :dividers (:border-inactive :shadow :light)
-            :menu-inset 2 :menu-separator (3 :shadow :light) :submenu-button t)
  :menu-bar nil
  :control-strip nil
  :icon-side :left
@@ -94,64 +79,7 @@
  :system-menu (list (lispm-desktop-tr-noop "Restore" "OS/2 2.0") (lispm-desktop-tr-noop "Minimize" "OS/2 2.0")
                     (lispm-desktop-tr-noop "Maximize" "OS/2 2.0") (lispm-desktop-tr-noop "Close" "OS/2 2.0")))
 
-;;;; Colours
-
-(defun lispm-desktop-os2--stipple (svg palette)
-  "Define on SVG the stipple of a scroll bar's track, every other pixel
-grey and white, and return its fill."
-  (let ((defs (or (car (dom-by-tag svg 'defs))
-                  (let ((defs (dom-node 'defs)))
-                    (dom-add-child-before svg defs)
-                    defs))))
-    (dom-append-child defs (dom-node 'pattern '((id . "stipple") (width . 2) (height . 2)
-                                                (patternUnits . "userSpaceOnUse"))
-                                     (dom-node 'rect `((width . 2) (height . 2)
-                                                       (fill . ,(plist-get palette :light))))
-                                     (dom-node 'rect `((width . 1) (height . 1)
-                                                       (fill . ,(lispm-desktop-pc-shadow palette))))
-                                     (dom-node 'rect `((x . 1) (y . 1) (width . 1) (height . 1)
-                                                       (fill . ,(lispm-desktop-pc-shadow palette))))))
-    "url(#stipple)"))
-
-;;;; Title bars
-
-(cl-defmethod lispm-desktop-pc-draw-caption (palette width &context (lispm-desktop-look (eql os2))
-                                                     &optional active label label-x)
-  "Return an SVG of a stretch of title bar WIDTH pixels wide, in PALETTE:
-the bar's colour, ACTIVE or not, between grey lines along its top and
-bottom.  LABEL, as Emacs would show it in the titles' face, is drawn
-from column LABEL-X in the bar's text colour."
-  (pcase-let* ((h lispm-ui-title-bar-height)
-               (svg (svg-create width h))
-               (`(,ground . ,ink) (lispm-desktop-pc-caption-colors palette active))
-               (shadow (lispm-desktop-pc-shadow palette)))
-    (lispm-ui-svg-paint svg 0 0 width h ground)
-    (lispm-ui-svg-paint svg 0 0 width 1 shadow)
-    (lispm-ui-svg-paint svg 0 (1- h) width 1 shadow)
-    (when label
-      (let ((label (copy-sequence label)))
-        (add-face-text-property 0 (length label) `(:foreground ,ink) nil label)
-        (lispm-ui-svg-content
-         svg label label-x 1 (- h 2) ink
-         (if active 'lispm-ui-title 'lispm-ui-title-inactive))))
-    svg))
-
-(cl-defmethod lispm-desktop-pc-draw-system-box (palette &context (lispm-desktop-look (eql os2))
-                                                        &optional pressed icon)
-  "Return an SVG of the system menu button, the window's ICON on a raised
-square, between the title bar's grey lines.  ICON is a string as Emacs
-would show it, its image included, or nil; PRESSED pushes it in."
-  (let* ((w lispm-desktop-os2-button-width)
-         (h lispm-ui-title-bar-height)
-         (svg (svg-create w h))
-         (shadow (lispm-desktop-pc-shadow palette)))
-    (lispm-ui-svg-paint svg 0 0 w h shadow)
-    (lispm-desktop-pc-svg-raise svg 0 1 w (- h 2) palette (and pressed :pushed))
-    (if icon
-        (lispm-ui-svg-content svg icon 1 2 (- h 4) (plist-get palette :text)
-                              'lispm-ui-list)
-      (lispm-ui-svg-paint svg 4 9 10 2 (plist-get palette :text)))
-    svg))
+;;;; Title bars (caption stretch and system box live in `lispm-ui-look-pc')
 
 (cl-defmethod lispm-desktop-pc-draw-caption-button (palette kind &context (lispm-desktop-look (eql os2))
                                                             &optional pressed)
@@ -239,57 +167,7 @@ colour.  CORNER and MARKED are Platinum's, not drawn."
          0 (1- h) ink 'lispm-desktop-platinum-menu-title)))
     svg))
 
-;;;; Message boxes
-
-(cl-defmethod lispm-desktop-pc-svg-alert-icon (svg icon x y &context (lispm-desktop-look (eql os2)))
-  "Draw OS/2 2.0's message box ICON on SVG, its top left at X, Y:
-`note' a white i on a blue disc, `caution' an exclamation mark on a
-yellow triangle, `stop' a white cross on a red disc."
-  (pcase icon
-    ('note
-     (svg-circle svg (+ x 16) (+ y 16) 14.5 :fill "#0000FF" :stroke "#000080" :stroke-width 1)
-     (svg-text svg "i" :x (+ x 16) :y (+ y 24) :text-anchor "middle" :fill "#FFFFFF"
-               :font-family "Times New Roman, Times, serif" :font-size 22 :font-weight "bold"))
-    ('stop
-     (svg-circle svg (+ x 16) (+ y 16) 14.5 :fill "#FF0000" :stroke "#800000" :stroke-width 1)
-     (svg-line svg (+ x 10) (+ y 10) (+ x 22) (+ y 22) :stroke "#FFFFFF" :stroke-width 4)
-     (svg-line svg (+ x 22) (+ y 10) (+ x 10) (+ y 22) :stroke "#FFFFFF" :stroke-width 4))
-    (_
-     (svg-polygon svg (list (cons (+ x 16) (+ y 1.5)) (cons (+ x 31) (+ y 29.5)) (cons (+ x 1) (+ y 29.5)))
-                  :fill "#FFFF00" :stroke "#000000" :stroke-width 1)
-     (svg-text svg "!" :x (+ x 16) :y (+ y 26) :text-anchor "middle" :fill "#000000"
-               :font-family "Helvetica, Arial, sans-serif" :font-size 18 :font-weight "bold"))))
-
-;;;; Controls
-
-(cl-defmethod lispm-ui-draw-group-edge (palette width
-                                                &context (lispm-ui-look (eql os2))
-                                                &optional title bottom)
-  "Return an edge of OS/2 2.0's group box WIDTH pixels wide, grooved: a
-grey line beside a lit one, TITLE breaking the top near its left end;
-BOTTOM draws the bottom edge instead."
-  (let* ((h (if bottom (default-line-height) lispm-ui-group-title-height))
-         (y (if bottom 1 (/ h 2)))
-         (svg (svg-create width h))
-         (shadow (lispm-desktop-pc-shadow palette))
-         (light (plist-get palette :light)))
-    (if bottom
-        (progn (lispm-ui-svg-paint svg 0 0 1 (1+ y) shadow)
-               (lispm-ui-svg-paint svg 1 0 1 y light)
-               (lispm-ui-svg-paint svg (- width 2) 0 1 (1+ y) shadow)
-               (lispm-ui-svg-paint svg (1- width) 0 1 (+ 2 y) light))
-      (lispm-ui-svg-paint svg 0 y 1 (- h y) shadow)
-      (lispm-ui-svg-paint svg 1 (1+ y) 1 (- h y 1) light)
-      (lispm-ui-svg-paint svg (- width 2) y 1 (- h y) shadow)
-      (lispm-ui-svg-paint svg (1- width) y 1 (- h y) light))
-    (lispm-ui-svg-paint svg 0 y (1- width) 1 shadow)
-    (lispm-ui-svg-paint svg 1 (1+ y) (1- width) 1 light)
-    (when title
-      (let ((title-width (lispm-ui-text-width title 'lispm-ui-title)))
-        (lispm-ui-svg-paint svg 6 0 (+ title-width 8) h (plist-get palette :content))
-        (lispm-ui-svg-content svg title 10 0 h (plist-get palette :text)
-                              'lispm-ui-title)))
-    svg))
+;;;; Controls (desktop chrome parts; `lispm-ui-*' controls live in `lispm-ui-look-pc')
 
 (cl-defmethod lispm-desktop-platinum-draw-tab (palette label width
                                                        &context (lispm-desktop-look (eql os2))
@@ -322,43 +200,6 @@ the page's lit edge."
      (plist-get palette :text) face)
     svg))
 
-(cl-defmethod lispm-ui-draw-check-box (palette on
-                                               &context (lispm-ui-look (eql os2))
-                                               &key state focused pad)
-  "Return OS/2 2.0's check box: a white square sunk into the grey, ticked
-when ON; grey when STATE is `disabled', its inside grey when `pressed'.
-FOCUSED dots a ring round it.  It stands where Platinum's does, at the
-bottom left of fourteen pixels."
-  (let* ((pad (max (or pad 0) (if focused 2 0)))
-         (svg (svg-create (+ 14 (* 2 pad)) (+ 14 (* 2 pad))))
-         (x pad)
-         (y (+ pad 1))
-         (ink (if (eq state 'disabled) (lispm-desktop-pc-shadow palette) (plist-get palette :outline))))
-    (when focused
-      (lispm-ui-svg-dotted svg (- x 2) (- y 2) 17 17 (plist-get palette :text)))
-    (lispm-ui-svg-paint svg x y 13 13
-                        (if (eq state 'pressed) (plist-get palette :chrome) (plist-get palette :content)))
-    (lispm-ui-svg-edges svg x y 13 13 (list (lispm-desktop-pc-shadow palette) ink)
-                        (list (plist-get palette :light)))
-    (when on
-      (svg-polyline svg (list (cons (+ x 3) (+ y 6.5)) (cons (+ x 5.5) (+ y 9.5)) (cons (+ x 10) (+ y 3)))
-                    :fill "none" :stroke ink :stroke-width 2))
-    svg))
-
-(cl-defmethod lispm-ui-draw-list-check-box (palette state
-                                                    &context (lispm-ui-look (eql os2)))
-  "Return a list's twelve-pixel check box in OS/2 2.0's form: ticked when
-STATE is `on', a bar across it when `mixed'."
-  (let ((svg (svg-create 12 12))
-        (ink (plist-get palette :outline)))
-    (lispm-ui-svg-paint svg 0 0 12 12 (plist-get palette :content))
-    (lispm-ui-svg-edges svg 0 0 12 12 (list (lispm-desktop-pc-shadow palette) ink)
-                        (list (plist-get palette :light)))
-    (pcase state
-      ('on (svg-polyline svg '((2.5 . 6) (4.5 . 8.5) (9 . 3)) :fill "none" :stroke ink :stroke-width 2))
-      ('mixed (lispm-ui-svg-paint svg 3 5 6 2 ink)))
-    svg))
-
 (cl-defmethod lispm-desktop-platinum-svg-progress-bar (svg x y width fraction palette
                                                            &context (lispm-desktop-look (eql os2)))
   "Draw on SVG at X, Y a progress bar WIDTH pixels wide, sunk into the
@@ -370,68 +211,6 @@ grey, FRACTION of it filled in the title bar's colour."
     (lispm-ui-svg-edges svg x y width h (list (lispm-desktop-pc-shadow palette))
                         (list (plist-get palette :light)))
     (lispm-ui-svg-paint svg (1+ x) (1+ y) filled (- h 2) (plist-get palette :title))))
-
-(cl-defmethod lispm-ui-draw-list-header (palette columns
-                                                 &context (lispm-ui-look (eql os2))
-                                                 &optional label-x)
-  "Return a details view's column titles in PALETTE, as OS/2 2.0 drew them:
-each centred over a grey line, on the view's ground.  COLUMNS lists
-\(LABEL WIDTH SORTED [X]); the sorted column's title is bold.  LABEL-X is
-not used: titles are centred."
-  (ignore label-x)
-  (let* ((h lispm-ui-list-header-height)
-         (width (+ 16 (apply #'+ (mapcar #'cadr columns))))
-         (svg (svg-create width h))
-         (x 0))
-    (lispm-ui-svg-paint svg 0 0 width h (plist-get palette :content))
-    (pcase-dolist (`(,label ,w ,sorted) columns)
-      (lispm-ui-svg-paint svg (+ x 4) (- h 3) (- w 8) 1 (lispm-desktop-pc-shadow palette))
-      (when label
-        (let ((label (if sorted (propertize label 'face 'bold) label)))
-          (lispm-ui-svg-content
-           svg label (+ x (/ (- w (lispm-ui-text-width label 'lispm-ui-list)) 2))
-           0 (- h 3) (plist-get palette :text) 'lispm-ui-list)))
-      (lispm-ui-svg-paint svg (+ x w -1) 2 1 (- h 4) (lispm-desktop-pc-shadow palette))
-      (setq x (+ x w)))
-    svg))
-
-;;;; Scroll bars
-
-(cl-defmethod lispm-ui-scroll-thumb (height start end min max
-                                            &context (lispm-ui-look (eql os2)))
-  "Return the thumb of an OS/2 2.0 scroll bar HEIGHT pixels tall, as long
-as the part of a buffer from MIN to MAX the window shows, START to END;
-nil when everything shows, or the track is too short."
-  (let* ((layout (lispm-ui-scroll-layout height))
-         (track (plist-get layout :track-length))
-         (size (- max min))
-         (shown (- end start)))
-    (when (and (> size 0) (> track 24) (or (> start min) (< end max)))
-      (let* ((length (min track (max 12 (round (* track (/ (float shown) size))))))
-             (fraction (/ (float (- start min)) (max 1 (- size shown)))))
-        (cons (+ (plist-get layout :track) (round (* (- track length) (min 1.0 fraction))))
-              length)))))
-
-(cl-defmethod lispm-ui-draw-scroll-bar (palette height thumb active
-                                                &context (lispm-ui-look (eql os2)))
-  "Return OS/2 2.0's scroll bar HEIGHT pixels tall, in PALETTE: raised arrow
-buttons at both ends, a stippled track between, THUMB raised on it.
-Nothing to scroll, THUMB nil, greys the arrows; an inactive bar, ACTIVE
-nil, shows no thumb."
-  (let* ((w lispm-ui-scroll-width)
-         (svg (svg-create w height))
-         (layout (lispm-ui-scroll-layout height))
-         (b lispm-desktop-pc-scroll-button)
-         (live (and active thumb))
-         (shadow (lispm-desktop-pc-shadow palette)))
-    (lispm-ui-svg-paint svg 0 0 w height (lispm-desktop-os2--stipple svg palette))
-    (dolist (button (list (cons (plist-get layout :up) 'up) (cons (plist-get layout :down) 'down)))
-      (lispm-desktop-pc-svg-raise svg 0 (car button) w b palette)
-      (lispm-ui-svg-arrow svg 4 (+ (car button) 6) 4 (cdr button)
-                          (if live (plist-get palette :text) shadow)))
-    (when live
-      (lispm-desktop-pc-svg-raise svg 0 (car thumb) w (cdr thumb) palette))
-    svg))
 
 ;;;; The desktop
 

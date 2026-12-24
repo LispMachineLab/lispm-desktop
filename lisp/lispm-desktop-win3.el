@@ -63,26 +63,11 @@
 (defconst lispm-desktop-win3-button-width 18
   "Width in pixels of a caption's buttons and of its control-menu box.")
 
-(lispm-ui-look-define
+(lispm-ui-look-extend
  'win3
- :title "Windows 3.2"
  :description (lispm-desktop-tr-noop "Windows 3.2's look: navy captions, the control-menu box, sizing borders")
  :theme 'win3
  :icons '("win3")
- :system-families '("Microsoft Sans Serif" "MS Sans Serif" "Arial" "Helvetica")
- :list-families '("Microsoft Sans Serif" "MS Sans Serif" "Arial" "Helvetica")
- :family 'pc
- ;; See lispm-desktop-pc.el.  The boxes have a black line each.
- :metrics `(:box-width ,(1+ lispm-desktop-win3-button-width)
-            :bevels (:raised ((:outline :light) (:outline :shadow)) :pushed ((:outline :shadow) (:outline))
-                     :button ((:light) (:shadow :shadow)) :button-pushed ((:shadow) ())
-                     :tab ((:outline) (:outline)) :dialog ((:outline) (:outline)))
-            :button-cut t :button-focus 3
-            :alert-gap 10 :alert-bottom 14
-            :dialog-ground :border :dialog-inset 3 :dialog-body :content
-            :strip-lines (:outline) :strip-ink :outline :tree-box :shadow :group-side (:text :content)
-            :radio-dot 2.5 :child-frame-border :outline :dividers (:border :outline :outline)
-            :menu-inset 0 :menu-separator (1 :menu-text))
  :menu-bar nil
  :control-strip nil
  :icon-side :left
@@ -96,47 +81,7 @@
  :system-menu (list (lispm-desktop-tr-noop "Restore" "Windows 3.2") (lispm-desktop-tr-noop "Minimize" "Windows 3.2")
                     (lispm-desktop-tr-noop "Maximize" "Windows 3.2") (lispm-desktop-tr-noop "Close" "Windows 3.2")))
 
-;;;; Captions
-
-(cl-defmethod lispm-desktop-pc-draw-caption (palette width &context (lispm-desktop-look (eql win3))
-                                                     &optional active label label-x)
-  "Return an SVG of a stretch of caption WIDTH pixels wide, in PALETTE.
-It is the title bar's height: the caption's colour, ACTIVE or not, over
-the black line under it.  LABEL, as Emacs would show it in the titles'
-face, is drawn from column LABEL-X in the caption's text colour."
-  (pcase-let* ((h lispm-ui-title-bar-height)
-               (svg (svg-create width h))
-               (`(,ground . ,ink) (lispm-desktop-pc-caption-colors palette active)))
-    (lispm-ui-svg-paint svg 0 0 width (1- h) ground)
-    (lispm-ui-svg-paint svg 0 (1- h) width 1 (plist-get palette :outline))
-    (when label
-      (let ((label (copy-sequence label)))
-        (add-face-text-property 0 (length label) `(:foreground ,ink) nil label)
-        (lispm-ui-svg-content
-         svg label label-x 0 (1- h) ink
-         (if active 'lispm-ui-title 'lispm-ui-title-inactive))))
-    svg))
-
-(cl-defmethod lispm-desktop-pc-draw-system-box (palette &context (lispm-desktop-look (eql win3))
-                                                        &optional pressed _icon)
-  "Return an SVG of the control-menu box, a black line closing its right.
-It is a grey square holding a white bar outlined in black, which casts a
-shadow down and right; PRESSED inverts the square, as the window's menu
-drops from it."
-  (let* ((w lispm-desktop-win3-button-width)
-         (h lispm-ui-title-bar-height)
-         (svg (svg-create (1+ w) h))
-         (y (/ (- h 4) 2))
-         (outline (plist-get palette :outline))
-         (shadow (lispm-desktop-pc-shadow palette)))
-    (lispm-ui-svg-paint svg 0 0 w (1- h) (if pressed shadow (plist-get palette :chrome)))
-    (lispm-ui-svg-paint svg w 0 1 h outline)
-    (lispm-ui-svg-paint svg 0 (1- h) w 1 outline)
-    (lispm-ui-svg-paint svg 3 (+ y 3) 13 1 (if pressed (plist-get palette :chrome) shadow))
-    (lispm-ui-svg-paint svg 15 (1+ y) 1 3 (if pressed (plist-get palette :chrome) shadow))
-    (lispm-ui-svg-paint svg 2 y 13 3 outline)
-    (lispm-ui-svg-paint svg 3 (1+ y) 11 1 (plist-get palette :light))
-    svg))
+;;;; Captions (caption stretch and system box live in `lispm-ui-look-pc')
 
 (cl-defmethod lispm-desktop-pc-draw-caption-button (palette kind &context (lispm-desktop-look (eql win3))
                                                             &optional pressed)
@@ -234,65 +179,7 @@ MARKED's coach mark."
          0 (1- h) ink 'lispm-desktop-platinum-menu-title)))
     svg))
 
-(cl-defmethod lispm-desktop-pc-menu-label (label ink &context (lispm-desktop-look (eql win3)))
-  "Return a menu item's LABEL in INK alone, as Windows 3.2's menus showed
-their items in the system font."
-  (propertize label 'face `(:foreground ,ink)))
-
-;;;; Message boxes
-
-(cl-defmethod lispm-desktop-pc-svg-alert-icon (svg icon x y &context (lispm-desktop-look (eql win3)))
-  "Draw Windows 3.2's message box ICON on SVG, its top left at X, Y.
-`stop' is the red stop sign; `note' and `caution' are a white balloon
-holding a blue i or a black exclamation mark."
-  (pcase icon
-    ('stop
-     (svg-polygon svg (mapcar (pcase-lambda (`(,dx . ,dy)) (cons (+ x dx) (+ y dy)))
-                              '((9.5 . 0.5) (22.5 . 0.5) (31.5 . 9.5) (31.5 . 22.5)
-                                (22.5 . 31.5) (9.5 . 31.5) (0.5 . 22.5) (0.5 . 9.5)))
-                  :fill "#FF0000" :stroke "#000000" :stroke-width 1)
-     (svg-polygon svg (mapcar (pcase-lambda (`(,dx . ,dy)) (cons (+ x dx) (+ y dy)))
-                              '((10.5 . 2.5) (21.5 . 2.5) (29.5 . 10.5) (29.5 . 21.5)
-                                (21.5 . 29.5) (10.5 . 29.5) (2.5 . 21.5) (2.5 . 10.5)))
-                  :fill "none" :stroke "#FFFFFF" :stroke-width 1)
-     (svg-text svg "STOP" :x (+ x 16) :y (+ y 20) :text-anchor "middle" :fill "#FFFFFF"
-               :font-family "Arial, Helvetica, sans-serif" :font-size 9 :font-weight "bold"))
-    (_
-     (svg-path svg `((moveto ((,(+ x 4.5) . ,(+ y 2.5))))
-                     (lineto ((,(+ x 27.5) . ,(+ y 2.5)) (,(+ x 30.5) . ,(+ y 5.5))
-                              (,(+ x 30.5) . ,(+ y 20.5)) (,(+ x 27.5) . ,(+ y 23.5))
-                              (,(+ x 14.5) . ,(+ y 23.5)) (,(+ x 6.5) . ,(+ y 30.5))
-                              (,(+ x 8.5) . ,(+ y 23.5)) (,(+ x 4.5) . ,(+ y 23.5))
-                              (,(+ x 1.5) . ,(+ y 20.5)) (,(+ x 1.5) . ,(+ y 5.5))))
-                     (closepath))
-               :fill "#FFFFFF" :stroke "#000000" :stroke-width 1)
-     (svg-text svg (if (eq icon 'note) "i" "!") :x (+ x 16) :y (+ y 20) :text-anchor "middle"
-               :fill (if (eq icon 'note) "#0000FF" "#000000")
-               :font-family "Times New Roman, Times, serif" :font-size 20 :font-weight "bold"))))
-
-;;;; Controls
-
-(cl-defmethod lispm-ui-draw-group-edge (palette width
-                                                &context (lispm-ui-look (eql win3))
-                                                &optional title bottom)
-  "Return an edge of Windows 3.2's group box WIDTH pixels wide: a black
-line, TITLE breaking the top one near its left end; BOTTOM draws the
-bottom edge instead."
-  (let* ((h (if bottom (default-line-height) lispm-ui-group-title-height))
-         (y (if bottom 1 (/ h 2)))
-         (svg (svg-create width h))
-         (ink (plist-get palette :text)))
-    (if bottom
-        (progn (lispm-ui-svg-paint svg 0 0 1 (1+ y) ink)
-               (lispm-ui-svg-paint svg (1- width) 0 1 (1+ y) ink))
-      (lispm-ui-svg-paint svg 0 y 1 (- h y) ink)
-      (lispm-ui-svg-paint svg (1- width) y 1 (- h y) ink))
-    (lispm-ui-svg-paint svg 0 y width 1 ink)
-    (when title
-      (let ((title-width (lispm-ui-text-width title 'lispm-ui-title)))
-        (lispm-ui-svg-paint svg 6 0 (+ title-width 8) h (plist-get palette :content))
-        (lispm-ui-svg-content svg title 10 0 h ink 'lispm-ui-title)))
-    svg))
+;;;; Controls (desktop chrome parts; `lispm-ui-*' controls live in `lispm-ui-look-pc')
 
 (cl-defmethod lispm-desktop-platinum-draw-tab (palette label width
                                                        &context (lispm-desktop-look (eql win3))
@@ -329,42 +216,6 @@ stands on the pane's lit edge."
      (plist-get palette :text) face)
     svg))
 
-(cl-defmethod lispm-ui-draw-check-box (palette on
-                                               &context (lispm-ui-look (eql win3))
-                                               &key state focused pad)
-  "Return Windows 3.2's check box: a white square outlined in black, crossed
-when ON; grey when STATE is `disabled', its inside grey when `pressed'.
-FOCUSED dots a ring round it.  It stands where Platinum's does, at the
-bottom left of fourteen pixels."
-  (let* ((pad (max (or pad 0) (if focused 2 0)))
-         (svg (svg-create (+ 14 (* 2 pad)) (+ 14 (* 2 pad))))
-         (x pad)
-         (y (+ pad 1))
-         (ink (if (eq state 'disabled) (lispm-desktop-pc-shadow palette) (plist-get palette :outline))))
-    (when focused
-      (lispm-ui-svg-dotted svg (- x 2) (- y 2) 17 17 (plist-get palette :text)))
-    (lispm-ui-svg-paint svg x y 13 13 ink)
-    (lispm-ui-svg-paint svg (1+ x) (1+ y) 11 11
-                        (if (eq state 'pressed) (plist-get palette :chrome) (plist-get palette :content)))
-    (when on
-      (svg-line svg (+ x 1.5) (+ y 1.5) (+ x 11.5) (+ y 11.5) :stroke ink :stroke-width 1)
-      (svg-line svg (+ x 11.5) (+ y 1.5) (+ x 1.5) (+ y 11.5) :stroke ink :stroke-width 1))
-    svg))
-
-(cl-defmethod lispm-ui-draw-list-check-box (palette state
-                                                    &context (lispm-ui-look (eql win3)))
-  "Return a list's twelve-pixel check box in Windows 3.2's form, crossed
-when STATE is `on', a bar across it when `mixed'."
-  (let ((svg (svg-create 12 12))
-        (ink (plist-get palette :outline)))
-    (lispm-ui-svg-paint svg 0 0 12 12 ink)
-    (lispm-ui-svg-paint svg 1 1 10 10 (plist-get palette :content))
-    (pcase state
-      ('on (svg-line svg 1.5 1.5 10.5 10.5 :stroke ink :stroke-width 1)
-           (svg-line svg 10.5 1.5 1.5 10.5 :stroke ink :stroke-width 1))
-      ('mixed (lispm-ui-svg-paint svg 3 5 6 2 ink)))
-    svg))
-
 (cl-defmethod lispm-desktop-platinum-svg-progress-bar (svg x y width fraction palette
                                                            &context (lispm-desktop-look (eql win3)))
   "Draw on SVG at X, Y Windows 3.2 Setup's gauge WIDTH pixels wide: a black
@@ -375,69 +226,6 @@ frame round white, FRACTION of it filled in the highlight colour."
     (lispm-ui-svg-paint svg x y width h (plist-get palette :outline))
     (lispm-ui-svg-paint svg (1+ x) (1+ y) inner (- h 2) (plist-get palette :content))
     (lispm-ui-svg-paint svg (1+ x) (1+ y) filled (- h 2) (plist-get palette :highlight))))
-
-(cl-defmethod lispm-ui-draw-list-header (palette columns
-                                                 &context (lispm-ui-look (eql win3))
-                                                 &optional label-x)
-  "Return a list's column headings as buttons in a row, in PALETTE.
-COLUMNS lists (LABEL WIDTH SORTED [X]); the sorted column's heading is
-drawn pushed in.  LABEL-X places labels, by default eight pixels in."
-  (let* ((h lispm-ui-list-header-height)
-         (width (+ 16 (apply #'+ (mapcar #'cadr columns))))
-         (svg (svg-create width h))
-         (x 0))
-    (pcase-dolist (`(,label ,w ,sorted ,x-in) (append columns '((nil 16 nil))))
-      (lispm-ui-svg-bevel-button svg x 0 palette w h :state (and sorted 'pressed))
-      (when label
-        (lispm-ui-svg-content svg label (+ x (or x-in label-x 8) (if sorted 1 0)) 0 h
-                              (plist-get palette :text) 'lispm-ui-list))
-      (setq x (+ x w)))
-    (lispm-ui-svg-arrow svg (- width 12) 8 4 'down (plist-get palette :text))
-    svg))
-
-;;;; Scroll bars
-
-(cl-defmethod lispm-ui-scroll-thumb (height start end min max
-                                            &context (lispm-ui-look (eql win3)))
-  "Return the thumb of a Windows 3.2 scroll bar HEIGHT pixels tall: a
-square as wide as the bar, standing as far along the track as START is
-along a buffer from MIN to MAX, END showing last; nil when everything
-shows, or the track is too short."
-  (let* ((layout (lispm-ui-scroll-layout height))
-         (track (plist-get layout :track-length))
-         (size (- max min))
-         (shown (- end start))
-         (length lispm-ui-scroll-width))
-    (when (and (> size 0) (> track (* 2 length)) (or (> start min) (< end max)))
-      (let ((fraction (/ (float (- start min)) (max 1 (- size shown)))))
-        (cons (+ (plist-get layout :track) (round (* (- track length) (min 1.0 fraction))))
-              length)))))
-
-(defun lispm-desktop-win3--svg-scroll-button (svg y palette direction enabled)
-  "Draw on SVG from row Y a scroll bar's arrow button pointing DIRECTION,
-in PALETTE: outlined in black, raised, its arrowhead black when ENABLED
-and grey when not."
-  (lispm-desktop-pc-svg-raise svg 0 y lispm-ui-scroll-width lispm-desktop-pc-scroll-button palette)
-  (lispm-ui-svg-arrow svg 4 (+ y 6) 4 direction
-                      (if enabled (plist-get palette :outline) (lispm-desktop-pc-shadow palette))))
-
-(cl-defmethod lispm-ui-draw-scroll-bar (palette height thumb active
-                                                &context (lispm-ui-look (eql win3)))
-  "Return Windows 3.2's scroll bar HEIGHT pixels tall, in PALETTE: arrow
-buttons at both ends, the grey track between, outlined in black, and
-THUMB a raised square on it.  Nothing to scroll, THUMB nil, greys the
-arrows; an inactive bar, ACTIVE nil, shows no thumb."
-  (let* ((w lispm-ui-scroll-width)
-         (svg (svg-create w height))
-         (layout (lispm-ui-scroll-layout height))
-         (live (and active thumb)))
-    (lispm-ui-svg-paint svg 0 0 w height (plist-get palette :chrome))
-    (lispm-ui-svg-outline svg 0 0 w height (plist-get palette :outline))
-    (lispm-desktop-win3--svg-scroll-button svg (plist-get layout :up) palette 'up live)
-    (lispm-desktop-win3--svg-scroll-button svg (plist-get layout :down) palette 'down live)
-    (when live
-      (lispm-desktop-pc-svg-bevel svg 0 (car thumb) w (cdr thumb) palette :raised))
-    svg))
 
 ;;;; The desktop
 

@@ -106,6 +106,11 @@
  :floating-apps nil
  :title-double-click 'collapse)
 
+;; Keep Mac OS 9 (`platinum') first in `lispm-ui-looks' even when `lispm-ui'
+;; has already registered its built-in looks before the desktop loads.
+(when-let* ((entry (assq 'platinum lispm-ui-looks)))
+  (setq lispm-ui-looks (cons entry (delq entry lispm-ui-looks))))
+
 (defcustom lispm-desktop-platinum-system-families
   '("Charcoal" "Charcoal CY" "ChicagoFLF" "Chicago" "Geneva" "Lucida Grande")
   "Font families for title bars and menus, the first installed one winning.
