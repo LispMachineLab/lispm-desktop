@@ -114,11 +114,13 @@
         (error (display-warning 'lispm-desktop
                                 (format "LispM Auth could not be installed: %s. Password protection is unavailable."
                                         (error-message-string err)) :warning)))
-      ;; Runtime primitives (lispm-exec, lispm-local-http, lispm-websocket)
-      ;; and the kernel client live in lispm-kernel/lisp.
-      (lispm-desktop-deps-ensure 'lispm-kernel)
       ;; The editor's agents are lispm-agent's, which lispm-desktop-ai.el requires.
-      (lispm-desktop-deps-ensure 'lispm))
+      (lispm-desktop-deps-ensure 'lispm)
+      ;; Runtime primitives (lispm-exec, lispm-local-http, lispm-websocket)
+      ;; and the kernel client live in lispm-kernel/lisp.  Ensure Kernel after
+      ;; Agent so lispm-kernel/lisp prepends ahead of Agent on `load-path'
+      ;; while legacy monorepo checkouts still resolve `lispm-exec'.
+      (lispm-desktop-deps-ensure 'lispm-kernel))
   (when (and (bound-and-true-p lispm-desktop-deps--fast-install-active)
              (fboundp 'lispm-desktop-deps-flush-deferred-compiles))
     (lispm-desktop-deps-flush-deferred-compiles t))

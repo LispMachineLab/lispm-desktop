@@ -956,7 +956,8 @@ anything else is an error saying what to update."
   (or noninteractive
       (progn
         (unless (fboundp 'lispm-desktop-assistant-confirm-update)
-          (require 'lispm-desktop-assistant nil t))
+          (when (locate-library "lispm-exec" t)
+            (require 'lispm-desktop-assistant nil t)))
         (if (fboundp 'lispm-desktop-assistant-confirm-update)
             (apply #'lispm-desktop-assistant-confirm-update template args)
           (y-or-n-p (apply #'format template args))))))
