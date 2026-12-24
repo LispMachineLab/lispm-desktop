@@ -95,15 +95,8 @@
 
 ;;;; Title bars
 
-(cl-defgeneric lispm-desktop-pc-draw-caption (palette width &optional active label label-x)
-  "Return an SVG of a stretch of title bar WIDTH pixels wide, in PALETTE,
-the bar's height, ACTIVE or not.  LABEL, as Emacs would show it in the
-titles' face, is drawn from column LABEL-X in the bar's text colour.")
-
-(cl-defgeneric lispm-desktop-pc-draw-system-box (palette &optional pressed icon)
-  "Return an SVG of the system menu box, the look's :box-width wide, in
-PALETTE: PRESSED while its menu drops; ICON is the window's, a string as
-Emacs would show it, when the look's :system-icon shows it.")
+(defalias 'lispm-desktop-pc-draw-caption #'lispm-ui-pc-draw-caption)
+(defalias 'lispm-desktop-pc-draw-system-box #'lispm-ui-pc-draw-system-box)
 
 (cl-defgeneric lispm-desktop-pc-draw-caption-button (palette kind &optional pressed)
   "Return an SVG of a title bar button of KIND, `minimize' or `maximize',

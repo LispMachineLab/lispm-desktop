@@ -79,45 +79,7 @@
  :system-menu (list (lispm-desktop-tr-noop "Restore" "OS/2 2.0") (lispm-desktop-tr-noop "Minimize" "OS/2 2.0")
                     (lispm-desktop-tr-noop "Maximize" "OS/2 2.0") (lispm-desktop-tr-noop "Close" "OS/2 2.0")))
 
-;;;; Title bars
-
-(cl-defmethod lispm-desktop-pc-draw-caption (palette width &context (lispm-desktop-look (eql os2))
-                                                     &optional active label label-x)
-  "Return an SVG of a stretch of title bar WIDTH pixels wide, in PALETTE:
-the bar's colour, ACTIVE or not, between grey lines along its top and
-bottom.  LABEL, as Emacs would show it in the titles' face, is drawn
-from column LABEL-X in the bar's text colour."
-  (pcase-let* ((h lispm-ui-title-bar-height)
-               (svg (svg-create width h))
-               (`(,ground . ,ink) (lispm-desktop-pc-caption-colors palette active))
-               (shadow (lispm-desktop-pc-shadow palette)))
-    (lispm-ui-svg-paint svg 0 0 width h ground)
-    (lispm-ui-svg-paint svg 0 0 width 1 shadow)
-    (lispm-ui-svg-paint svg 0 (1- h) width 1 shadow)
-    (when label
-      (let ((label (copy-sequence label)))
-        (add-face-text-property 0 (length label) `(:foreground ,ink) nil label)
-        (lispm-ui-svg-content
-         svg label label-x 1 (- h 2) ink
-         (if active 'lispm-ui-title 'lispm-ui-title-inactive))))
-    svg))
-
-(cl-defmethod lispm-desktop-pc-draw-system-box (palette &context (lispm-desktop-look (eql os2))
-                                                        &optional pressed icon)
-  "Return an SVG of the system menu button, the window's ICON on a raised
-square, between the title bar's grey lines.  ICON is a string as Emacs
-would show it, its image included, or nil; PRESSED pushes it in."
-  (let* ((w lispm-desktop-os2-button-width)
-         (h lispm-ui-title-bar-height)
-         (svg (svg-create w h))
-         (shadow (lispm-desktop-pc-shadow palette)))
-    (lispm-ui-svg-paint svg 0 0 w h shadow)
-    (lispm-desktop-pc-svg-raise svg 0 1 w (- h 2) palette (and pressed :pushed))
-    (if icon
-        (lispm-ui-svg-content svg icon 1 2 (- h 4) (plist-get palette :text)
-                              'lispm-ui-list)
-      (lispm-ui-svg-paint svg 4 9 10 2 (plist-get palette :text)))
-    svg))
+;;;; Title bars (caption stretch and system box live in `lispm-ui-look-pc')
 
 (cl-defmethod lispm-desktop-pc-draw-caption-button (palette kind &context (lispm-desktop-look (eql os2))
                                                             &optional pressed)

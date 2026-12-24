@@ -81,47 +81,7 @@
  :system-menu (list (lispm-desktop-tr-noop "Restore" "Windows 3.2") (lispm-desktop-tr-noop "Minimize" "Windows 3.2")
                     (lispm-desktop-tr-noop "Maximize" "Windows 3.2") (lispm-desktop-tr-noop "Close" "Windows 3.2")))
 
-;;;; Captions
-
-(cl-defmethod lispm-desktop-pc-draw-caption (palette width &context (lispm-desktop-look (eql win3))
-                                                     &optional active label label-x)
-  "Return an SVG of a stretch of caption WIDTH pixels wide, in PALETTE.
-It is the title bar's height: the caption's colour, ACTIVE or not, over
-the black line under it.  LABEL, as Emacs would show it in the titles'
-face, is drawn from column LABEL-X in the caption's text colour."
-  (pcase-let* ((h lispm-ui-title-bar-height)
-               (svg (svg-create width h))
-               (`(,ground . ,ink) (lispm-desktop-pc-caption-colors palette active)))
-    (lispm-ui-svg-paint svg 0 0 width (1- h) ground)
-    (lispm-ui-svg-paint svg 0 (1- h) width 1 (plist-get palette :outline))
-    (when label
-      (let ((label (copy-sequence label)))
-        (add-face-text-property 0 (length label) `(:foreground ,ink) nil label)
-        (lispm-ui-svg-content
-         svg label label-x 0 (1- h) ink
-         (if active 'lispm-ui-title 'lispm-ui-title-inactive))))
-    svg))
-
-(cl-defmethod lispm-desktop-pc-draw-system-box (palette &context (lispm-desktop-look (eql win3))
-                                                        &optional pressed _icon)
-  "Return an SVG of the control-menu box, a black line closing its right.
-It is a grey square holding a white bar outlined in black, which casts a
-shadow down and right; PRESSED inverts the square, as the window's menu
-drops from it."
-  (let* ((w lispm-desktop-win3-button-width)
-         (h lispm-ui-title-bar-height)
-         (svg (svg-create (1+ w) h))
-         (y (/ (- h 4) 2))
-         (outline (plist-get palette :outline))
-         (shadow (lispm-desktop-pc-shadow palette)))
-    (lispm-ui-svg-paint svg 0 0 w (1- h) (if pressed shadow (plist-get palette :chrome)))
-    (lispm-ui-svg-paint svg w 0 1 h outline)
-    (lispm-ui-svg-paint svg 0 (1- h) w 1 outline)
-    (lispm-ui-svg-paint svg 3 (+ y 3) 13 1 (if pressed (plist-get palette :chrome) shadow))
-    (lispm-ui-svg-paint svg 15 (1+ y) 1 3 (if pressed (plist-get palette :chrome) shadow))
-    (lispm-ui-svg-paint svg 2 y 13 3 outline)
-    (lispm-ui-svg-paint svg 3 (1+ y) 11 1 (plist-get palette :light))
-    svg))
+;;;; Captions (caption stretch and system box live in `lispm-ui-look-pc')
 
 (cl-defmethod lispm-desktop-pc-draw-caption-button (palette kind &context (lispm-desktop-look (eql win3))
                                                             &optional pressed)

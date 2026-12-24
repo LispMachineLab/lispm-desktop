@@ -111,32 +111,8 @@
 
 ;;;; Paper-white bold-italic pane headers and Pane Command Menu
 
-(defun lispm-desktop-genera--ink-label (label ink)
-  "Return LABEL coloured in INK, keeping its own faces under it."
-  (let ((copy (copy-sequence label)))
-    (add-face-text-property 0 (length copy) `(:foreground ,ink) nil copy)
-    copy))
-
-(defun lispm-desktop-genera-draw-caption (palette width &optional active label label-x)
-  "Return an SVG of a Genera Dynamic Windows pane header WIDTH pixels wide.
-Panes wear a crisp paper-white header with bold-italic black text when
-ACTIVE (italic when inactive) and a 1px solid black rule below."
-  (let* ((h lispm-ui-title-bar-height)
-         (svg (svg-create width h))
-         (outline (plist-get palette :outline))
-         (ground (plist-get palette :content))
-         (ink (plist-get palette (if active :outline :muted))))
-    (lispm-ui-svg-paint svg 0 0 width (1- h) ground)
-    (lispm-ui-svg-paint svg 0 (1- h) width 1 outline)
-    (when label
-      (let ((label (copy-sequence label)))
-        (add-face-text-property 0 (length label)
-                                `(:foreground ,ink :slant italic :weight ,(if active 'bold 'normal))
-                                nil label)
-        (lispm-ui-svg-content
-         svg label (or label-x 6) 0 (1- h) ink
-         (if active 'lispm-ui-title 'lispm-ui-title-inactive))))
-    svg))
+(defalias 'lispm-desktop-genera--ink-label #'lispm-ui-genera-ink-label)
+(defalias 'lispm-desktop-genera-draw-caption #'lispm-ui-genera-draw-caption)
 
 (defun lispm-desktop-genera-draw-box (palette kind &optional pressed)
   "Return an SVG of a Genera 1-bit pane header box of KIND (`menu',
