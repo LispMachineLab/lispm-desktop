@@ -121,9 +121,13 @@
 (defconst lispm-desktop-characters-buffer-name "*Characters*"
   "Name of the buffer listing the characters.")
 
+(declare-function lispm-desktop-agent-enabled-p "lispm-desktop" ())
 (defun lispm-desktop-characters-available-p ()
-  "Return non-nil when LispM has characters."
-  (and (require 'lispm-characters nil t) (fboundp 'lispm-character-form)))
+  "Return non-nil when LispM Agent is enabled and has characters."
+  (and (or (not (fboundp 'lispm-desktop-agent-enabled-p))
+           (lispm-desktop-agent-enabled-p))
+       (require 'lispm-characters nil t)
+       (fboundp 'lispm-character-form)))
 
 (defun lispm-desktop-characters--people ()
   "The characters the user made: those that are no application."
@@ -255,7 +259,9 @@ came with; nil if none.  Its first, if it came with several."
   "Make each application with a skill a character of its kind, and those
 uninstalled characters no more.
 Run from `lispm-desktop-apps-changed-hook'."
-  (when (fboundp 'lispm-define-app-character)
+  (when (and (or (not (fboundp 'lispm-desktop-agent-enabled-p))
+                 (lispm-desktop-agent-enabled-p))
+             (fboundp 'lispm-define-app-character))
     (let (now)
       (pcase-dolist (`(,key . ,props) lispm-desktop-apps)
         (when-let* ((skill (lispm-desktop-characters--app-skill key props)))

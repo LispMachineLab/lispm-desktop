@@ -95,6 +95,7 @@ while LispM Kit, which translates them, is being installed."
                   :version "0.2.0")
     (lispm :url "https://github.com/LispMachineLab/lispm-agent" :checkout "lispm-agent"
            :monorepo-dir "agent/lisp" :lisp-dir "lisp"
+           :alt-files ("lispm-agent.el")
            ;; Agent owns project views, built-in spatial Office renderer, and contextual code-region actions.
            :needs "lispm-agents-work" :version "0.27.0")
     (lispm-browser :url "https://github.com/LispMachineLab/lispm-browser" :checkout "lispm-browser"
@@ -143,14 +144,26 @@ releases lack.")
       (push (expand-file-name (concat "../../" checkout) base) candidates))
     (nreverse (delete-dups candidates))))
 
+(defun lispm-desktop-deps--main-files (feature spec)
+  "Return ordered candidate main filenames for FEATURE and SPEC."
+  (cons (concat (symbol-name feature) ".el")
+        (plist-get spec :alt-files)))
+
+(defun lispm-desktop-deps--locate-main (feature spec)
+  "Locate the main source file for FEATURE and SPEC on `load-path', or nil."
+  (seq-some (lambda (file) (locate-library file t))
+            (lispm-desktop-deps--main-files feature spec)))
+
 (defun lispm-desktop-deps--checkout (name)
   "Return where the sources of the checkout NAME are, checking the monorepo
 layer first, then a sibling checkout beside desktop or the monorepo root."
   (when-let* ((entry (seq-find (lambda (entry) (equal (plist-get (cdr entry) :checkout) name))
                                lispm-desktop-deps))
               (feature (car entry))
-              (file (concat (symbol-name feature) ".el")))
-    (or (seq-find (lambda (dir) (file-readable-p (expand-file-name file dir)))
+              (files (lispm-desktop-deps--main-files feature (cdr entry))))
+    (or (seq-find (lambda (dir)
+                    (seq-some (lambda (file) (file-readable-p (expand-file-name file dir)))
+                              files))
                   (lispm-desktop-deps--checkout-candidates (cdr entry) lispm-desktop-deps--directory))
         (seq-find #'file-directory-p
                   (lispm-desktop-deps--checkout-candidates (cdr entry) lispm-desktop-deps--directory)))))
@@ -1072,17 +1085,16 @@ lacking the library the desktop needs of it, its :needs, or older than
 its :version, is brought up to date, see `lispm-desktop-deps--catch-up'."
   (pcase-let* ((spec (alist-get feature lispm-desktop-deps))
                (`(,url ,checkout ,lisp) (list (plist-get spec :url) (plist-get spec :checkout)
-                                              (plist-get spec :lisp-dir)))
-               (file (concat (symbol-name feature) ".el")))
+                                              (plist-get spec :lisp-dir))))
     (when-let* ((monorepo (lispm-desktop-deps--monorepo-dir feature))
-                (existing (locate-library file t))
+                (existing (lispm-desktop-deps--locate-main feature spec))
                 ((lispm-desktop-deps--clean-elpa-p existing))
                 ((lispm-desktop-deps--behind existing spec)))
       ;; Inside the unified monorepo, let the monorepo layer supersede an
       ;; outdated, unmodified legacy ELPA package instead of attempting a
       ;; broken package-vc update across the old directory layout.
       (add-to-list 'load-path monorepo))
-    (unless (locate-library file t)
+    (unless (lispm-desktop-deps--locate-main feature spec)
       (if-let* ((directory (lispm-desktop-deps--checkout checkout)))
           (add-to-list 'load-path directory)
         ;; An Emacs that has not read which packages are installed, as one
@@ -1110,10 +1122,10 @@ its :version, is brought up to date, see `lispm-desktop-deps--catch-up'."
         ;; requiring another the desktop has as a checkout, as LispM UI
         ;; requires lispm-kit: it is activated here, its requirements
         ;; being here already.
-        (when-let* (((not (locate-library file t)))
+        (when-let* (((not (lispm-desktop-deps--locate-main feature spec)))
                     (desc (cadr (assq feature package-alist))))
           (package-activate-1 desc))))
-    (when-let* ((main (locate-library file t)))
+    (when-let* ((main (lispm-desktop-deps--locate-main feature spec)))
       (when-let* ((behind (lispm-desktop-deps--behind main spec)))
         (if (not (lispm-desktop-deps--updatable-p main))
             (error "%s" behind)
