@@ -223,39 +223,14 @@ draw the chrome again in a new language as it is chosen."
   (add-variable-watcher 'lispm-desktop-look #'lispm-desktop-look--changed)
   (add-hook 'lispm-desktop-language-changed-hook #'lispm-desktop-look-redraw))
 
-;;;; Parts shared by looks
+;;;; Parts shared by looks (delegated to `lispm-ui-look')
 
-(defvar lispm-ui-title-box-margin)
-
-(defun lispm-desktop-look-box-margin (margin)
-  "Return how far in from its end a title bar stands its buttons, given
-MARGIN, Mac OS 9's or more, see `lispm-desktop-platinum--box-margins':
-Windows and OS/2 put them at the very ends, unless the window system
-takes presses there."
-  (if (> margin lispm-ui-title-box-margin) margin 0))
-
-(defconst lispm-desktop-look-alert-width 364
-  "Width in pixels of a Windows or OS/2 message box inside its outline.")
-
-(defconst lispm-desktop-look-alert-text-x 64
-  "Pixels from a Windows or OS/2 message box's left to its message, past
-the icon.")
-
-(defvar lispm-desktop-look-alert-title "LispM"
-  "The title of Windows and OS/2 message boxes, which named the
-application asking.")
-
-(defun lispm-desktop-look-button-order (buttons)
-  "Return an alert's BUTTONS in the order Windows and OS/2 put them: the
-default first, Cancel last.  Each is (LABEL VALUE ROLE ...)."
-  (append (seq-filter (lambda (button) (eq (nth 2 button) 'default)) buttons)
-          (seq-filter (lambda (button) (null (nth 2 button))) buttons)
-          (seq-filter (lambda (button) (eq (nth 2 button) 'cancel)) buttons)))
-
-(defun lispm-desktop-look-push-button-width (label)
-  "Return the width of a Windows or OS/2 push button reading LABEL: room
-for it in the system font, at least 72 pixels."
-  (max 72 (+ 24 (lispm-ui-text-width label 'lispm-ui-title))))
+(defalias 'lispm-desktop-look-box-margin #'lispm-ui-look-box-margin)
+(defvaralias 'lispm-desktop-look-alert-width 'lispm-ui-look-alert-width)
+(defvaralias 'lispm-desktop-look-alert-text-x 'lispm-ui-look-alert-text-x)
+(defvaralias 'lispm-desktop-look-alert-title 'lispm-ui-look-alert-title)
+(defalias 'lispm-desktop-look-button-order #'lispm-ui-look-button-order)
+(defalias 'lispm-desktop-look-push-button-width #'lispm-ui-look-push-button-width)
 
 (provide 'lispm-desktop-look)
 ;;; lispm-desktop-look.el ends here
