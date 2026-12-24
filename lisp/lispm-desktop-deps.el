@@ -101,7 +101,8 @@ while LispM Kit, which translates them, is being installed."
     (lispm-browser :url "https://github.com/LispMachineLab/lispm-browser" :checkout "lispm-browser"
                    :lisp-dir "lisp" :version "0.4.3")
     (lispm-kernel :url "https://github.com/LispMachineLab/lispm-kernel" :checkout "lispm-kernel"
-                  :monorepo-dir "runtime/kernel/lisp" :lisp-dir "lisp")
+                  :monorepo-dir "runtime/kernel/lisp" :lisp-dir "lisp"
+                  :needs "lispm-exec")
     (lispm-auth :url "https://github.com/LispMachineLab/lispm-kernel" :checkout "lispm-auth"
                 :split-checkout "lispm-kernel" :split-dir "runtime/auth"
                 :monorepo-dir "runtime/auth" :lisp-dir "runtime/auth"))
@@ -955,7 +956,8 @@ anything else is an error saying what to update."
   (or noninteractive
       (progn
         (unless (fboundp 'lispm-desktop-assistant-confirm-update)
-          (require 'lispm-desktop-assistant nil t))
+          (when (locate-library "lispm-exec")
+            (require 'lispm-desktop-assistant nil t)))
         (if (fboundp 'lispm-desktop-assistant-confirm-update)
             (apply #'lispm-desktop-assistant-confirm-update template args)
           (y-or-n-p (apply #'format template args))))))

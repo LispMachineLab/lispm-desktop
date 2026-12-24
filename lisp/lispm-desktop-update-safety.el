@@ -131,10 +131,12 @@ Desktop, after dependency updates have completed."
     (pcase-let* ((`(,feature . ,spec) entry)
                  (minimum (plist-get spec :version))
                  (needs (plist-get spec :needs)))
-      ;; Kernel is optional.  The running host binds this option; the batch
-      ;; installer may not load host options, so absence alone is allowed for
-      ;; an unconstrained dependency which startup can install normally.
+      ;; Kernel's background worker is optional, so an unconstrained entry
+      ;; may be skipped when disabled; mandatory `:version' / `:needs'
+      ;; constraints (such as runtime primitives) are still verified.
       (unless (and (eq feature 'lispm-kernel)
+                   (not minimum)
+                   (not needs)
                    (boundp 'lispm-desktop-kernel)
                    (not (symbol-value 'lispm-desktop-kernel)))
         (let ((main (lispm-desktop-update-safety--main feature spec directory)))
