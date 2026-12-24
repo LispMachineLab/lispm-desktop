@@ -114,6 +114,9 @@
         (error (display-warning 'lispm-desktop
                                 (format "LispM Auth could not be installed: %s. Password protection is unavailable."
                                         (error-message-string err)) :warning)))
+      ;; Runtime primitives (lispm-exec, lispm-local-http, lispm-websocket)
+      ;; and the kernel client live in lispm-kernel/lisp.
+      (lispm-desktop-deps-ensure 'lispm-kernel)
       ;; The editor's agents are lispm-agent's, which lispm-desktop-ai.el requires.
       (lispm-desktop-deps-ensure 'lispm))
   (when (and (bound-and-true-p lispm-desktop-deps--fast-install-active)
