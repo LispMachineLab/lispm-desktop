@@ -88,6 +88,7 @@
 (declare-function lispm-kernel-dispatch "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-live-p "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-hello "ext:lispm-kernel" (runtime))
+(declare-function lispm-kernel-runtime-program "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-desktop-peek-runtime "ext:lispm-kernel-desktop" (&optional root))
 (declare-function lispm-kernel-same-host-p "ext:lispm-kernel" (runtime path))
 (declare-function lispm-kernel-local-path "ext:lispm-kernel" (path))
@@ -138,11 +139,17 @@ starts or restarts."
 (defvar lispm-desktop-kernel--plan-override nil
   "List `(PRIOR INSTALLED)' tracking Desktop's override of the client Plan flag.")
 
+(defvar lispm-desktop-kernel--plan-explicit nil
+  "Non-nil when `lispm-desktop-kernel-experimental-plan' was explicitly set.")
+
 (defvar lispm-desktop-kernel--plan-rejected-program nil
   "Identity `(PATH MTIME SIZE)' of a kernel binary that rejected Plan IR.")
 
-(defvar lispm-desktop-kernel--plan-stderr-mark 1
-  "Buffer position in \" *lispm-kernel*\" where the latest launch stderr starts.")
+(defvar lispm-desktop-kernel--plan-launched-id nil
+  "Identity `(PATH MTIME SIZE)' of the local kernel binary last launched.")
+
+(defvar lispm-desktop-kernel--plan-stderr-mark nil
+  "Marker in \" *lispm-kernel*\" where the latest launch stderr starts.")
 
 (defun lispm-desktop-kernel--asked-p ()
   "Return non-nil when `lispm-desktop-kernel' was set with Custom or
@@ -338,16 +345,23 @@ so itself."
 
 (defun lispm-desktop-kernel--plan-configured-p ()
   "Return non-nil when `lispm-desktop-kernel-experimental-plan' was explicitly set."
-  (or (default-value 'lispm-desktop-kernel-experimental-plan)
+  (or lispm-desktop-kernel--plan-explicit
+      (default-value 'lispm-desktop-kernel-experimental-plan)
       (get 'lispm-desktop-kernel-experimental-plan 'saved-value)
       (get 'lispm-desktop-kernel-experimental-plan 'customized-value)
       (get 'lispm-desktop-kernel-experimental-plan 'custom-check-value)))
 
 (defun lispm-desktop-kernel--program-identity ()
   "Return `(PATH MTIME SIZE)' for the configured local kernel binary, or nil."
-  (let ((prog (or (bound-and-true-p lispm-kernel-desktop-program)
-                  (and (fboundp 'lispm-kernel-program-file)
-                       (lispm-kernel-program-file)))))
+  (let* ((rt (and (fboundp 'lispm-kernel-desktop-peek-runtime)
+                  (lispm-kernel-desktop-peek-runtime)))
+         (rt-prog (and rt (fboundp 'lispm-kernel-runtime-program)
+                       (let ((p (lispm-kernel-runtime-program rt)))
+                         (if (consp p) (car p) p))))
+         (prog (or (bound-and-true-p lispm-kernel-desktop-program)
+                   rt-prog
+                   (and (fboundp 'lispm-kernel-program-file)
+                        (lispm-kernel-program-file)))))
     (when (stringp prog)
       (let ((attrs (file-attributes prog)))
         (list prog
@@ -355,32 +369,43 @@ so itself."
               (and attrs (file-attribute-size attrs)))))))
 
 (defun lispm-desktop-kernel--mark-stderr-start ()
-  "Record the current end of \" *lispm-kernel*\" before starting a new process."
+  "Record the current binary identity and end marker of \" *lispm-kernel*\"."
+  (setq lispm-desktop-kernel--plan-launched-id (lispm-desktop-kernel--program-identity))
+  (when (markerp lispm-desktop-kernel--plan-stderr-mark)
+    (set-marker lispm-desktop-kernel--plan-stderr-mark nil))
   (setq lispm-desktop-kernel--plan-stderr-mark
-        (if-let* ((buf (get-buffer " *lispm-kernel*")))
-            (with-current-buffer buf (point-max))
-          1)))
+        (when-let* ((buf (get-buffer " *lispm-kernel*")))
+          (with-current-buffer buf
+            (copy-marker (point-max) nil)))))
 
 (defun lispm-desktop-kernel--plan-rejected-p ()
   "Return non-nil when the local kernel binary rejected `--experimental-plan'."
-  (let ((cur-id (lispm-desktop-kernel--program-identity)))
-    (cond
-     ((and cur-id (equal cur-id lispm-desktop-kernel--plan-rejected-program)) t)
-     (t
-      (when (and cur-id
-                 lispm-desktop-kernel--plan-rejected-program
-                 (not (equal cur-id lispm-desktop-kernel--plan-rejected-program)))
-        (setq lispm-desktop-kernel--plan-rejected-program nil))
-      (when-let* ((buf (get-buffer " *lispm-kernel*")))
-        (with-current-buffer buf
-          (save-excursion
-            (goto-char (min (point-max) (max (point-min) lispm-desktop-kernel--plan-stderr-mark)))
-            (when (and (search-forward "--experimental-plan" nil t)
-                       (save-excursion
-                         (beginning-of-line)
-                         (re-search-forward "Unknown option\\|unknown option" (line-end-position) t)))
-              (setq lispm-desktop-kernel--plan-rejected-program cur-id)
-              t))))))))
+  (when (or lispm-desktop-kernel--plan-rejected-program
+            lispm-desktop-kernel--plan-launched-id)
+    (let ((cur-id (lispm-desktop-kernel--program-identity)))
+      (cond
+       ((and cur-id (equal cur-id lispm-desktop-kernel--plan-rejected-program)) t)
+       ((and cur-id
+             lispm-desktop-kernel--plan-rejected-program
+             (not (equal cur-id lispm-desktop-kernel--plan-rejected-program)))
+        (setq lispm-desktop-kernel--plan-rejected-program nil)
+        nil)
+       ;; Only attribute stderr diagnostics to CUR-ID when CUR-ID actually ran.
+       ((and cur-id (equal cur-id lispm-desktop-kernel--plan-launched-id))
+        (when-let* ((buf (get-buffer " *lispm-kernel*")))
+          (with-current-buffer buf
+            (save-excursion
+              (goto-char (if (and (markerp lispm-desktop-kernel--plan-stderr-mark)
+                                  (eq (marker-buffer lispm-desktop-kernel--plan-stderr-mark) buf))
+                             (marker-position lispm-desktop-kernel--plan-stderr-mark)
+                           (point-min)))
+              (when (and (search-forward "--experimental-plan" nil t)
+                         (save-excursion
+                           (beginning-of-line)
+                           (re-search-forward "Unknown option\\|unknown option"
+                                              (line-end-position) t)))
+                (setq lispm-desktop-kernel--plan-rejected-program cur-id)
+                t)))))))))
 
 (defun lispm-desktop-kernel--restore-client-plan ()
   "Release Desktop's override on `lispm-kernel-experimental-plan' if still owned."
@@ -407,6 +432,7 @@ from a variable watcher before Emacs commits the new value."
          (erased-p (and value-supplied-p
                         (null value)
                         cur-global
+                        (not lispm-desktop-kernel--plan-explicit)
                         (not (or (get 'lispm-desktop-kernel-experimental-plan 'saved-value)
                                  (get 'lispm-desktop-kernel-experimental-plan 'customized-value)
                                  (get 'lispm-desktop-kernel-experimental-plan 'custom-check-value)))))
@@ -418,11 +444,13 @@ from a variable watcher before Emacs commits the new value."
          (effective (and target supported)))
     (if (not configured)
         (lispm-desktop-kernel--restore-client-plan)
-      (let ((prior (if lispm-desktop-kernel--plan-override
-                       (car lispm-desktop-kernel--plan-override)
-                     (and (boundp 'lispm-kernel-experimental-plan)
-                          (default-value 'lispm-kernel-experimental-plan)
-                          t))))
+      (let* ((cur-client (and (boundp 'lispm-kernel-experimental-plan)
+                              (default-value 'lispm-kernel-experimental-plan)
+                              t))
+             (prior (if (and lispm-desktop-kernel--plan-override
+                             (eq cur-client (cadr lispm-desktop-kernel--plan-override)))
+                        (car lispm-desktop-kernel--plan-override)
+                      cur-client)))
         (setq lispm-desktop-kernel--plan-override (list prior effective))
         (set-default 'lispm-kernel-experimental-plan effective)))))
 
@@ -569,7 +597,8 @@ Returns `env-forced', `unsupported', `unsupported-program', `pending',
   (let* ((env-forced (lispm-desktop-kernel--env-experimental-plan-p))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (client-ok (lispm-desktop-kernel-experimental-plan-supported-p))
-         (rejected (lispm-desktop-kernel--plan-rejected-p))
+         (rejected (and (or want env-forced) client-ok
+                        (lispm-desktop-kernel--plan-rejected-p)))
          (rt (and lispm-desktop-kernel
                   (lispm-desktop-kernel--on-p)
                   (fboundp 'lispm-kernel-desktop-peek-runtime)
@@ -596,12 +625,18 @@ This watches the variable once LispM is set up; binding it does nothing."
 
 (defun lispm-desktop-kernel--plan-changed (_symbol value operation where)
   "Sync global launch preference VALUE without interrupting a running kernel."
-  (when (and (eq operation 'set) (null where) lispm-desktop-kernel)
-    (lispm-desktop-kernel--sync-experimental-plan value)
-    ;; Reconcile after Custom finishes updating `saved-value' on Erase Customizations.
-    (run-at-time 0 nil (lambda ()
-                         (when lispm-desktop-kernel
-                           (lispm-desktop-kernel--sync-experimental-plan))))))
+  (when (and (eq operation 'set) (null where))
+    (let ((had-custom (or (get 'lispm-desktop-kernel-experimental-plan 'saved-value)
+                          (get 'lispm-desktop-kernel-experimental-plan 'customized-value)
+                          (get 'lispm-desktop-kernel-experimental-plan 'custom-check-value))))
+      ;; Plain `setq' sets explicit ownership; Custom Erase clears properties right after.
+      (setq lispm-desktop-kernel--plan-explicit (not (and (null value) had-custom)))
+      (when lispm-desktop-kernel
+        (lispm-desktop-kernel--sync-experimental-plan value)
+        (when had-custom
+          (run-at-time 0 nil (lambda ()
+                               (when lispm-desktop-kernel
+                                 (lispm-desktop-kernel--sync-experimental-plan)))))))))
 
 (defun lispm-desktop-kernel-version ()
   "Return the version of lispm-kernel's Lisp, as its header says, or nil
