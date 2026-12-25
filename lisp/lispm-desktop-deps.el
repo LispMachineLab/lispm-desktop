@@ -103,9 +103,9 @@ while LispM Kit, which translates them, is being installed."
     (lispm-kernel :url "https://github.com/LispMachineLab/lispm-kernel" :checkout "lispm-kernel"
                   :monorepo-dir "runtime/kernel/lisp" :lisp-dir "lisp"
                   :needs "lispm-exec")
-    (lispm-auth :url "https://github.com/LispMachineLab/lispm-kernel" :checkout "lispm-auth"
+    (lispm-auth :url "https://github.com/LispMachineLab/lispm-auth" :checkout "lispm-auth"
                 :split-checkout "lispm-kernel" :split-dir "runtime/auth"
-                :monorepo-dir "runtime/auth" :lisp-dir "runtime/auth"))
+                :monorepo-dir "runtime/auth"))
   "The LispM projects the desktop runs: (FEATURE :url URL :checkout NAME
 :bundled-dir BUNDLED :split-checkout SPLIT :split-dir SPLIT-DIR
 :monorepo-dir SUBDIR :lisp-dir DIRECTORY :needs LIBRARY :version VERSION).
