@@ -174,6 +174,9 @@ or restarts."
 (defvar lispm-desktop-kernel--plan-launched-rejected nil
   "Non-nil when the latest managed local launch rejected `--experimental-plan'.")
 
+(defvar lispm-desktop-kernel--plan-launched-rejected-at nil
+  "Timestamp (`float-time') when `--plan-launched-rejected' was detected.")
+
 (defvar lispm-desktop-kernel--plan-observed-rt nil
   "Local kernel runtime whose handshake/exit transitions are being observed.")
 
@@ -1004,7 +1007,8 @@ so itself."
         (lispm-desktop-kernel--env-experimental-plan-p program)
         lispm-desktop-kernel--plan-launched-at (float-time)
         lispm-desktop-kernel--plan-launched-stderr ""
-        lispm-desktop-kernel--plan-launched-rejected nil))
+        lispm-desktop-kernel--plan-launched-rejected nil
+        lispm-desktop-kernel--plan-launched-rejected-at nil))
 
 (defun lispm-desktop-kernel--stderr-rejects-plan-p (text &optional eof-p)
   "Return non-nil when stderr TEXT rejects `--experimental-plan'."
@@ -1044,11 +1048,30 @@ so itself."
                (let ((window (concat lispm-desktop-kernel--plan-launched-stderr chunk)))
                  (if (lispm-desktop-kernel--stderr-rejects-plan-p window)
                      (setq lispm-desktop-kernel--plan-launched-rejected t
+                           lispm-desktop-kernel--plan-launched-rejected-at (float-time)
                            lispm-desktop-kernel--plan-launched-stderr "")
                    (setq lispm-desktop-kernel--plan-launched-stderr
                          (if (> (length window) 512)
                              (substring window (- (length window) 512))
                            window))))))))))))
+
+(defun lispm-desktop-kernel--short-opt-has-flag-p (arg targets stop-chars)
+  "Return non-nil when short option ARG has TARGETS before STOP-CHARS."
+  (when (and (stringp arg)
+             (string-prefix-p "-" arg)
+             (not (string-prefix-p "--" arg))
+             (> (length arg) 1))
+    (let ((i 1)
+          (len (length arg))
+          (found nil)
+          (stopped nil))
+      (while (and (< i len) (not found) (not stopped))
+        (let ((ch (aref arg i)))
+          (cond
+           ((memq ch targets) (setq found t))
+           ((memq ch stop-chars) (setq stopped t))
+           (t (setq i (1+ i))))))
+      found)))
 
 (defun lispm-desktop-kernel--opaque-inline-launcher-p (program)
   "Return non-nil when command list PROGRAM runs opaque inline code."
@@ -1091,16 +1114,13 @@ so itself."
                ((not (stringp a)) (setq tail nil))
                ((equal a "--") (setq tail nil))
                ((and (member interp '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish"))
-                     (string-prefix-p "-" a) (not (string-prefix-p "--" a))
-                     (string-match-p "c" (substring a 1)))
+                     (lispm-desktop-kernel--short-opt-has-flag-p a '(?c) '(?o ?O)))
                 (setq hit t))
                ((and (member interp '("python" "python3"))
-                     (string-prefix-p "-" a) (not (string-prefix-p "--" a))
-                     (string-match-p "[cm]" (substring a 1)))
+                     (lispm-desktop-kernel--short-opt-has-flag-p a '(?c ?m) '(?W ?X)))
                 (setq hit t))
                ((and (member interp '("perl" "ruby"))
-                     (string-prefix-p "-" a) (not (string-prefix-p "--" a))
-                     (string-match-p "[eE]" (substring a 1)))
+                     (lispm-desktop-kernel--short-opt-has-flag-p a '(?e ?E) '(?I ?M ?m ?r)))
                 (setq hit t))
                ((or (eq kind 'inline)
                     (equal a "--eval")
@@ -1162,8 +1182,12 @@ so itself."
       (when lispm-desktop-kernel--plan-launched-id
         (setq lispm-desktop-kernel--plan-rejected-program
               lispm-desktop-kernel--plan-launched-id
-              lispm-desktop-kernel--plan-rejected-at (float-time)
+              lispm-desktop-kernel--plan-rejected-at
+              (or lispm-desktop-kernel--plan-launched-rejected-at
+                  lispm-desktop-kernel--plan-launched-at
+                  (float-time))
               lispm-desktop-kernel--plan-launched-rejected nil
+              lispm-desktop-kernel--plan-launched-rejected-at nil
               lispm-desktop-kernel--plan-launched-stderr ""))
       (lispm-desktop-kernel--cached-rejection-still-matches-p program))
      (lispm-desktop-kernel--plan-rejected-program
@@ -1176,46 +1200,75 @@ so itself."
         (lispm-desktop-kernel--client-plan-value)
       (and val t))))
 
+(defun lispm-desktop-kernel--skip-env-s-token (spec pos)
+  "Return end index of one quote-aware `env -S' token starting at POS in SPEC."
+  (let ((i pos)
+        (len (length spec))
+        (quote-ch nil)
+        (done nil))
+    (while (and (< i len) (not done)
+                (or quote-ch (not (memq (aref spec i) '(?\s ?\t ?\n ?\r)))))
+      (let ((ch (aref spec i)))
+        (cond
+         ((and (eq quote-ch ?') (eq ch ?\\) (< (1+ i) len)
+               (memq (aref spec (1+ i)) '(?' ?\\)))
+          (setq i (+ i 2)))
+         ((and (eq quote-ch ?') (eq ch ?'))
+          (setq quote-ch nil i (1+ i)))
+         ((eq quote-ch ?')
+          (setq i (1+ i)))
+         ((and (eq ch ?\\) (< (1+ i) len))
+          (let ((next (aref spec (1+ i))))
+            (setq i (+ i 2))
+            (when (and (null quote-ch) (memq next '(?_ ?c)))
+              (setq done t))))
+         ((and (eq quote-ch ?\") (eq ch ?\"))
+          (setq quote-ch nil i (1+ i)))
+         ((and (null quote-ch) (memq ch '(?' ?\")))
+          (setq quote-ch ch i (1+ i)))
+         (t (setq i (1+ i))))))
+    i))
+
 (defun lispm-desktop-kernel--splice-env-s-plan (spec)
   "Splice Plan IR env assignment into `env -S' SPEC without expanding vars."
   (let ((i 0)
         (len (length spec))
+        (opts-done nil)
         (insert-pos 0)
         (done nil))
     (while (and (< i len) (not done))
       (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
         (setq i (1+ i)))
       (setq insert-pos i)
-      (cond
-       ((>= i len) (setq done t))
-       ((eq (aref spec i) ?-)
-        (let ((start i))
-          (while (and (< i len) (not (memq (aref spec i) '(?\s ?\t ?\n ?\r))))
-            (setq i (1+ i)))
-          (let ((tok (substring spec start i)))
-            (cond
-             ((equal tok "--")
-              (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
-                (setq i (1+ i)))
-              (setq insert-pos i done t))
-             ((member tok '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0"))
-              (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
-                (setq i (1+ i)))
-              (while (and (< i len) (not (memq (aref spec i) '(?\s ?\t ?\n ?\r))))
-                (setq i (1+ i))))))))
-       (t (setq done t))))
+      (if (>= i len)
+          (setq done t)
+        (let* ((end (lispm-desktop-kernel--skip-env-s-token spec i))
+               (tok (substring spec i end)))
+          (cond
+           ((and (not opts-done) (equal tok "--"))
+            (setq opts-done t i end))
+           ((and (not opts-done)
+                 (member tok '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
+            (setq i end)
+            (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
+              (setq i (1+ i)))
+            (when (< i len)
+              (setq i (lispm-desktop-kernel--skip-env-s-token spec i))))
+           ((and (not opts-done) (string-prefix-p "-" tok))
+            (setq i end))
+           ((string-match-p "=" tok)
+            (setq i end))
+           (t (setq done t))))))
     (concat (substring spec 0 insert-pos)
             "LISPM_KERNEL_EXPERIMENTAL_PLAN=1 "
             (substring spec insert-pos))))
 
 (defun lispm-desktop-kernel--inject-env-plan (program)
   "Inject `LISPM_KERNEL_EXPERIMENTAL_PLAN=1' after `env' options in raw PROGRAM."
-  (let ((prog (car program))
-        (rest (copy-sequence (cdr program)))
+  (let ((rest (copy-sequence (cdr program)))
         (opts-done nil)
         (inserted nil)
         (out (list (car program))))
-    (ignore prog)
     (while rest
       (let ((a (pop rest)))
         (cond
@@ -1225,6 +1278,13 @@ so itself."
           (push "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" out)
           (setq inserted t)
           (push a out))
+         ((and (not opts-done)
+               (string-prefix-p "-" a)
+               (not (string-prefix-p "--" a))
+               (> (length a) 2)
+               (memq (aref a 1) '(?i ?v ?0)))
+          (push (substring a 0 2) out)
+          (push (concat "-" (substring a 2)) rest))
          ((and (not opts-done) (member a '("-S" "--split-string")) rest (stringp (car rest)))
           (push a out)
           (push (lispm-desktop-kernel--splice-env-s-plan (pop rest)) out)
