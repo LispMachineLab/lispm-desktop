@@ -2106,7 +2106,13 @@ about it; keep drawing it while it changes by itself."
     ('(off)
      (lispm-desktop-settings--paragraph (lispm-desktop-tr "Off: Emacs reads the sessions itself.")))
     ('(draining)
-     (lispm-desktop-settings--paragraph (lispm-desktop-tr "Finishing pending work…")))
+     (lispm-desktop-settings--paragraph (lispm-desktop-tr "Finishing pending work…"))
+     (insert "\n" (lispm-desktop-settings--indent))
+     (lispm-desktop-settings--button
+      (lispm-desktop-tr "Restart")
+      (lambda () (message "%s" (lispm-desktop-tr "Finishing pending work…")))
+      (lispm-desktop-tr "Finishing pending work…"))
+     (insert "\n"))
     (`(installing ,fraction)
      (lispm-desktop-settings--paragraph
       (if fraction
