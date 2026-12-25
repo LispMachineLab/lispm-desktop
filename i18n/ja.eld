@@ -1680,5 +1680,6 @@ Rust のパッケージマネージャ Cargo が
   ("LISPM_KERNEL_EXPERIMENTAL_PLAN is set in the environment and keeps Plan IR enabled." . "環境変数 LISPM_KERNEL_EXPERIMENTAL_PLAN が設定されているため、Plan IR は有効のままです。")
   ("Enabled by the configured kernel command; remove --experimental-plan there to turn it off." . "設定されたカーネルコマンドで有効になっています。無効にするにはそこから --experimental-plan を削除してください。")
   ("Plan IR is enabled by the configured kernel launcher." . "Plan IR は設定されたカーネルランチャーによって有効になっています。")
+  ("The configured kernel launcher did not enable Plan IR." . "設定されたカーネルランチャーは Plan IR を有効にしませんでした。")
   ("Waiting for lispm-kernel handshake; restart if it stays unresponsive." . "lispm-kernel のハンドシェイクを待っています。応答がない場合は再起動してください。")
   ("Finishing pending work…" . "保留中の処理を完了しています…")))

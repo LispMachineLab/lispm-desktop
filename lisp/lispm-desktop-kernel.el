@@ -165,6 +165,9 @@ or restarts."
 (defvar lispm-desktop-kernel--plan-launched-cmd-flag nil
   "Non-nil when the last local launch passed `--experimental-plan'.")
 
+(defvar lispm-desktop-kernel--plan-launched-inline nil
+  "Non-nil when the last local launch used env-only inline launcher delivery.")
+
 (defvar lispm-desktop-kernel--plan-launched-env nil
   "Non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' was active at the last launch.")
 
@@ -1019,12 +1022,13 @@ so itself."
                               nil)
                         saved-id)))))))))
 
-(defun lispm-desktop-kernel--mark-launch (program flag cmd-flag)
-  "Record launched PROGRAM identity, FLAG, CMD-FLAG, env state, and reset stderr."
+(defun lispm-desktop-kernel--mark-launch (program flag cmd-flag &optional inline)
+  "Record launched PROGRAM identity, FLAG, CMD-FLAG, INLINE, env, and stderr."
   (setq lispm-desktop-kernel--plan-launched-rt nil
         lispm-desktop-kernel--plan-launched-id (lispm-desktop-kernel--program-identity program)
         lispm-desktop-kernel--plan-launched-flag (and flag t)
         lispm-desktop-kernel--plan-launched-cmd-flag (and (or flag cmd-flag) t)
+        lispm-desktop-kernel--plan-launched-inline (and inline t)
         lispm-desktop-kernel--plan-launched-env
         (lispm-desktop-kernel--env-experimental-plan-p program)
         lispm-desktop-kernel--plan-launched-at (float-time)
@@ -1226,11 +1230,13 @@ so itself."
         (lispm-desktop-kernel--client-plan-value)
       (and val t))))
 
-(defun lispm-desktop-kernel--skip-env-s-token (spec pos)
-  "Return end index of one quote-aware `env -S' token starting at POS in SPEC."
+(defun lispm-desktop-kernel--decode-env-s-token (spec pos)
+  "Decode one `env -S' token at POS in SPEC without var expansion.
+Return `(DECODED . END-POS)'."
   (let ((i pos)
         (len (length spec))
         (quote-ch nil)
+        (buf '())
         (done nil))
     (while (and (< i len) (not done)
                 (or quote-ch (not (memq (aref spec i) '(?\s ?\t ?\n ?\r)))))
@@ -1238,22 +1244,32 @@ so itself."
         (cond
          ((and (eq quote-ch ?') (eq ch ?\\) (< (1+ i) len)
                (memq (aref spec (1+ i)) '(?' ?\\)))
+          (push (aref spec (1+ i)) buf)
           (setq i (+ i 2)))
          ((and (eq quote-ch ?') (eq ch ?'))
           (setq quote-ch nil i (1+ i)))
          ((eq quote-ch ?')
+          (push ch buf)
           (setq i (1+ i)))
          ((and (eq ch ?\\) (< (1+ i) len))
           (let ((next (aref spec (1+ i))))
             (setq i (+ i 2))
-            (when (and (null quote-ch) (memq next '(?_ ?c)))
-              (setq done t))))
+            (cond
+             ((and (null quote-ch) (memq next '(?_ ?c)))
+              (setq done t))
+             ((eq next ?_) (push ?\s buf))
+             ((eq next ?t) (push ?\t buf))
+             ((eq next ?n) (push ?\n buf))
+             ((eq next ?r) (push ?\r buf))
+             (t (push next buf)))))
          ((and (eq quote-ch ?\") (eq ch ?\"))
           (setq quote-ch nil i (1+ i)))
          ((and (null quote-ch) (memq ch '(?' ?\")))
           (setq quote-ch ch i (1+ i)))
-         (t (setq i (1+ i))))))
-    i))
+         (t
+          (push ch buf)
+          (setq i (1+ i))))))
+    (cons (apply #'string (nreverse buf)) i)))
 
 (defun lispm-desktop-kernel--splice-env-s-plan (spec)
   "Splice Plan IR env into `env -S' SPEC if it names a command."
@@ -1269,8 +1285,9 @@ so itself."
       (setq insert-pos i)
       (if (>= i len)
           (setq done t)
-        (let* ((end (lispm-desktop-kernel--skip-env-s-token spec i))
-               (tok (substring spec i end)))
+        (let* ((pair (lispm-desktop-kernel--decode-env-s-token spec i))
+               (tok (car pair))
+               (end (cdr pair)))
           (cond
            ((and (not opts-done) (equal tok "--"))
             (setq opts-done t i end))
@@ -1292,7 +1309,7 @@ so itself."
             (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
               (setq i (1+ i)))
             (when (< i len)
-              (setq i (lispm-desktop-kernel--skip-env-s-token spec i))))
+              (setq i (cdr (lispm-desktop-kernel--decode-env-s-token spec i)))))
            ((and (not opts-done) (string-prefix-p "-" tok))
             (setq i end))
            ((string-match-p "=" tok)
@@ -1381,9 +1398,8 @@ so itself."
                                 (cl-every #'stringp program))
                            (append program '("--experimental-plan")))
                           (t program))))
-    (when (and want rejected)
-      (setq lispm-desktop-kernel--plan-rejected-retried t))
-    (lispm-desktop-kernel--mark-launch program effective cmd-forced)
+    (lispm-desktop-kernel--mark-launch
+     program (and effective (not inline-launcher) t) cmd-forced inline-launcher)
     (let* ((lispm-kernel-experimental-plan
             (and effective (not cmd-forced) (not (consp program)) t))
            (process-environment
@@ -1391,8 +1407,10 @@ so itself."
                 (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)
               process-environment))
            (rt (funcall orig launch-program)))
+      (when (and want rejected (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt))
+        (setq lispm-desktop-kernel--plan-rejected-retried t))
       (lispm-desktop-kernel--attach-launched-runtime
-       (or effective cmd-forced)
+       (or (and effective (not inline-launcher)) cmd-forced)
        (and (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt) rt))
       rt)))
 
@@ -1488,9 +1506,15 @@ modes off."
 (defun lispm-desktop-kernel-restart ()
   "Start lispm-kernel again at once, or try again to turn it on."
   (interactive)
-  (setq lispm-desktop-kernel--plan-rejected-program nil
-        lispm-desktop-kernel--plan-launched-rejected nil
-        lispm-desktop-kernel--plan-launched-stderr "")
+  ;; Preserve unretried flag rejections so Restart Now performs an unflagged fallback first.
+  (unless (and (lispm-desktop-kernel--plan-rejected-p)
+               (not lispm-desktop-kernel--plan-rejected-retried))
+    (setq lispm-desktop-kernel--plan-rejected-program nil
+          lispm-desktop-kernel--plan-rejected-at nil
+          lispm-desktop-kernel--plan-rejected-retried nil
+          lispm-desktop-kernel--plan-launched-rejected nil
+          lispm-desktop-kernel--plan-launched-rejected-at nil
+          lispm-desktop-kernel--plan-launched-stderr ""))
   (cond ((not lispm-desktop-kernel)
          (user-error (lispm-desktop-tr "lispm-kernel is off")))
         ((not (lispm-desktop-kernel--on-p))
@@ -1628,6 +1652,12 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
           'unsupported-program
         'restart-needed))
      (env-forced 'env-forced)
+     ((and want hello (not rt-has-plan)
+           (eq rt lispm-desktop-kernel--plan-launched-rt)
+           lispm-desktop-kernel--plan-launched-inline
+           (lispm-desktop-kernel--identity-still-matches-p
+            lispm-desktop-kernel--plan-launched-id))
+      'launcher-blocked)
      ((and (or want cmd-forced) hello (not rt-has-plan)
            (eq rt lispm-desktop-kernel--plan-launched-rt)
            lispm-desktop-kernel--plan-launched-cmd-flag
