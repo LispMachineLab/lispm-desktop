@@ -87,6 +87,7 @@
 (declare-function lispm-kernel-dispatch "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-p "ext:lispm-kernel" (object))
 (declare-function lispm-kernel-live-p "ext:lispm-kernel" (runtime))
+(declare-function lispm-kernel-pending-p "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-hello "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-exited "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-process "ext:lispm-kernel" (runtime))
@@ -336,20 +337,24 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
                      (lispm-desktop-settings-refresh-kernel))))))
 
 (defun lispm-desktop-kernel--note-runtime-transition (runtime)
-  "Schedule a settings refresh when the local RUNTIME finishes hello or exits."
+  "Refresh the Kernel panel when local RUNTIME finishes hello or drains exit."
   (when (and runtime
              (fboundp 'lispm-kernel-desktop-peek-runtime)
              (eq runtime (lispm-kernel-desktop-peek-runtime)))
-    (let ((state (cond
-                  ((or (and (fboundp 'lispm-kernel-runtime-exited)
+    (let* ((exited (or (and (fboundp 'lispm-kernel-runtime-exited)
                             (lispm-kernel-runtime-exited runtime))
                        (and (fboundp 'lispm-kernel-live-p)
-                            (not (lispm-kernel-live-p runtime))))
-                   'exited)
-                  ((and (fboundp 'lispm-kernel-runtime-hello)
-                        (lispm-kernel-runtime-hello runtime))
-                   'hello)
-                  (t 'pending))))
+                            (not (lispm-kernel-live-p runtime)))))
+           (pending-work (and exited
+                              (fboundp 'lispm-kernel-pending-p)
+                              (lispm-kernel-pending-p runtime)))
+           (state (cond
+                   ((and exited (not pending-work)) 'exited)
+                   (exited 'draining)
+                   ((and (fboundp 'lispm-kernel-runtime-hello)
+                         (lispm-kernel-runtime-hello runtime))
+                    'hello)
+                   (t 'pending))))
       (unless (and (eq runtime lispm-desktop-kernel--plan-observed-rt)
                    (eq state lispm-desktop-kernel--plan-observed-state))
         (let ((prev-rt lispm-desktop-kernel--plan-observed-rt)
@@ -417,29 +422,39 @@ so itself."
   (let ((raw (or program (bound-and-true-p lispm-kernel-desktop-program))))
     (and (consp raw) (member "--experimental-plan" (cdr raw)) t)))
 
-(defun lispm-desktop-kernel--arg-fingerprint (arg)
-  "Return ARG with file metadata when ARG names a local executable."
-  (let ((default-directory (expand-file-name "~/")))
-    (if (and (stringp arg)
+(defun lispm-desktop-kernel--fingerprint-args (args)
+  "Return fingerprinted copies of command ARGS, honoring wrapper `PATH=' overrides."
+  (let ((default-directory (expand-file-name "~/"))
+        (child-exec-path exec-path)
+        (out '()))
+    (dolist (arg args (nreverse out))
+      (cond
+       ((and (stringp arg) (string-prefix-p "PATH=" arg))
+        (setq child-exec-path (parse-colon-path (substring arg 5)))
+        (push arg out))
+       ((and (stringp arg)
              (> (length arg) 0)
              (not (string-prefix-p "-" arg))
+             (not (string-match-p "=" arg))
              (not (file-remote-p arg)))
-        (let ((resolved (cond
-                         ((file-name-absolute-p arg) arg)
-                         ((string-match-p "/" arg) (expand-file-name arg))
-                         (t (executable-find arg)))))
-          (if (and (stringp resolved)
-                   (not (file-remote-p resolved))
-                   (file-regular-p resolved)
-                   (file-executable-p resolved))
-              (let* ((real (file-truename resolved))
-                     (attrs (file-attributes real)))
-                (list arg
-                      real
-                      (and attrs (file-attribute-modification-time attrs))
-                      (and attrs (file-attribute-size attrs))))
-            arg))
-      arg)))
+        (let* ((exec-path child-exec-path)
+               (resolved (cond
+                          ((file-name-absolute-p arg) arg)
+                          ((string-match-p "/" arg) (expand-file-name arg))
+                          (t (executable-find arg)))))
+          (push (if (and (stringp resolved)
+                         (not (file-remote-p resolved))
+                         (file-regular-p resolved)
+                         (file-executable-p resolved))
+                    (let* ((real (file-truename resolved))
+                           (attrs (file-attributes real)))
+                      (list arg
+                            real
+                            (and attrs (file-attribute-modification-time attrs))
+                            (and attrs (file-attribute-size attrs))))
+                  arg)
+                out)))
+       (t (push arg out))))))
 
 (defun lispm-desktop-kernel--program-source-key ()
   "Return the active program selection key without hashing kernel sources."
@@ -457,7 +472,7 @@ so itself."
                        (lispm-kernel-program-file))))
          (prog (if (consp raw) (car raw) raw))
          (args (and (consp raw)
-                    (mapcar #'lispm-desktop-kernel--arg-fingerprint (cdr raw))))
+                    (lispm-desktop-kernel--fingerprint-args (cdr raw))))
          (resolved (cond
                     ((not (stringp prog)) nil)
                     ((file-name-absolute-p prog) prog)
@@ -620,8 +635,15 @@ so itself."
        (and (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt) rt))
       rt)))
 
+(defun lispm-desktop-kernel--on-program-obtained (_ok)
+  "Invalidate cached Plan IR rejection when a kernel binary is obtained."
+  (setq lispm-desktop-kernel--plan-rejected-program nil
+        lispm-desktop-kernel--plan-launched-rejected nil))
+
 (defun lispm-desktop-kernel--install-start-hook ()
   "Install Desktop's managed launch wrapper via public hook or fallback advice."
+  (add-hook 'lispm-kernel-program-obtained-functions
+            #'lispm-desktop-kernel--on-program-obtained)
   (cond
    ((boundp 'lispm-kernel-desktop-start-function)
     (add-function :around lispm-kernel-desktop-start-function
@@ -632,6 +654,8 @@ so itself."
 
 (defun lispm-desktop-kernel--remove-start-hook ()
   "Remove Desktop's managed launch wrapper."
+  (remove-hook 'lispm-kernel-program-obtained-functions
+               #'lispm-desktop-kernel--on-program-obtained)
   (when (boundp 'lispm-kernel-desktop-start-function)
     (remove-function lispm-kernel-desktop-start-function
                      #'lispm-desktop-kernel--around-start-runtime))

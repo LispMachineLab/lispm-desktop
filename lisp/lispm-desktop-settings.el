@@ -2097,8 +2097,7 @@ that a password given wrongly changes nothing."
           (run-at-time 0.5 nil
                        (lambda ()
                          (setq lispm-desktop-settings--kernel-timer nil)
-                         (when (lispm-desktop-settings--shown-p 'kernel)
-                           (lispm-desktop-settings--render)))))))
+                         (lispm-desktop-settings-refresh-kernel))))))
 
 (defun lispm-desktop-settings--kernel-status ()
   "Insert how lispm-kernel stands, and the button doing what can be done
