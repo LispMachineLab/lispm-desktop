@@ -556,12 +556,37 @@ so itself."
             (push arg out)))))
       (nreverse out))))
 
+(defun lispm-desktop-kernel--env-child-args (prog args)
+  "Return child command arguments after stripping `env' options and assignments."
+  (if (not (and (stringp prog) (equal (file-name-nondirectory prog) "env")))
+      (copy-sequence args)
+    (let ((rest (lispm-desktop-kernel--expand-env-args prog args))
+          (opts-done nil)
+          (cmd-found nil))
+      (while (and rest (not cmd-found))
+        (let ((arg (pop rest)))
+          (cond
+           ((not (stringp arg))
+            (setq cmd-found t))
+           ((and (not opts-done) (equal arg "--"))
+            (setq opts-done t))
+           ((and (not opts-done)
+                 (member arg '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
+            (pop rest))
+           ((and (not opts-done) (string-prefix-p "-" arg))
+            nil)
+           ((string-match-p "=" arg)
+            nil)
+           (t
+            (setq cmd-found t)))))
+      (and cmd-found rest))))
+
 (defun lispm-desktop-kernel--command-forces-plan-p (&optional program)
   "Return non-nil when launch command PROGRAM passes `--experimental-plan'."
   (let ((raw (or program (bound-and-true-p lispm-kernel-desktop-program))))
     (and (consp raw)
          (member "--experimental-plan"
-                 (lispm-desktop-kernel--expand-env-args (car raw) (cdr raw)))
+                 (lispm-desktop-kernel--env-child-args (car raw) (cdr raw)))
          t)))
 
 (defconst lispm-desktop-kernel--interpreters
@@ -752,8 +777,8 @@ so itself."
                       (lispm-desktop-kernel--fingerprint-file arg resolved)
                     arg)
                   out)))
-         ;; Non-env, non-interpreter custom wrapper: fingerprint executable path args only.
-         ((and (not env-wrapper-p) (not interp-name)
+         ;; Non-interpreter custom/env-wrapped launcher: fingerprint executable path args only.
+         ((and (or (not env-wrapper-p) env-cmd-seen) (not interp-name)
                (stringp arg) (> (length arg) 0)
                (not (string-prefix-p "-" arg))
                (not (string-match-p "=" arg))
@@ -777,7 +802,16 @@ so itself."
   "Return the active program selection key without hashing kernel sources."
   (if (bound-and-true-p lispm-kernel-desktop-program)
       'custom
-    (list 'default (or (bound-and-true-p lispm-kernel-program-source) 'download))))
+    (let* ((src (or (bound-and-true-p lispm-kernel-program-source) 'download))
+           (src-dir (bound-and-true-p lispm-kernel-program-source-directory))
+           (sums-file (and (eq src 'download)
+                           (bound-and-true-p lispm-kernel-program-lisp-directory)
+                           (expand-file-name "lispm-kernel-program-sums.eld"
+                                             lispm-kernel-program-lisp-directory)))
+           (sums-attrs (and sums-file (file-attributes sums-file))))
+      (list 'default src src-dir
+            (and sums-attrs (file-attribute-modification-time sums-attrs))
+            (and sums-attrs (file-attribute-size sums-attrs))))))
 
 (defun lispm-desktop-kernel--program-identity (&optional program)
   "Return `(SOURCE RAW TRUENAME MTIME SIZE ARGS)' for PROGRAM or next binary."
@@ -845,6 +879,16 @@ so itself."
         lispm-desktop-kernel--plan-launched-stderr ""
         lispm-desktop-kernel--plan-launched-rejected nil))
 
+(defun lispm-desktop-kernel--stderr-rejects-plan-p (text &optional eof-p)
+  "Return non-nil when stderr TEXT rejects `--experimental-plan'."
+  (when (stringp text)
+    (let ((case-fold-search t))
+      (string-match-p
+       (if eof-p
+           "\\(?:unknown\\|unrecognized\\|invalid\\|illegal\\)[ \t]+\\(?:options?\\|arguments?\\)[ \t:]+[\"'`]?--experimental-plan\\(?:[\"'` \t\r\n]\\|\\'\\)"
+         "\\(?:unknown\\|unrecognized\\|invalid\\|illegal\\)[ \t]+\\(?:options?\\|arguments?\\)[ \t:]+[\"'`]?--experimental-plan[\"'` \t\r\n]")
+       text))))
+
 (defun lispm-desktop-kernel--attach-launched-runtime (capture-stderr &optional rt)
   "Attach managed runtime tracking, exit refresh, and optional stderr capture."
   (when-let* ((rt (or rt
@@ -871,9 +915,7 @@ so itself."
                         (not lispm-desktop-kernel--plan-launched-rejected)
                         (stringp chunk))
                (let ((window (concat lispm-desktop-kernel--plan-launched-stderr chunk)))
-                 (if (string-match-p
-                      "\\(?:Unknown option\\|unknown option\\)[ \t:]+[\"'`]?--experimental-plan[\"'` \t\r\n]"
-                      window)
+                 (if (lispm-desktop-kernel--stderr-rejects-plan-p window)
                      (setq lispm-desktop-kernel--plan-launched-rejected t
                            lispm-desktop-kernel--plan-launched-stderr "")
                    (setq lispm-desktop-kernel--plan-launched-stderr
@@ -911,10 +953,8 @@ so itself."
                (or exited (null rt))
                (null rt-hello)
                (or lispm-desktop-kernel--plan-launched-rejected
-                   (and (stringp lispm-desktop-kernel--plan-launched-stderr)
-                        (string-match-p
-                         "\\(?:Unknown option\\|unknown option\\)[ \t:]+[\"'`]?--experimental-plan\\(?:[\"'` \t\r\n]\\|\\'\\)"
-                         lispm-desktop-kernel--plan-launched-stderr))))))
+                   (lispm-desktop-kernel--stderr-rejects-plan-p
+                    lispm-desktop-kernel--plan-launched-stderr t)))))
     (cond
      ;; A live managed runtime advertising :experimental-plan proves compatibility.
      ((and live (lispm-desktop-kernel--hello-has-feature-p rt-hello :experimental-plan))
