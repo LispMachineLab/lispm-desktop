@@ -89,7 +89,9 @@
 (declare-function lispm-kernel-live-p "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-hello "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-exited "ext:lispm-kernel" (runtime))
+(declare-function lispm-kernel-runtime-process "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-stderr "ext:lispm-kernel" (runtime))
+(declare-function lispm-desktop-settings--render "lispm-desktop-settings" ())
 (declare-function lispm-kernel-desktop-peek-runtime "ext:lispm-kernel-desktop" (&optional root))
 (declare-function lispm-kernel-same-host-p "ext:lispm-kernel" (runtime path))
 (declare-function lispm-kernel-local-path "ext:lispm-kernel" (path))
@@ -374,16 +376,36 @@ so itself."
   (let ((raw (or program (bound-and-true-p lispm-kernel-desktop-program))))
     (and (consp raw) (member "--experimental-plan" (cdr raw)) t)))
 
+(defun lispm-desktop-kernel--arg-fingerprint (arg)
+  "Return ARG with file metadata when ARG names an existing non-option file."
+  (if (and (stringp arg)
+           (> (length arg) 0)
+           (not (string-prefix-p "-" arg))
+           (file-exists-p arg))
+      (let* ((real (file-truename arg))
+             (attrs (file-attributes real)))
+        (list arg
+              real
+              (and attrs (file-attribute-modification-time attrs))
+              (and attrs (file-attribute-size attrs))))
+    arg))
+
+(defun lispm-desktop-kernel--program-source-key ()
+  "Return the active program selection key without hashing kernel sources."
+  (if (bound-and-true-p lispm-kernel-desktop-program)
+      'custom
+    (list 'default (or (bound-and-true-p lispm-kernel-program-source) 'download))))
+
 (defun lispm-desktop-kernel--program-identity (&optional program)
   "Return `(SOURCE TRUENAME MTIME SIZE ARGS)' for PROGRAM or next local binary."
-  (let* ((custom-p (and (bound-and-true-p lispm-kernel-desktop-program) t))
-         (source (if custom-p 'custom 'default))
+  (let* ((source (lispm-desktop-kernel--program-source-key))
          (raw (or program
                   (bound-and-true-p lispm-kernel-desktop-program)
                   (and (fboundp 'lispm-kernel-program-file)
                        (lispm-kernel-program-file))))
          (prog (if (consp raw) (car raw) raw))
-         (args (and (consp raw) (copy-sequence (cdr raw))))
+         (args (and (consp raw)
+                    (mapcar #'lispm-desktop-kernel--arg-fingerprint (cdr raw))))
          (resolved (cond
                     ((not (stringp prog)) nil)
                     ((file-name-absolute-p prog) prog)
@@ -406,18 +428,16 @@ so itself."
   (when saved-id
     (if program
         (equal (lispm-desktop-kernel--program-identity program) saved-id)
-      (let ((cur-source (if (bound-and-true-p lispm-kernel-desktop-program)
-                            'custom
-                          'default)))
+      (let ((cur-source (lispm-desktop-kernel--program-source-key)))
         (cond
-         ((not (eq cur-source (car saved-id))) nil)
+         ((not (equal cur-source (car saved-id))) nil)
          ((eq cur-source 'custom)
           (equal (lispm-desktop-kernel--program-identity) saved-id))
          (t
           (let* ((path (cadr saved-id))
                  (attrs (and (stringp path) (file-attributes path))))
             (and attrs
-                 (equal (list 'default
+                 (equal (list cur-source
                               path
                               (file-attribute-modification-time attrs)
                               (file-attribute-size attrs)
@@ -436,11 +456,25 @@ so itself."
         lispm-desktop-kernel--plan-launched-rejected nil))
 
 (defun lispm-desktop-kernel--attach-launched-runtime (capture-stderr &optional rt)
-  "Attach managed runtime tracking and optional per-process stderr capture."
+  "Attach managed runtime tracking, late-handshake refresh, and stderr capture."
   (when-let* ((rt (or rt
                       (and (fboundp 'lispm-kernel-desktop-peek-runtime)
                            (lispm-kernel-desktop-peek-runtime)))))
     (setq lispm-desktop-kernel--plan-launched-rt rt)
+    (when (fboundp 'lispm-kernel-runtime-process)
+      (when-let* ((proc (lispm-kernel-runtime-process rt)))
+        (when (processp proc)
+          (let ((saw-hello nil))
+            (add-function
+             :after (process-filter proc)
+             (lambda (_proc _chunk)
+               (when (and (not saw-hello)
+                          (eq rt lispm-desktop-kernel--plan-launched-rt)
+                          (fboundp 'lispm-kernel-runtime-hello)
+                          (lispm-kernel-runtime-hello rt))
+                 (setq saw-hello t)
+                 (when (fboundp 'lispm-desktop-settings--render)
+                   (lispm-desktop-settings--render)))))))))
     (when (and capture-stderr (fboundp 'lispm-kernel-runtime-stderr))
       (when-let* ((stderr (lispm-kernel-runtime-stderr rt)))
         (when (processp stderr)
@@ -452,7 +486,7 @@ so itself."
                         (stringp chunk))
                (let ((window (concat lispm-desktop-kernel--plan-launched-stderr chunk)))
                  (if (string-match-p
-                      "\\(?:Unknown option\\|unknown option\\)[^\n]*--experimental-plan"
+                      "\\(?:Unknown option\\|unknown option\\)[^\n]*--experimental-plan[\"' \t\r\n]"
                       window)
                      (setq lispm-desktop-kernel--plan-launched-rejected t
                            lispm-desktop-kernel--plan-launched-stderr "")
