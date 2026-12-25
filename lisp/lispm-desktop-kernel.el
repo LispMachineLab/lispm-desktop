@@ -91,7 +91,7 @@
 (declare-function lispm-kernel-runtime-exited "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-process "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-stderr "ext:lispm-kernel" (runtime))
-(declare-function lispm-desktop-settings--render "lispm-desktop-settings" ())
+(declare-function lispm-desktop-settings-refresh-kernel "lispm-desktop-settings" ())
 (declare-function lispm-kernel-desktop-peek-runtime "ext:lispm-kernel-desktop" (&optional root))
 (declare-function lispm-kernel-same-host-p "ext:lispm-kernel" (runtime path))
 (declare-function lispm-kernel-local-path "ext:lispm-kernel" (path))
@@ -328,12 +328,12 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
   t)
 
 (defun lispm-desktop-kernel--schedule-settings-refresh ()
-  "Schedule an isolated settings panel refresh outside kernel dispatch."
+  "Schedule an isolated Kernel panel refresh outside kernel dispatch."
   (run-at-time 0 nil
                (lambda ()
                  (ignore-errors
-                   (when (fboundp 'lispm-desktop-settings--render)
-                     (lispm-desktop-settings--render))))))
+                   (when (fboundp 'lispm-desktop-settings-refresh-kernel)
+                     (lispm-desktop-settings-refresh-kernel))))))
 
 (defun lispm-desktop-kernel--note-runtime-transition (runtime)
   "Schedule a settings refresh when the local RUNTIME finishes hello or exits."
@@ -341,14 +341,14 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
              (fboundp 'lispm-kernel-desktop-peek-runtime)
              (eq runtime (lispm-kernel-desktop-peek-runtime)))
     (let ((state (cond
-                  ((and (fboundp 'lispm-kernel-runtime-hello)
-                        (lispm-kernel-runtime-hello runtime))
-                   'hello)
                   ((or (and (fboundp 'lispm-kernel-runtime-exited)
                             (lispm-kernel-runtime-exited runtime))
                        (and (fboundp 'lispm-kernel-live-p)
                             (not (lispm-kernel-live-p runtime))))
                    'exited)
+                  ((and (fboundp 'lispm-kernel-runtime-hello)
+                        (lispm-kernel-runtime-hello runtime))
+                   'hello)
                   (t 'pending))))
       (unless (and (eq runtime lispm-desktop-kernel--plan-observed-rt)
                    (eq state lispm-desktop-kernel--plan-observed-state))
@@ -418,20 +418,27 @@ so itself."
     (and (consp raw) (member "--experimental-plan" (cdr raw)) t)))
 
 (defun lispm-desktop-kernel--arg-fingerprint (arg)
-  "Return ARG with file metadata when ARG names a local executable file."
+  "Return ARG with file metadata when ARG names a local executable."
   (let ((default-directory (expand-file-name "~/")))
     (if (and (stringp arg)
              (> (length arg) 0)
              (not (string-prefix-p "-" arg))
-             (not (file-remote-p arg))
-             (file-regular-p arg)
-             (file-executable-p arg))
-        (let* ((real (file-truename arg))
-               (attrs (file-attributes real)))
-          (list arg
-                real
-                (and attrs (file-attribute-modification-time attrs))
-                (and attrs (file-attribute-size attrs))))
+             (not (file-remote-p arg)))
+        (let ((resolved (cond
+                         ((file-name-absolute-p arg) arg)
+                         ((string-match-p "/" arg) (expand-file-name arg))
+                         (t (executable-find arg)))))
+          (if (and (stringp resolved)
+                   (not (file-remote-p resolved))
+                   (file-regular-p resolved)
+                   (file-executable-p resolved))
+              (let* ((real (file-truename resolved))
+                     (attrs (file-attributes real)))
+                (list arg
+                      real
+                      (and attrs (file-attribute-modification-time attrs))
+                      (and attrs (file-attribute-size attrs))))
+            arg))
       arg)))
 
 (defun lispm-desktop-kernel--program-source-key ()

@@ -2718,6 +2718,13 @@ kept; with none of its panels showing here, leave it empty."
       (run-hooks 'lispm-desktop-settings-after-fill-functions)
       (force-mode-line-update))))
 
+(defun lispm-desktop-settings-refresh-kernel ()
+  "Redraw only the Kernel panel buffer when it is currently shown."
+  (when (lispm-desktop-settings--shown-p 'kernel)
+    (when-let* ((buffer (get-buffer (lispm-desktop-settings--buffer-name
+                                     (lispm-desktop-settings-category 'kernel)))))
+      (lispm-desktop-settings--fill buffer))))
+
 (defun lispm-desktop-settings--render ()
   "Fill each control panel's window with the panel it shows, point kept."
   (dolist (category lispm-desktop-settings-categories)
