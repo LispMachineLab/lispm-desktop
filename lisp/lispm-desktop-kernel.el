@@ -328,6 +328,18 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
   (lispm-desktop-frame-request 'lispm-kernel)
   t)
 
+(defun lispm-desktop-kernel-draining-p ()
+  "Return non-nil while an exited local kernel still has pending work to drain."
+  (when-let* ((rt (and (fboundp 'lispm-kernel-desktop-peek-runtime)
+                       (lispm-kernel-desktop-peek-runtime))))
+    (and (or (and (fboundp 'lispm-kernel-runtime-exited)
+                  (lispm-kernel-runtime-exited rt))
+             (and (fboundp 'lispm-kernel-live-p)
+                  (not (lispm-kernel-live-p rt))))
+         (fboundp 'lispm-kernel-pending-p)
+         (lispm-kernel-pending-p rt)
+         t)))
+
 (defun lispm-desktop-kernel--schedule-settings-refresh ()
   "Schedule an isolated Kernel panel refresh outside kernel dispatch."
   (run-at-time 0 nil
@@ -425,7 +437,9 @@ so itself."
 (defun lispm-desktop-kernel--fingerprint-args (args)
   "Return fingerprinted copies of command ARGS, honoring wrapper `PATH=' overrides."
   (let ((default-directory (expand-file-name "~/"))
-        (child-exec-path exec-path)
+        (child-exec-path (if-let* ((env-path (getenv "PATH")))
+                             (parse-colon-path env-path)
+                           exec-path))
         (out '()))
     (dolist (arg args (nreverse out))
       (cond
@@ -522,7 +536,8 @@ so itself."
         lispm-desktop-kernel--plan-launched-id (lispm-desktop-kernel--program-identity program)
         lispm-desktop-kernel--plan-launched-flag (and flag t)
         lispm-desktop-kernel--plan-launched-cmd-flag (and (or flag cmd-flag) t)
-        lispm-desktop-kernel--plan-launched-env (lispm-desktop-kernel--env-experimental-plan-p)
+        lispm-desktop-kernel--plan-launched-env
+        (lispm-desktop-kernel--env-experimental-plan-p program)
         lispm-desktop-kernel--plan-launched-at (float-time)
         lispm-desktop-kernel--plan-launched-stderr ""
         lispm-desktop-kernel--plan-launched-rejected nil))
@@ -635,10 +650,11 @@ so itself."
        (and (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt) rt))
       rt)))
 
-(defun lispm-desktop-kernel--on-program-obtained (_ok)
-  "Invalidate cached Plan IR rejection when a kernel binary is obtained."
-  (setq lispm-desktop-kernel--plan-rejected-program nil
-        lispm-desktop-kernel--plan-launched-rejected nil))
+(defun lispm-desktop-kernel--on-program-obtained (ok)
+  "Invalidate cached Plan IR rejection after a kernel binary is obtained."
+  (when ok
+    (setq lispm-desktop-kernel--plan-rejected-program nil
+          lispm-desktop-kernel--plan-launched-rejected nil)))
 
 (defun lispm-desktop-kernel--install-start-hook ()
   "Install Desktop's managed launch wrapper via public hook or fallback advice."
@@ -777,13 +793,24 @@ modes off."
            (custom-variable-p 'lispm-kernel-experimental-plan))
        t))
 
-(defun lispm-desktop-kernel--env-experimental-plan-p ()
-  "Return non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' enables Plan IR via env."
-  (let ((raw (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN")))
-    (and (stringp raw)
-         (> (length raw) 0)
-         (not (member (downcase raw) '("0" "false" "no" "off")))
-         t)))
+(defun lispm-desktop-kernel--env-experimental-plan-p (&optional program)
+  "Return non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' enables Plan IR."
+  (let ((cmd (or program (bound-and-true-p lispm-kernel-desktop-program)))
+        (override-seen nil)
+        (override-val nil))
+    (when (consp cmd)
+      (dolist (arg (cdr cmd))
+        (when (and (stringp arg)
+                   (string-prefix-p "LISPM_KERNEL_EXPERIMENTAL_PLAN=" arg))
+          (setq override-seen t
+                override-val (substring arg (length "LISPM_KERNEL_EXPERIMENTAL_PLAN="))))))
+    (let ((raw (if override-seen
+                   override-val
+                 (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN"))))
+      (and (stringp raw)
+           (> (length raw) 0)
+           (not (member (downcase raw) '("0" "false" "no" "off")))
+           t))))
 
 (defun lispm-desktop-kernel-experimental-plan-state ()
   "Return current status of experimental Plan IR for Control Panels.
