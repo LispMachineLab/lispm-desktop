@@ -1678,4 +1678,5 @@ Rust のパッケージマネージャ Cargo が
   ("The configured lispm-kernel executable does not support --experimental-plan." . "設定されている lispm-kernel 実行ファイルは --experimental-plan をサポートしていません。")
   ("Restart lispm-kernel to apply the Experimental Plan IR change." . "実験的 Plan IR の変更を適用するには、lispm-kernel を再起動してください。")
   ("LISPM_KERNEL_EXPERIMENTAL_PLAN is set in the environment and keeps Plan IR enabled." . "環境変数 LISPM_KERNEL_EXPERIMENTAL_PLAN が設定されているため、Plan IR は有効のままです。")
-  ("Enabled by the configured kernel command; remove --experimental-plan there to turn it off." . "設定されたカーネルコマンドで有効になっています。無効にするにはそこから --experimental-plan を削除してください。")))
+  ("Enabled by the configured kernel command; remove --experimental-plan there to turn it off." . "設定されたカーネルコマンドで有効になっています。無効にするにはそこから --experimental-plan を削除してください。")
+  ("Waiting for lispm-kernel handshake; restart if it stays unresponsive." . "lispm-kernel のハンドシェイクを待っています。応答がない場合は再起動してください。")))

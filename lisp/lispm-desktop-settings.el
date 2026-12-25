@@ -2181,6 +2181,10 @@ LispM runs on, which LispM.app switches."
   (pcase (lispm-desktop-kernel-experimental-plan-state)
     ('pending
      (lispm-desktop-settings--kernel-later))
+    ('unconfirmed
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "Waiting for lispm-kernel handshake; restart if it stays unresponsive.")))
     ('env-forced
      (insert "\n")
      (lispm-desktop-settings--paragraph

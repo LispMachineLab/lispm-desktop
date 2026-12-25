@@ -495,12 +495,14 @@ so itself."
      (lispm-desktop-kernel--plan-rejected-program
       (lispm-desktop-kernel--cached-rejection-still-matches-p program))
      (stderr-rejected
-      (let ((cur-id (if (or program (bound-and-true-p lispm-kernel-desktop-program))
-                        (lispm-desktop-kernel--program-identity program)
-                      lispm-desktop-kernel--plan-launched-id)))
-        (when (and cur-id (equal cur-id lispm-desktop-kernel--plan-launched-id))
-          (setq lispm-desktop-kernel--plan-rejected-program cur-id)
-          t))))))
+      (if (lispm-desktop-kernel--identity-still-matches-p
+           lispm-desktop-kernel--plan-launched-id program)
+          (progn
+            (setq lispm-desktop-kernel--plan-rejected-program
+                  lispm-desktop-kernel--plan-launched-id)
+            t)
+        (setq lispm-desktop-kernel--plan-launched-rejected nil)
+        nil)))))
 
 (defun lispm-desktop-kernel-experimental-plan-effective-p ()
   "Return the effective global experimental Plan IR boolean preference."
@@ -668,7 +670,7 @@ modes off."
 (defun lispm-desktop-kernel-experimental-plan-state ()
   "Return current status of experimental Plan IR for Control Panels.
 Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
-`pending', `restart-needed', `active', or `off'."
+`pending', `unconfirmed', `restart-needed', `active', or `off'."
   (let* ((env-forced (lispm-desktop-kernel--env-experimental-plan-p))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (client-ok (lispm-desktop-kernel-experimental-plan-supported-p))
@@ -693,12 +695,13 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                                   (_ nil)))))))
     (cond
      ((and env-forced rt-has-plan) 'env-forced)
-     ((and (or want env-forced) (not client-ok)) 'unsupported)
-     ((and (or want env-forced cmd-forced) rejected) 'unsupported-program)
      ((and live (null hello)
            (numberp started-at)
            (< (- (float-time) started-at) 10.0))
       'pending)
+     ((and live (null hello)) 'unconfirmed)
+     ((and (or want env-forced) (not client-ok)) 'unsupported)
+     ((and (or want env-forced cmd-forced) rejected) 'unsupported-program)
      ((and env-forced hello (not rt-has-plan))
       (if (and (eq rt lispm-desktop-kernel--plan-launched-rt)
                lispm-desktop-kernel--plan-launched-env
@@ -721,7 +724,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                     (lispm-desktop-kernel--identity-still-matches-p
                      lispm-desktop-kernel--plan-launched-id))))
       'command-forced)
-     ((and hello (not (eq want rt-has-plan))) 'restart-needed)
+     ((and hello (not (eq (and (or want cmd-forced) t) rt-has-plan))) 'restart-needed)
      (rt-has-plan 'active)
      (t 'off))))
 
