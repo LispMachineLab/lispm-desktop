@@ -618,8 +618,8 @@ so itself."
           ((member arg '("-W" "-X" "--check-hash-based-pycs")) 'value)))
    ((equal interp "sbcl")
     (cond ((equal arg "--script") 'script)
-          ((equal arg "--load") 'load)
-          ((member arg '("--core" "--eval" "--dynamic-space-size"
+          ((member arg '("--load" "--core")) 'load)
+          ((member arg '("--eval" "--dynamic-space-size"
                          "--control-stack-size" "--sysinit" "--userinit"))
            'value)))
    ((equal interp "emacs")
@@ -779,7 +779,7 @@ so itself."
          ((and interp-name (not interp-script-seen) (stringp arg) (> (length arg) 0)
                (or interp-opts-done (not (string-prefix-p "-" arg))))
           (setq interp-script-seen t)
-          (let* ((exec-path (or env-alt-path child-exec-path))
+          (let* ((exec-path child-exec-path)
                  (resolved (and (not (file-remote-p arg))
                                 (cond
                                  ((file-name-absolute-p arg) arg)
@@ -800,7 +800,7 @@ so itself."
                (not (string-prefix-p "-" arg))
                (not (string-match-p "=" arg))
                (not (file-remote-p arg)))
-          (let* ((exec-path (or env-alt-path child-exec-path))
+          (let* ((exec-path child-exec-path)
                  (resolved (cond
                             ((file-name-absolute-p arg) arg)
                             ((string-match-p "/" arg) (expand-file-name arg))
@@ -1265,7 +1265,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
            (lispm-desktop-kernel--identity-still-matches-p
             lispm-desktop-kernel--plan-launched-id))
       'unsupported-program)
-     ((and (not want) cmd-forced) 'command-forced)
+     ((and (not want) cmd-forced (or (null hello) rt-has-plan)) 'command-forced)
      ((and (not want) hello rt-has-plan
            (eq rt lispm-desktop-kernel--plan-launched-rt)
            (not lispm-desktop-kernel--plan-launched-flag)
