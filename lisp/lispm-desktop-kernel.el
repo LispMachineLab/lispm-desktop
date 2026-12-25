@@ -397,6 +397,14 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
                           (lispm-kernel-runtime-hello runtime)
                           :experimental-plan))
                 (setq lispm-desktop-kernel--plan-rejected-program nil)))
+            (when (and (memq state '(draining exited))
+                       (eq runtime lispm-desktop-kernel--plan-launched-rt)
+                       (not lispm-desktop-kernel--plan-launched-rejected)
+                       (lispm-desktop-kernel--stderr-rejects-plan-p
+                        lispm-desktop-kernel--plan-launched-stderr t))
+              (setq lispm-desktop-kernel--plan-launched-rejected t
+                    lispm-desktop-kernel--plan-launched-rejected-at (float-time)
+                    lispm-desktop-kernel--plan-launched-stderr ""))
             (when (and (memq state '(hello draining exited))
                        (or (not (eq runtime prev-rt))
                            (not (eq state prev-state))))
@@ -1116,6 +1124,11 @@ so itself."
                ((and (member interp '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish"))
                      (lispm-desktop-kernel--short-opt-has-flag-p a '(?c) '(?o ?O)))
                 (setq hit t))
+               ((and (member interp '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish"))
+                     (string-prefix-p "-" a) (not (string-prefix-p "--" a))
+                     (> (length a) 1)
+                     (memq (aref a (1- (length a))) '(?o ?O)))
+                (pop tail))
                ((and (member interp '("python" "python3"))
                      (lispm-desktop-kernel--short-opt-has-flag-p a '(?c ?m) '(?W ?X)))
                 (setq hit t))
@@ -1230,11 +1243,12 @@ so itself."
     i))
 
 (defun lispm-desktop-kernel--splice-env-s-plan (spec)
-  "Splice Plan IR env assignment into `env -S' SPEC without expanding vars."
+  "Splice Plan IR env into `env -S' SPEC if it names a command."
   (let ((i 0)
         (len (length spec))
         (opts-done nil)
         (insert-pos 0)
+        (found-cmd nil)
         (done nil))
     (while (and (< i len) (not done))
       (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
@@ -1258,10 +1272,13 @@ so itself."
             (setq i end))
            ((string-match-p "=" tok)
             (setq i end))
-           (t (setq done t))))))
-    (concat (substring spec 0 insert-pos)
-            "LISPM_KERNEL_EXPERIMENTAL_PLAN=1 "
-            (substring spec insert-pos))))
+           (t (setq found-cmd t done t))))))
+    (if found-cmd
+        (cons (concat (substring spec 0 insert-pos)
+                      "LISPM_KERNEL_EXPERIMENTAL_PLAN=1 "
+                      (substring spec insert-pos))
+              t)
+      (cons spec nil))))
 
 (defun lispm-desktop-kernel--inject-env-plan (program)
   "Inject `LISPM_KERNEL_EXPERIMENTAL_PLAN=1' after `env' options in raw PROGRAM."
@@ -1286,18 +1303,19 @@ so itself."
           (push (substring a 0 2) out)
           (push (concat "-" (substring a 2)) rest))
          ((and (not opts-done) (member a '("-S" "--split-string")) rest (stringp (car rest)))
-          (push a out)
-          (push (lispm-desktop-kernel--splice-env-s-plan (pop rest)) out)
-          (setq inserted t))
+          (let ((res (lispm-desktop-kernel--splice-env-s-plan (pop rest))))
+            (push a out)
+            (push (car res) out)
+            (when (cdr res) (setq inserted t))))
          ((and (not opts-done) (string-prefix-p "-S" a) (> (length a) 2))
-          (push (concat "-S" (lispm-desktop-kernel--splice-env-s-plan (substring a 2))) out)
-          (setq inserted t))
+          (let ((res (lispm-desktop-kernel--splice-env-s-plan (substring a 2))))
+            (push (concat "-S" (car res)) out)
+            (when (cdr res) (setq inserted t))))
          ((and (not opts-done) (string-prefix-p "--split-string=" a))
-          (push (concat "--split-string="
-                        (lispm-desktop-kernel--splice-env-s-plan
-                         (substring a (length "--split-string="))))
-                out)
-          (setq inserted t))
+          (let ((res (lispm-desktop-kernel--splice-env-s-plan
+                      (substring a (length "--split-string=")))))
+            (push (concat "--split-string=" (car res)) out)
+            (when (cdr res) (setq inserted t))))
          ((and (not opts-done) (equal a "--"))
           (setq opts-done t)
           (push a out))
