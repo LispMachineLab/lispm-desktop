@@ -195,7 +195,7 @@
     (if (fboundp 'lispm-desktop-needs-ensure)
         (lispm-desktop-needs-ensure
          '((program "pdftoppm" :for "viewing PDF documents"
-                    :brew "poppler" :instead ("gs" "mutool")))
+                    :brew "poppler" :pkg "poppler-utils" :instead ("gs" "mutool")))
          "Emacs"
          open-it)
       (funcall open-it))))

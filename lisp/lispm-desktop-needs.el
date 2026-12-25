@@ -266,7 +266,8 @@ kept a while, as the App Store asks often."
 
 (defun lispm-desktop-needs--library-p (need)
   "Return non-nil when the library of NEED is installed: its :file, under
-its formula's prefix when relative, or else its formula's keg."
+its formula's prefix when relative (or `/usr/local' on BSD), its formula's
+keg, or registered in FreeBSD's `pkg' database."
   (let ((file (lispm-desktop-needs-get need :file))
         (formula (lispm-desktop-needs-get need :brew)))
     (cond ((and file (file-name-absolute-p file)) (file-exists-p file))
@@ -275,7 +276,12 @@ its formula's prefix when relative, or else its formula's keg."
            (file-exists-p (expand-file-name (or file "")
                                             (expand-file-name (file-name-nondirectory formula)
                                                               (expand-file-name
-                                                               "opt" (lispm-desktop-needs--brew-prefix)))))))))
+                                                               "opt" (lispm-desktop-needs--brew-prefix))))))
+          ((lispm-desktop-bsd-p)
+           (or (and file (file-exists-p (expand-file-name file "/usr/local")))
+               (when-let* ((pkg (lispm-desktop-needs--pkg-name need))
+                           ((executable-find "pkg")))
+                 (eq 0 (ignore-errors (call-process "pkg" nil nil nil "info" "-e" pkg)))))))))
 
 (defun lispm-desktop-needs-present-p (need)
   "Return non-nil when NEED is installed here."
@@ -337,18 +343,24 @@ stand-in does the work of."
       (when-let* ((formula (lispm-desktop-needs-get need :brew)))
         (file-name-nondirectory formula))))
 
+(defun lispm-desktop-needs--cargo-program ()
+  "Return Cargo's executable path on PATH or in Cargo's bin directory, or nil."
+  (or (executable-find "cargo")
+      (lispm-desktop-needs--in-cargo-directory "cargo")))
+
 (defun lispm-desktop-needs-installable-p (need)
   "Return non-nil when the Installer can install NEED: LispM's own
 installs, Homebrew's formulae and Cargo run on macOS and GNU/Linux,
 Homebrew's casks and Apple's command line tools only on macOS.  On BSD
 systems without Homebrew, only LispM's own installs and Cargo (when
-already on PATH) are auto-installed; other needs show `pkg' hints."
+available on PATH or in Cargo's bin directory) are auto-installed; other
+needs show `pkg' hints."
   (pcase (lispm-desktop-needs-provider need)
     ('nil nil)
     ((or '(xcode) `(cask ,_)) (eq system-type 'darwin))
     (`(brew ,_) (or (not (lispm-desktop-bsd-p)) (and (lispm-desktop-needs-brew) t)))
     (`(cargo ,_) (or (not (lispm-desktop-bsd-p))
-                     (and (executable-find "cargo") t)
+                     (and (lispm-desktop-needs--cargo-program) t)
                      (and (lispm-desktop-needs-brew) t)))
     (_ t)))
 
@@ -363,7 +375,7 @@ FreeBSD `pkg install' hint."
            (format "pkg install %s" (lispm-desktop-needs--pkg-name need))
          (format "brew install %s%s" (if (lispm-desktop-needs-get need :head) "--HEAD " "") formula)))
       (`(cargo ,crate)
-       (if (and bsd-no-brew (not (executable-find "cargo")))
+       (if (and bsd-no-brew (not (lispm-desktop-needs--cargo-program)))
            (format "pkg install rust && cargo install --locked %s" crate)
          (format "cargo install --locked %s" crate)))
       ((guard (not (eq system-type 'darwin)))

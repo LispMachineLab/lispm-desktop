@@ -975,10 +975,14 @@ build_modules() {
 
 fetch_terminals() {
   if [ "$OS" = freebsd ]; then
-    pinned=$("$EMACS_PROGRAM" -Q --batch -L "$DESKTOP/lisp" -l lispm-desktop-term \
-      --eval '(princ (if (lispm-desktop-term--pinned-sha256) "yes" "no"))' 2>/dev/null || printf 'no')
-    if [ "$pinned" != yes ]; then
-      note "No prebuilt native terminal module is published for FreeBSD yet; terminals will use Eat (or build locally with Rust's Cargo)."
+    if pinned=$("$EMACS_PROGRAM" -Q --batch -L "$DESKTOP/lisp" -l lispm-desktop-term \
+      --eval '(princ (if (lispm-desktop-term--pinned-sha256) "yes" "no"))' 2>"$LISPM_HOME/terminal.log"); then
+      if [ "$pinned" = no ]; then
+        note "No prebuilt native terminal module is published for FreeBSD yet; terminals will use Eat (or build locally with Rust's Cargo)."
+        return 0
+      fi
+    else
+      note "Could not check for a prebuilt terminal module (see $LISPM_HOME/terminal.log); LispM tries again at its next start."
       return 0
     fi
   fi
@@ -1062,7 +1066,9 @@ install_freebsd_emacs() {
     fi
     $SUDO env ASSUME_ALWAYS_YES=yes pkg install -y "$@" ||
       fail "pkg could not install $*"
-    EMACS_PROGRAM=$(command -v emacs 2>/dev/null || printf '%s\n' /usr/local/bin/emacs)
+    if [ -n "$need_emacs" ]; then
+      EMACS_PROGRAM=$(command -v emacs 2>/dev/null || printf '%s\n' /usr/local/bin/emacs)
+    fi
   fi
   freebsd_emacs_ok "$EMACS_PROGRAM" ||
     fail "LispM needs GNU Emacs 30.1 or later on FreeBSD (try pkg install emacs or emacs-devel)"
