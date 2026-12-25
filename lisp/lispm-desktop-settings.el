@@ -2200,6 +2200,10 @@ LispM runs on, which LispM.app switches."
      (insert "\n")
      (lispm-desktop-settings--paragraph
       (lispm-desktop-tr "Enabled by the configured kernel command; remove --experimental-plan there to turn it off.")))
+    ('launcher-forced
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "Plan IR is enabled by the configured kernel launcher.")))
     ('unsupported
      (insert "\n")
      (lispm-desktop-settings--paragraph

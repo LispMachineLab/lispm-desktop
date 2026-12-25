@@ -385,7 +385,8 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
                        (eq runtime lispm-desktop-kernel--plan-launched-rt))
               (setq lispm-desktop-kernel--plan-launched-rejected nil
                     lispm-desktop-kernel--plan-launched-stderr "")
-              (when (and (fboundp 'lispm-kernel-runtime-hello)
+              (when (and lispm-desktop-kernel--plan-launched-cmd-flag
+                         (fboundp 'lispm-kernel-runtime-hello)
                          (lispm-desktop-kernel--hello-has-feature-p
                           (lispm-kernel-runtime-hello runtime)
                           :experimental-plan))
@@ -607,7 +608,7 @@ so itself."
        ((string-match-p "\\`emacs-[0-9]+\\(?:\\.[0-9]+\\)*\\'" name) "emacs")))))
 
 (defun lispm-desktop-kernel--interp-option-kind (interp arg)
-  "Classify option ARG for INTERP as `script', `value', `inline', or nil."
+  "Classify option ARG for INTERP as `script', `load', `value', `inline', or nil."
   (cond
    ((member interp '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish"))
     (cond ((equal arg "-c") 'inline)
@@ -616,12 +617,14 @@ so itself."
     (cond ((member arg '("-c" "-m")) 'inline)
           ((member arg '("-W" "-X" "--check-hash-based-pycs")) 'value)))
    ((equal interp "sbcl")
-    (cond ((member arg '("--script" "--load")) 'script)
+    (cond ((equal arg "--script") 'script)
+          ((equal arg "--load") 'load)
           ((member arg '("--core" "--eval" "--dynamic-space-size"
                          "--control-stack-size" "--sysinit" "--userinit"))
            'value)))
    ((equal interp "emacs")
-    (cond ((member arg '("--script" "-l" "--load")) 'script)
+    (cond ((equal arg "--script") 'script)
+          ((member arg '("-l" "--load")) 'load)
           ((member arg '("--eval" "-L" "--directory" "-f" "--funcall"
                          "--init-directory" "--chdir"))
            'value)))
@@ -756,12 +759,13 @@ so itself."
             (when rest
               (let ((operand (pop rest)))
                 (cond
-                 ((eq kind 'script)
+                 ((memq kind '(script load))
                   (let ((resolved (and (stringp operand)
                                        (> (length operand) 0)
                                        (not (file-remote-p operand))
                                        (expand-file-name operand))))
-                    (setq interp-script-seen t)
+                    (when (eq kind 'script)
+                      (setq interp-script-seen t))
                     (push (if (and resolved (file-regular-p resolved) (file-readable-p resolved))
                               (lispm-desktop-kernel--fingerprint-file operand resolved)
                             operand)
@@ -839,10 +843,13 @@ so itself."
                     (lispm-desktop-kernel--fingerprint-args prog (cdr raw))))
          (resolved (cond
                     ((not (stringp prog)) nil)
+                    ((file-remote-p prog) 'remote)
                     ((file-name-absolute-p prog) prog)
                     ((string-match-p "/" prog) (expand-file-name prog))
                     (t (executable-find prog)))))
     (cond
+     ((or (eq resolved 'remote) (and (stringp resolved) (file-remote-p resolved)))
+      nil)
      ((stringp resolved)
       (let* ((real (file-truename resolved))
              (attrs (file-attributes real)))
@@ -868,7 +875,9 @@ so itself."
          (t
           (let* ((default-directory (expand-file-name "~/"))
                  (raw-path (nth 1 saved-id))
-                 (real (and (stringp raw-path) (file-exists-p raw-path)
+                 (real (and (stringp raw-path)
+                            (not (file-remote-p raw-path))
+                            (file-exists-p raw-path)
                             (file-truename raw-path)))
                  (attrs (and real (file-attributes real))))
             (and attrs
@@ -898,8 +907,8 @@ so itself."
     (let ((case-fold-search t))
       (string-match-p
        (if eof-p
-           "\\(?:unknown\\|unrecognized\\|invalid\\|illegal\\)[ \t]+\\(?:options?\\|arguments?\\)[ \t:]+[\"'`]?--experimental-plan\\(?:[\"'` \t\r\n]\\|\\'\\)"
-         "\\(?:unknown\\|unrecognized\\|invalid\\|illegal\\)[ \t]+\\(?:options?\\|arguments?\\)[ \t:]+[\"'`]?--experimental-plan[\"'` \t\r\n]")
+           "\\(?:\\(?:unknown\\|unrecognized\\|invalid\\|illegal\\|unexpected\\)[ \t]+\\(?:options?\\|arguments?\\|flags?\\)\\|no such option\\)[ \t:]+[\"'`]?--experimental-plan\\(?:[\"'` \t\r\n]\\|\\'\\)"
+         "\\(?:\\(?:unknown\\|unrecognized\\|invalid\\|illegal\\|unexpected\\)[ \t]+\\(?:options?\\|arguments?\\|flags?\\)\\|no such option\\)[ \t:]+[\"'`]?--experimental-plan[\"'` \t\r\n]")
        text))))
 
 (defun lispm-desktop-kernel--attach-launched-runtime (capture-stderr &optional rt)
@@ -969,8 +978,11 @@ so itself."
                    (lispm-desktop-kernel--stderr-rejects-plan-p
                     lispm-desktop-kernel--plan-launched-stderr t)))))
     (cond
-     ;; A live managed runtime advertising :experimental-plan proves compatibility.
-     ((and live (lispm-desktop-kernel--hello-has-feature-p rt-hello :experimental-plan))
+     ;; A live managed runtime that received the flag and advertised :experimental-plan proves support.
+     ((and live
+           (eq rt lispm-desktop-kernel--plan-launched-rt)
+           lispm-desktop-kernel--plan-launched-cmd-flag
+           (lispm-desktop-kernel--hello-has-feature-p rt-hello :experimental-plan))
       (setq lispm-desktop-kernel--plan-rejected-program nil
             lispm-desktop-kernel--plan-launched-rejected nil
             lispm-desktop-kernel--plan-launched-stderr "")
@@ -1253,15 +1265,14 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
            (lispm-desktop-kernel--identity-still-matches-p
             lispm-desktop-kernel--plan-launched-id))
       'unsupported-program)
+     ((and (not want) cmd-forced) 'command-forced)
      ((and (not want) hello rt-has-plan
-           (or cmd-forced
-               (and (eq rt lispm-desktop-kernel--plan-launched-rt)
-                    (not lispm-desktop-kernel--plan-launched-flag)
-                    (not lispm-desktop-kernel--plan-launched-env)
-                    (lispm-desktop-kernel--identity-still-matches-p
-                     lispm-desktop-kernel--plan-launched-id))))
-      'command-forced)
-     ((and (not want) cmd-forced (null hello)) 'command-forced)
+           (eq rt lispm-desktop-kernel--plan-launched-rt)
+           (not lispm-desktop-kernel--plan-launched-flag)
+           (not lispm-desktop-kernel--plan-launched-env)
+           (lispm-desktop-kernel--identity-still-matches-p
+            lispm-desktop-kernel--plan-launched-id))
+      'launcher-forced)
      ((and hello (not (eq (and (or want cmd-forced) t) rt-has-plan))) 'restart-needed)
      (rt-has-plan 'active)
      (t 'off))))

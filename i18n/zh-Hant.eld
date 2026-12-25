@@ -1679,5 +1679,6 @@ Rust 的套件管理器 Cargo 會在安裝程式中
   ("Restart lispm-kernel to apply the Experimental Plan IR change." . "請重新啟動 lispm-kernel 以套用實驗性 Plan IR 變更。")
   ("LISPM_KERNEL_EXPERIMENTAL_PLAN is set in the environment and keeps Plan IR enabled." . "環境變數 LISPM_KERNEL_EXPERIMENTAL_PLAN 已設定，Plan IR 仍維持啟用。")
   ("Enabled by the configured kernel command; remove --experimental-plan there to turn it off." . "已由設定的核心啟動命令啟用；如需關閉，請從啟動命令中移除 --experimental-plan。")
+  ("Plan IR is enabled by the configured kernel launcher." . "Plan IR 由設定的核心啟動器啟用。")
   ("Waiting for lispm-kernel handshake; restart if it stays unresponsive." . "正在等待 lispm-kernel 握手回應；如果持續無回應，請嘗試重啟。")
   ("Finishing pending work…" . "正在完成待處理工作…")))
