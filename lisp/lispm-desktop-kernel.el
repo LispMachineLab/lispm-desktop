@@ -550,7 +550,9 @@ modes off."
 (defun lispm-desktop-kernel-restart ()
   "Start lispm-kernel again at once, or try again to turn it on."
   (interactive)
-  (setq lispm-desktop-kernel--plan-rejected-program nil)
+  (setq lispm-desktop-kernel--plan-rejected-program nil
+        lispm-desktop-kernel--plan-launched-rejected nil
+        lispm-desktop-kernel--plan-launched-stderr "")
   (cond ((not lispm-desktop-kernel)
          (user-error (lispm-desktop-tr "lispm-kernel is off")))
         ((not (lispm-desktop-kernel--on-p))
@@ -626,14 +628,22 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
          (live (and rt (fboundp 'lispm-kernel-live-p) (lispm-kernel-live-p rt)))
          (hello (and live (fboundp 'lispm-kernel-runtime-hello)
                      (lispm-kernel-runtime-hello rt)))
-         (rt-has-plan (and hello (memq :experimental-plan (plist-get hello :features)) t)))
+         (rt-has-plan (and hello (memq :experimental-plan (plist-get hello :features)) t))
+         (cmd-forced (lispm-desktop-kernel--command-forces-plan-p))
+         (started-at (when (and live (null hello))
+                       (or (and (eq rt lispm-desktop-kernel--plan-launched-rt)
+                                lispm-desktop-kernel--plan-launched-at)
+                           (and (fboundp 'lispm-kernel-desktop-status)
+                                (pcase (lispm-kernel-desktop-status)
+                                  (`(running ,_ ,since) since)
+                                  (_ nil)))))))
     (cond
      ((and env-forced rt-has-plan) 'env-forced)
      ((and (or want env-forced) (not client-ok)) 'unsupported)
      ((and (or want env-forced) rejected) 'unsupported-program)
-     ((and live (null hello) (or want env-forced)
-           (or (null lispm-desktop-kernel--plan-launched-at)
-               (< (- (float-time) lispm-desktop-kernel--plan-launched-at) 10.0)))
+     ((and live (null hello) (or want env-forced cmd-forced)
+           (numberp started-at)
+           (< (- (float-time) started-at) 10.0))
       'pending)
      ((and env-forced hello (not rt-has-plan))
       (if (and (eq rt lispm-desktop-kernel--plan-launched-rt)
@@ -650,7 +660,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                   lispm-desktop-kernel--plan-launched-id))
       'unsupported-program)
      ((and (not want) hello rt-has-plan
-           (or (lispm-desktop-kernel--command-forces-plan-p)
+           (or cmd-forced
                (and (eq rt lispm-desktop-kernel--plan-launched-rt)
                     (not lispm-desktop-kernel--plan-launched-flag)
                     (not lispm-desktop-kernel--plan-launched-env)
