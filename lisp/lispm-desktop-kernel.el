@@ -170,8 +170,11 @@ or restarts."
 (defvar lispm-desktop-kernel--plan-launched-rejected nil
   "Non-nil when the latest managed local launch rejected `--experimental-plan'.")
 
-(defvar lispm-desktop-kernel--plan-launched-hello-seen nil
-  "Non-nil once the latest managed local launch's hello has triggered a refresh.")
+(defvar lispm-desktop-kernel--plan-observed-rt nil
+  "Local kernel runtime whose handshake/exit transitions are being observed.")
+
+(defvar lispm-desktop-kernel--plan-observed-state nil
+  "Last observed handshake/exit state (`pending', `hello', or `exited').")
 
 (defun lispm-desktop-kernel--asked-p ()
   "Return non-nil when `lispm-desktop-kernel' was set with Custom or
@@ -324,6 +327,40 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
   (lispm-desktop-frame-request 'lispm-kernel)
   t)
 
+(defun lispm-desktop-kernel--schedule-settings-refresh ()
+  "Schedule an isolated settings panel refresh outside kernel dispatch."
+  (run-at-time 0 nil
+               (lambda ()
+                 (ignore-errors
+                   (when (fboundp 'lispm-desktop-settings--render)
+                     (lispm-desktop-settings--render))))))
+
+(defun lispm-desktop-kernel--note-runtime-transition (runtime)
+  "Schedule a settings refresh when the local RUNTIME finishes hello or exits."
+  (when (and runtime
+             (fboundp 'lispm-kernel-desktop-peek-runtime)
+             (eq runtime (lispm-kernel-desktop-peek-runtime)))
+    (let ((state (cond
+                  ((and (fboundp 'lispm-kernel-runtime-hello)
+                        (lispm-kernel-runtime-hello runtime))
+                   'hello)
+                  ((or (and (fboundp 'lispm-kernel-runtime-exited)
+                            (lispm-kernel-runtime-exited runtime))
+                       (and (fboundp 'lispm-kernel-live-p)
+                            (not (lispm-kernel-live-p runtime))))
+                   'exited)
+                  (t 'pending))))
+      (unless (and (eq runtime lispm-desktop-kernel--plan-observed-rt)
+                   (eq state lispm-desktop-kernel--plan-observed-state))
+        (let ((prev-rt lispm-desktop-kernel--plan-observed-rt)
+              (prev-state lispm-desktop-kernel--plan-observed-state))
+          (setq lispm-desktop-kernel--plan-observed-rt runtime
+                lispm-desktop-kernel--plan-observed-state state)
+          (when (and (memq state '(hello exited))
+                     (or (not (eq runtime prev-rt))
+                         (not (eq state prev-state))))
+            (lispm-desktop-kernel--schedule-settings-refresh)))))))
+
 (defun lispm-desktop-kernel--frame (deadline)
   "Take in the waiting kernels' messages until DEADLINE, a `float-time', at
 least one each; return non-nil while some wait still, for the clock to
@@ -334,13 +371,7 @@ come back.  This is the frame clock's client `lispm-kernel'."
       ;; What is left over asks again, see `lispm-desktop-kernel--schedule'.
       (let ((lispm-kernel-slice-seconds (max 0 (- deadline (float-time)))))
         (lispm-kernel-dispatch runtime))
-      (when (and (eq runtime lispm-desktop-kernel--plan-launched-rt)
-                 (not lispm-desktop-kernel--plan-launched-hello-seen)
-                 (fboundp 'lispm-kernel-runtime-hello)
-                 (lispm-kernel-runtime-hello runtime))
-        (setq lispm-desktop-kernel--plan-launched-hello-seen t)
-        (when (fboundp 'lispm-desktop-settings--render)
-          (lispm-desktop-settings--render))))
+      (lispm-desktop-kernel--note-runtime-transition runtime))
     (and lispm-desktop-kernel--waiting t)))
 
 (defun lispm-desktop-kernel--clock-on ()
@@ -387,12 +418,14 @@ so itself."
     (and (consp raw) (member "--experimental-plan" (cdr raw)) t)))
 
 (defun lispm-desktop-kernel--arg-fingerprint (arg)
-  "Return ARG with file metadata when ARG names an existing non-option file."
+  "Return ARG with file metadata when ARG names a local executable file."
   (let ((default-directory (expand-file-name "~/")))
     (if (and (stringp arg)
              (> (length arg) 0)
              (not (string-prefix-p "-" arg))
-             (file-exists-p arg))
+             (not (file-remote-p arg))
+             (file-regular-p arg)
+             (file-executable-p arg))
         (let* ((real (file-truename arg))
                (attrs (file-attributes real)))
           (list arg
@@ -470,15 +503,23 @@ so itself."
         lispm-desktop-kernel--plan-launched-env (lispm-desktop-kernel--env-experimental-plan-p)
         lispm-desktop-kernel--plan-launched-at (float-time)
         lispm-desktop-kernel--plan-launched-stderr ""
-        lispm-desktop-kernel--plan-launched-rejected nil
-        lispm-desktop-kernel--plan-launched-hello-seen nil))
+        lispm-desktop-kernel--plan-launched-rejected nil))
 
 (defun lispm-desktop-kernel--attach-launched-runtime (capture-stderr &optional rt)
-  "Attach managed runtime tracking and optional per-process stderr capture."
+  "Attach managed runtime tracking, exit refresh, and optional stderr capture."
   (when-let* ((rt (or rt
                       (and (fboundp 'lispm-kernel-desktop-peek-runtime)
                            (lispm-kernel-desktop-peek-runtime)))))
-    (setq lispm-desktop-kernel--plan-launched-rt rt)
+    (setq lispm-desktop-kernel--plan-launched-rt rt
+          lispm-desktop-kernel--plan-observed-rt rt
+          lispm-desktop-kernel--plan-observed-state 'pending)
+    (when (fboundp 'lispm-kernel-runtime-process)
+      (when-let* ((proc (lispm-kernel-runtime-process rt)))
+        (when (processp proc)
+          (add-function
+           :after (process-sentinel proc)
+           (lambda (_proc _event)
+             (lispm-desktop-kernel--note-runtime-transition rt))))))
     (when (and capture-stderr (fboundp 'lispm-kernel-runtime-stderr))
       (when-let* ((stderr (lispm-kernel-runtime-stderr rt)))
         (when (processp stderr)
@@ -490,7 +531,7 @@ so itself."
                         (stringp chunk))
                (let ((window (concat lispm-desktop-kernel--plan-launched-stderr chunk)))
                  (if (string-match-p
-                      "\\(?:Unknown option\\|unknown option\\)[^\n]*--experimental-plan[\"' \t\r\n]"
+                      "\\(?:Unknown option\\|unknown option\\)[ \t:]+[\"'`]?--experimental-plan[\"'` \t\r\n]"
                       window)
                      (setq lispm-desktop-kernel--plan-launched-rejected t
                            lispm-desktop-kernel--plan-launched-stderr "")
