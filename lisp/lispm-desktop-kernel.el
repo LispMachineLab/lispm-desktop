@@ -467,8 +467,8 @@ so itself."
     (let ((sv (get 'lispm-kernel-experimental-plan 'saved-value)))
       (and (consp sv) (eq (car sv) t))))))
 
-(defun lispm-desktop-kernel--tokenize-env-s (spec)
-  "Split `env -S' SPEC honoring quotes, comments, and `env -S' escapes."
+(defun lispm-desktop-kernel--tokenize-env-s-spans (spec)
+  "Tokenize `env -S' SPEC into `((START . EXPANDED-TOKEN) ...)'."
   (let ((i 0)
         (len (length spec))
         (stop nil)
@@ -481,7 +481,8 @@ so itself."
        ((eq (aref spec i) ?#)
         (setq stop t))
        (t
-        (let ((buf '())
+        (let ((start i)
+              (buf '())
               (quote-ch nil)
               (quoted-seen nil)
               (tok-done nil))
@@ -528,8 +529,12 @@ so itself."
                (t
                 (push ch buf) (setq i (1+ i))))))
           (when (or buf quoted-seen)
-            (push (apply #'string (nreverse buf)) tokens))))))
+            (push (cons start (apply #'string (nreverse buf))) tokens))))))
     (nreverse tokens)))
+
+(defun lispm-desktop-kernel--tokenize-env-s (spec)
+  "Split `env -S' SPEC honoring quotes, comments, and `env -S' escapes."
+  (mapcar #'cdr (lispm-desktop-kernel--tokenize-env-s-spans spec)))
 
 (defun lispm-desktop-kernel--expand-env-args (prog args)
   "Expand `env -S' / `--split-string' operands in ARGS when PROG is `env'."
@@ -707,7 +712,18 @@ so itself."
            'value)))
    ((equal interp "node")
     (cond ((member arg '("-e" "--eval" "-p" "--print")) 'inline)
-          ((member arg '("-r" "--require" "--import" "-C" "--conditions")) 'value)))
+          ((member arg '("-r" "--require" "--import" "-C" "--conditions"
+                         "--input-type" "--loader" "--experimental-loader"
+                         "--env-file" "--env-file-if-exists" "--title"
+                         "--redirect-warnings" "--icu-data-dir" "--openssl-config"
+                         "--max-http-header-size" "--diagnostic-dir"
+                         "--report-dir" "--report-directory" "--report-filename"
+                         "--heapsnapshot-signal" "--dns-result-order"
+                         "--use-largepages" "--v8-pool-size"
+                         "--cpu-prof-dir" "--cpu-prof-interval" "--cpu-prof-name"
+                         "--heap-prof-dir" "--heap-prof-interval" "--heap-prof-name"
+                         "--trace-event-categories" "--trace-event-file-pattern"))
+           'value)))
    ((member interp '("perl" "ruby"))
     (cond ((member arg '("-e" "-E")) 'inline)
           ((member arg '("-I" "-r")) 'value)))))
@@ -1230,108 +1246,64 @@ so itself."
         (lispm-desktop-kernel--client-plan-value)
       (and val t))))
 
-(defun lispm-desktop-kernel--decode-env-s-token (spec pos)
-  "Decode one `env -S' token at POS in SPEC without var expansion.
-Return `(DECODED . END-POS)'."
-  (let ((i pos)
-        (len (length spec))
-        (quote-ch nil)
-        (buf '())
-        (done nil))
-    (while (and (< i len) (not done)
-                (or quote-ch (not (memq (aref spec i) '(?\s ?\t ?\n ?\r)))))
-      (let ((ch (aref spec i)))
-        (cond
-         ((and (eq quote-ch ?') (eq ch ?\\) (< (1+ i) len)
-               (memq (aref spec (1+ i)) '(?' ?\\)))
-          (push (aref spec (1+ i)) buf)
-          (setq i (+ i 2)))
-         ((and (eq quote-ch ?') (eq ch ?'))
-          (setq quote-ch nil i (1+ i)))
-         ((eq quote-ch ?')
-          (push ch buf)
-          (setq i (1+ i)))
-         ((and (eq ch ?\\) (< (1+ i) len))
-          (let ((next (aref spec (1+ i))))
-            (setq i (+ i 2))
-            (cond
-             ((and (null quote-ch) (memq next '(?_ ?c)))
-              (setq done t))
-             ((eq next ?_) (push ?\s buf))
-             ((eq next ?t) (push ?\t buf))
-             ((eq next ?n) (push ?\n buf))
-             ((eq next ?r) (push ?\r buf))
-             (t (push next buf)))))
-         ((and (eq quote-ch ?\") (eq ch ?\"))
-          (setq quote-ch nil i (1+ i)))
-         ((and (null quote-ch) (memq ch '(?' ?\")))
-          (setq quote-ch ch i (1+ i)))
-         (t
-          (push ch buf)
-          (setq i (1+ i))))))
-    (cons (apply #'string (nreverse buf)) i)))
+(defun lispm-desktop-kernel--env-opt-takes-arg-p (tok)
+  "Return non-nil when `env' option TOK consumes the following argument."
+  (or (member tok '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0"))
+      (and (string-prefix-p "-" tok)
+           (not (string-prefix-p "--" tok))
+           (> (length tok) 1)
+           (let ((k 1) (n (length tok)) (takes-arg nil))
+             (while (< k n)
+               (let ((ch (aref tok k)))
+                 (cond
+                  ((memq ch '(?i ?v ?0)) (setq k (1+ k)))
+                  ((and (= k (1- n)) (memq ch '(?u ?C ?P ?a)))
+                   (setq takes-arg t k n))
+                  (t (setq k n)))))
+             takes-arg))))
 
-(defun lispm-desktop-kernel--splice-env-s-plan (spec)
-  "Splice Plan IR env into `env -S' SPEC if it names a command."
-  (let ((i 0)
-        (len (length spec))
-        (opts-done nil)
-        (insert-pos 0)
-        (found-cmd nil)
-        (done nil))
-    (while (and (< i len) (not done))
-      (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
-        (setq i (1+ i)))
-      (setq insert-pos i)
-      (if (>= i len)
-          (setq done t)
-        (let* ((pair (lispm-desktop-kernel--decode-env-s-token spec i))
-               (tok (car pair))
-               (end (cdr pair)))
-          (cond
-           ((and (not opts-done) (equal tok "--"))
-            (setq opts-done t i end))
-           ((and (not opts-done)
-                 (or (member tok '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0"))
-                     (and (string-prefix-p "-" tok)
-                          (not (string-prefix-p "--" tok))
-                          (> (length tok) 1)
-                          (let ((k 1) (n (length tok)) (takes-arg nil))
-                            (while (< k n)
-                              (let ((ch (aref tok k)))
-                                (cond
-                                 ((memq ch '(?i ?v ?0)) (setq k (1+ k)))
-                                 ((and (= k (1- n)) (memq ch '(?u ?C ?P ?a)))
-                                  (setq takes-arg t k n))
-                                 (t (setq k n)))))
-                            takes-arg))))
-            (setq i end)
-            (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
-              (setq i (1+ i)))
-            (when (< i len)
-              (setq i (cdr (lispm-desktop-kernel--decode-env-s-token spec i)))))
-           ((and (not opts-done) (string-prefix-p "-" tok))
-            (setq i end))
-           ((string-match-p "=" tok)
-            (setq i end))
-           (t (setq found-cmd t done t))))))
-    (if found-cmd
-        (cons (concat (substring spec 0 insert-pos)
+(defun lispm-desktop-kernel--splice-env-s-plan (spec opts-done need-operand)
+  "Splice Plan IR env into `env -S' SPEC; return (SPEC HIT OPTS-DONE NEED-OP)."
+  (let ((spans (lispm-desktop-kernel--tokenize-env-s-spans spec))
+        (insert-pos nil))
+    (while (and spans (null insert-pos))
+      (let* ((entry (pop spans))
+             (pos (car entry))
+             (tok (cdr entry)))
+        (cond
+         (need-operand
+          (setq need-operand nil))
+         ((and (not opts-done) (equal tok "--"))
+          (setq opts-done t))
+         ((and (not opts-done) (lispm-desktop-kernel--env-opt-takes-arg-p tok))
+          (setq need-operand t))
+         ((and (not opts-done) (string-prefix-p "-" tok))
+          nil)
+         ((string-match-p "=" tok)
+          nil)
+         (t
+          (setq insert-pos pos)))))
+    (if insert-pos
+        (list (concat (substring spec 0 insert-pos)
                       "LISPM_KERNEL_EXPERIMENTAL_PLAN=1 "
                       (substring spec insert-pos))
-              t)
-      (cons spec nil))))
+              t opts-done nil)
+      (list spec nil opts-done need-operand))))
 
 (defun lispm-desktop-kernel--inject-env-plan (program)
   "Inject `LISPM_KERNEL_EXPERIMENTAL_PLAN=1' after `env' options in raw PROGRAM."
   (let ((rest (copy-sequence (cdr program)))
         (opts-done nil)
+        (need-operand nil)
         (inserted nil)
         (out (list (car program))))
     (while rest
       (let ((a (pop rest)))
         (cond
          (inserted
+          (push a out))
+         (need-operand
+          (setq need-operand nil)
           (push a out))
          ((not (stringp a))
           (push "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" out)
@@ -1345,26 +1317,33 @@ Return `(DECODED . END-POS)'."
           (push (substring a 0 2) out)
           (push (concat "-" (substring a 2)) rest))
          ((and (not opts-done) (member a '("-S" "--split-string")) rest (stringp (car rest)))
-          (let ((res (lispm-desktop-kernel--splice-env-s-plan (pop rest))))
+          (let ((res (lispm-desktop-kernel--splice-env-s-plan (pop rest) opts-done need-operand)))
             (push a out)
-            (push (car res) out)
-            (when (cdr res) (setq inserted t))))
+            (push (nth 0 res) out)
+            (when (nth 1 res) (setq inserted t))
+            (setq opts-done (nth 2 res)
+                  need-operand (nth 3 res))))
          ((and (not opts-done) (string-prefix-p "-S" a) (> (length a) 2))
-          (let ((res (lispm-desktop-kernel--splice-env-s-plan (substring a 2))))
-            (push (concat "-S" (car res)) out)
-            (when (cdr res) (setq inserted t))))
+          (let ((res (lispm-desktop-kernel--splice-env-s-plan (substring a 2) opts-done need-operand)))
+            (push (concat "-S" (nth 0 res)) out)
+            (when (nth 1 res) (setq inserted t))
+            (setq opts-done (nth 2 res)
+                  need-operand (nth 3 res))))
          ((and (not opts-done) (string-prefix-p "--split-string=" a))
           (let ((res (lispm-desktop-kernel--splice-env-s-plan
-                      (substring a (length "--split-string=")))))
-            (push (concat "--split-string=" (car res)) out)
-            (when (cdr res) (setq inserted t))))
+                      (substring a (length "--split-string=")) opts-done need-operand)))
+            (push (concat "--split-string=" (nth 0 res)) out)
+            (when (nth 1 res) (setq inserted t))
+            (setq opts-done (nth 2 res)
+                  need-operand (nth 3 res))))
          ((and (not opts-done) (equal a "--"))
           (setq opts-done t)
           (push a out))
-         ((and (not opts-done)
-               (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
+         ((and (not opts-done) (lispm-desktop-kernel--env-opt-takes-arg-p a))
           (push a out)
-          (when rest (push (pop rest) out)))
+          (if rest
+              (push (pop rest) out)
+            (setq need-operand t)))
          ((and (not opts-done) (string-prefix-p "-" a))
           (push a out))
          ((string-match-p "=" a)
@@ -1407,7 +1386,8 @@ Return `(DECODED . END-POS)'."
                 (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)
               process-environment))
            (rt (funcall orig launch-program)))
-      (when (and want rejected (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt))
+      (when (and rejected (not effective)
+                 (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt))
         (setq lispm-desktop-kernel--plan-rejected-retried t))
       (lispm-desktop-kernel--attach-launched-runtime
        (or (and effective (not inline-launcher)) cmd-forced)
@@ -1669,6 +1649,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
            (eq rt lispm-desktop-kernel--plan-launched-rt)
            (not lispm-desktop-kernel--plan-launched-flag)
            (not lispm-desktop-kernel--plan-launched-env)
+           (not lispm-desktop-kernel--plan-launched-inline)
            (lispm-desktop-kernel--identity-still-matches-p
             lispm-desktop-kernel--plan-launched-id))
       'launcher-forced)
