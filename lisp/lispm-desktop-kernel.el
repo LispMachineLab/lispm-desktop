@@ -373,6 +373,11 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
               (prev-state lispm-desktop-kernel--plan-observed-state))
           (setq lispm-desktop-kernel--plan-observed-rt runtime
                 lispm-desktop-kernel--plan-observed-state state)
+          (when (and (eq state 'hello)
+                     (eq runtime lispm-desktop-kernel--plan-launched-rt))
+            (setq lispm-desktop-kernel--plan-rejected-program nil
+                  lispm-desktop-kernel--plan-launched-rejected nil
+                  lispm-desktop-kernel--plan-launched-stderr ""))
           (when (and (memq state '(hello draining exited))
                      (or (not (eq runtime prev-rt))
                          (not (eq state prev-state))))
@@ -448,6 +453,17 @@ so itself."
                 (setq quote-ch nil i (1+ i)))
                ((eq quote-ch ?')
                 (push ch buf) (setq i (1+ i)))
+               ((and (not (eq quote-ch ?'))
+                     (eq ch ?$)
+                     (< (1+ i) len)
+                     (eq (aref spec (1+ i)) ?{)
+                     (string-match "\\`{\\([A-Za-z_][A-Za-z0-9_]*\\)}" spec (1+ i)))
+                (let* ((var (match-string 1 spec))
+                       (end (match-end 0))
+                       (val (or (getenv var) "")))
+                  (dotimes (j (length val))
+                    (push (aref val j) buf))
+                  (setq i end)))
                ((and (eq ch ?\\) (< (1+ i) len))
                 (push (aref spec (1+ i)) buf) (setq i (+ i 2)))
                ((and (eq quote-ch ?\") (eq ch ?\"))
@@ -513,6 +529,7 @@ so itself."
         (env-wrapper-p (and (stringp prog)
                             (equal (file-name-nondirectory prog) "env")))
         (env-opts-done nil)
+        (env-alt-path nil)
         (script-seen nil)
         (child-exec-path (if-let* ((env-path (getenv "PATH")))
                              (parse-colon-path env-path)
@@ -543,7 +560,7 @@ so itself."
             (let ((altpath (pop rest)))
               (push altpath out)
               (when (stringp altpath)
-                (setq child-exec-path (parse-colon-path altpath))))))
+                (setq env-alt-path (parse-colon-path altpath))))))
          ((and env-wrapper-p (not env-opts-done) (member arg '("-u" "--unset" "-a" "--argv0")))
           (push arg out)
           (when rest (push (pop rest) out)))
@@ -555,16 +572,21 @@ so itself."
                (not (string-prefix-p "-" arg))
                (not (string-match-p "=" arg))
                (not (file-remote-p arg)))
-          (let* ((exec-path child-exec-path)
+          (let* ((exec-path (or env-alt-path child-exec-path))
                  (check-script (and interp-p (not script-seen)))
                  (resolved (cond
                             ((file-name-absolute-p arg) arg)
                             ((string-match-p "/" arg) (expand-file-name arg))
                             (check-script (and (file-regular-p arg) (expand-file-name arg)))
-                            (t (executable-find arg)))))
+                            (t (executable-find arg))))
+                 (script-hit (and check-script
+                                  (stringp resolved)
+                                  (not (file-remote-p resolved))
+                                  (file-regular-p resolved)
+                                  (file-readable-p resolved))))
             (when env-wrapper-p (setq env-opts-done t))
             (cond
-             (check-script (setq script-seen t))
+             (script-hit (setq script-seen t))
              ((and env-wrapper-p (not interp-p)
                    (member (file-name-nondirectory arg)
                            lispm-desktop-kernel--interpreters))
@@ -572,8 +594,7 @@ so itself."
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
                            (file-regular-p resolved)
-                           (or (file-executable-p resolved)
-                               (and check-script (file-readable-p resolved))))
+                           (or (file-executable-p resolved) script-hit))
                       (let* ((real (file-truename resolved))
                              (attrs (file-attributes real)))
                         (list arg
@@ -707,8 +728,12 @@ so itself."
   (let* ((rt (and (fboundp 'lispm-kernel-desktop-peek-runtime)
                   (lispm-kernel-desktop-peek-runtime)))
          (live (and rt (fboundp 'lispm-kernel-live-p) (lispm-kernel-live-p rt)))
-         (rt-hello (and rt (fboundp 'lispm-kernel-runtime-hello)
-                        (lispm-kernel-runtime-hello rt)))
+         (rt-hello (or (and rt (fboundp 'lispm-kernel-runtime-hello)
+                            (lispm-kernel-runtime-hello rt))
+                       (and (null rt)
+                            lispm-desktop-kernel--plan-launched-rt
+                            (fboundp 'lispm-kernel-runtime-hello)
+                            (lispm-kernel-runtime-hello lispm-desktop-kernel--plan-launched-rt))))
          (exited (and rt (fboundp 'lispm-kernel-runtime-exited)
                       (lispm-kernel-runtime-exited rt)))
          (same-rt (or (null rt) (eq rt lispm-desktop-kernel--plan-launched-rt)))
@@ -726,7 +751,9 @@ so itself."
     (cond
      ;; A live managed runtime advertising :experimental-plan proves compatibility.
      ((and live rt-hello (memq :experimental-plan (plist-get rt-hello :features)))
-      (setq lispm-desktop-kernel--plan-rejected-program nil)
+      (setq lispm-desktop-kernel--plan-rejected-program nil
+            lispm-desktop-kernel--plan-launched-rejected nil
+            lispm-desktop-kernel--plan-launched-stderr "")
       nil)
      (lispm-desktop-kernel--plan-rejected-program
       (lispm-desktop-kernel--cached-rejection-still-matches-p program))
