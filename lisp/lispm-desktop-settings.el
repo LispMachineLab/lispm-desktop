@@ -2167,13 +2167,14 @@ LispM runs on, which LispM.app switches."
   (lispm-desktop-settings--paragraph
    (lispm-desktop-tr "A change takes effect at once, and nothing needs restarting.  What it lacks, the Installer gets."))
   (insert "\n")
-  (lispm-desktop-settings--check-box
-   (lispm-desktop-tr "Experimental: Algebraic Plan IR")
-   lispm-desktop-kernel-experimental-plan
-   (lambda ()
-     (lispm-desktop-settings--save
-      'lispm-desktop-kernel-experimental-plan
-      (not lispm-desktop-kernel-experimental-plan))))
+  (let ((plan-on (lispm-desktop-kernel-experimental-plan-effective-p)))
+    (lispm-desktop-settings--check-box
+     (lispm-desktop-tr "Experimental: Algebraic Plan IR")
+     plan-on
+     (lambda ()
+       (lispm-desktop-settings--save
+        'lispm-desktop-kernel-experimental-plan
+        (not plan-on)))))
   (insert "\n")
   (lispm-desktop-settings--paragraph
    (lispm-desktop-tr "Starts lispm-kernel with --experimental-plan for algebraic Plan IR, stamp caching, and opt-in agent wave scheduling.  Takes effect when lispm-kernel starts or restarts."))
