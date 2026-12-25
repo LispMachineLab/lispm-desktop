@@ -205,11 +205,21 @@ Cargo built, as after an update."
       (with-suppressed-warnings ((obsolete lispm-desktop-term-download-enabled))
         (not lispm-desktop-term-download-enabled))))
 
+(defun lispm-desktop-term--freebsd-fallback-p ()
+  "Return non-nil on FreeBSD when no prebuilt module is pinned for these sources.
+In that case, a locally built Cargo library is used (and built when Cargo is
+available); otherwise terminals fall back cleanly to Eat."
+  (and (not (lispm-desktop-term--building-p))
+       (let ((target (lispm-desktop-term--target)))
+         (and target (string-suffix-p "-freebsd" target)))
+       (not (lispm-desktop-term--pinned-sha256))))
+
 (defun lispm-desktop-term--current-file ()
   "Return a library of the module current for its sources, or nil: when
-building, the one Cargo built unless a source is newer; else the one
-downloaded for them, while its SHA-256 is the one pinned."
-  (if (lispm-desktop-term--building-p)
+building (or falling back to a local Cargo build on FreeBSD), the one
+Cargo built unless a source is newer; else the one downloaded for them,
+while its SHA-256 is the one pinned."
+  (if (or (lispm-desktop-term--building-p) (lispm-desktop-term--freebsd-fallback-p))
       (let ((built (lispm-desktop-term--built-file)))
         (and built (not (lispm-desktop-term--stale-p)) built))
     (let ((prebuilt (lispm-desktop-term--prebuilt-file)))
@@ -218,21 +228,23 @@ downloaded for them, while its SHA-256 is the one pinned."
 (defun lispm-desktop-term--module-file ()
   "Return the library of the module to load, or nil: a current one, see
 `lispm-desktop-term--current-file', else the newest one out of date: when
-building, of those Cargo built; else of those downloaded for other
-sources, each checked against its pin when it was downloaded."
+building (or falling back on FreeBSD), of those Cargo built; else of
+those downloaded for other sources, each checked against its pin when it
+was downloaded."
   (or (lispm-desktop-term--current-file)
-      (car (sort (if (lispm-desktop-term--building-p)
+      (car (sort (if (or (lispm-desktop-term--building-p) (lispm-desktop-term--freebsd-fallback-p))
                      (lispm-desktop-term--module-files)
                    (remove (lispm-desktop-term--prebuilt-file) (lispm-desktop-term--prebuilt-files)))
                  #'file-newer-than-file-p))))
 
 (defun lispm-desktop-term--plan ()
   "Return how a start is to get the module: `build' when building is asked
-for, Cargo is there and the library it built is missing or older than a
-source; `download' otherwise, when no library is current for the sources
-and one is pinned for this Emacs; else nil.  Cargo there or not, the
-module is downloaded unless building is asked for."
-  (if (lispm-desktop-term--building-p)
+for (or on FreeBSD without a pinned prebuilt), Cargo is there and the
+library it built is missing or older than a source; `download' otherwise,
+when no library is current for the sources and one is pinned for this
+Emacs; else nil.  Cargo there or not, the module is downloaded unless
+building is asked for or FreeBSD has no pinned prebuilt."
+  (if (or (lispm-desktop-term--building-p) (lispm-desktop-term--freebsd-fallback-p))
       (and (executable-find "cargo")
            (or (null (lispm-desktop-term--built-file)) (lispm-desktop-term--stale-p))
            'build)
@@ -247,6 +259,7 @@ module is downloaded unless building is asked for."
 is downloaded, not built, one is published for this Emacs, none is
 pinned for these sources and no library is there to load."
   (and (not (lispm-desktop-term--building-p))
+       (not (lispm-desktop-term--freebsd-fallback-p))
        (lispm-desktop-term--prebuilt-file)
        (not (lispm-desktop-term--pinned-sha256))
        (not (lispm-desktop-term--module-file))))
@@ -345,7 +358,9 @@ none is published for it."
   (let ((configuration (or configuration system-configuration)))
     (cond ((string-match-p "\\`\\(?:aarch64\\|arm64\\)-apple-darwin" configuration) "aarch64-apple-darwin")
           ((string-match-p "\\`x86_64-[^-]+-linux-gnu\\'" configuration) "x86_64-unknown-linux-gnu")
-          ((string-match-p "\\`aarch64-[^-]+-linux-gnu\\'" configuration) "aarch64-unknown-linux-gnu"))))
+          ((string-match-p "\\`aarch64-[^-]+-linux-gnu\\'" configuration) "aarch64-unknown-linux-gnu")
+          ((string-match-p "\\`\\(?:x86_64\\|amd64\\)-[^-]+-freebsd" configuration) "x86_64-unknown-freebsd")
+          ((string-match-p "\\`\\(?:aarch64\\|arm64\\)-[^-]+-freebsd" configuration) "aarch64-unknown-freebsd"))))
 
 (defun lispm-desktop-term--asset (target)
   "Return the name the library for Rust TARGET is published under."

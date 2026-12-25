@@ -174,11 +174,12 @@ NAME, formatted with each FORMAT.")
 PATH, a library, or an application, NAME.app.")
 
 (defconst lispm-desktop-catalog-need-properties
-  '(:for :brew :cask :head :xcode :cargo :instead :more :commands :variables :file :bundle)
+  '(:for :brew :cask :pkg :head :xcode :cargo :instead :more :commands :variables :file :bundle)
   "The properties of a need, (KIND NAME :for WHAT ...):
 
 :for       what the application or extension needs it for
 :brew      the Homebrew formula installing it; :cask for an application
+:pkg       the FreeBSD pkg package name hint when different from :brew
 :head      t to install the formula's HEAD, where its release is too old
 :xcode     t for a program of Apple's command line tools
 :cargo     the crate Cargo builds a program from, for one Homebrew lacks
@@ -280,6 +281,10 @@ a name Homebrew would not give is an error."
              (unless (let ((value (plist-get properties key)))
                        (and (stringp value) (string-match-p "\\`[a-z0-9][a-z0-9@+._/-]*\\'" value)))
                (wrong "%s: %s is the name of what Homebrew installs" name key))))
+         (when (plist-member properties :pkg)
+           (unless (let ((value (plist-get properties :pkg)))
+                     (and (stringp value) (string-match-p "\\`[A-Za-z0-9][A-Za-z0-9@+._/-]*\\'" value)))
+             (wrong "%s: :pkg is the name of a FreeBSD pkg package" name)))
          (when (plist-member properties :cargo)
            (unless (let ((value (plist-get properties :cargo)))
                      (and (stringp value) (string-match-p "\\`[A-Za-z0-9][A-Za-z0-9_-]*\\'" value)))

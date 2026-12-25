@@ -109,7 +109,8 @@ impl Pty {
         let master = unsafe { OwnedFd::from_raw_fd(master) };
         let slave = unsafe { OwnedFd::from_raw_fd(slave) };
 
-        // Input is UTF-8, so erasing removes a whole character.
+        // Input is UTF-8, so erasing removes a whole character (where termios supports IUTF8).
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         unsafe {
             let mut termios: libc::termios = std::mem::zeroed();
             if libc::tcgetattr(master.as_raw_fd(), &mut termios) == 0 {

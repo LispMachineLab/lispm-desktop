@@ -9421,6 +9421,10 @@ for, and none is published for the others."
   (should (equal (lispm-desktop-term--target "x86_64-pc-linux-gnu") "x86_64-unknown-linux-gnu"))
   (should (equal (lispm-desktop-term--target "x86_64-unknown-linux-gnu") "x86_64-unknown-linux-gnu"))
   (should (equal (lispm-desktop-term--target "aarch64-unknown-linux-gnu") "aarch64-unknown-linux-gnu"))
+  (should (equal (lispm-desktop-term--target "amd64-portbld-freebsd15.2") "x86_64-unknown-freebsd"))
+  (should (equal (lispm-desktop-term--target "x86_64-unknown-freebsd15.2") "x86_64-unknown-freebsd"))
+  (should (equal (lispm-desktop-term--target "aarch64-portbld-freebsd15.2") "aarch64-unknown-freebsd"))
+  (should (equal (lispm-desktop-term--target "arm64-unknown-freebsd15.2") "aarch64-unknown-freebsd"))
   (should-not (lispm-desktop-term--target "aarch64-unknown-linux-musl"))
   (should-not (lispm-desktop-term--target "x86_64-pc-linux-musl"))
   (should-not (lispm-desktop-term--target "x86_64-w64-mingw32"))
@@ -9429,7 +9433,32 @@ for, and none is published for the others."
   (should (equal (lispm-desktop-term--asset "x86_64-unknown-linux-gnu")
                  "liblispm_desktop_term-x86_64-unknown-linux-gnu.so"))
   (should (equal (lispm-desktop-term--asset "aarch64-unknown-linux-gnu")
-                 "liblispm_desktop_term-aarch64-unknown-linux-gnu.so")))
+                 "liblispm_desktop_term-aarch64-unknown-linux-gnu.so"))
+  (should (equal (lispm-desktop-term--asset "x86_64-unknown-freebsd")
+                 "liblispm_desktop_term-x86_64-unknown-freebsd.so"))
+  (should (equal (lispm-desktop-term--asset "aarch64-unknown-freebsd")
+                 "liblispm_desktop_term-aarch64-unknown-freebsd.so")))
+
+(ert-deftest lispm-desktop-test-term-freebsd-fallback ()
+  "On FreeBSD without a pinned prebuilt module, fall back cleanly to Cargo
+when installed (loading a locally built library), or to Eat when Cargo is absent."
+  (lispm-desktop-test--with-term-sources
+    (let ((system-configuration "amd64-portbld-freebsd15.2"))
+      ;; Without Cargo and without a pin: Eat fallback (plan is nil, not unpinned error).
+      (cl-letf (((symbol-function 'executable-find) #'ignore))
+        (should-not (lispm-desktop-term--plan))
+        (should-not (lispm-desktop-term--unpinned-p)))
+      ;; With Cargo and no pin: falls back to local build and loads built .so.
+      (cl-letf (((symbol-function 'executable-find) (lambda (program &rest _) (equal program "cargo"))))
+        (should (eq (lispm-desktop-term--plan) 'build))
+        (let ((built (lispm-desktop-test--term-file
+                      (expand-file-name "target/release/liblispm_desktop_term.so" root) 30)))
+          (should-not (lispm-desktop-term--plan))
+          (should (equal (lispm-desktop-term--module-file) built))))
+      ;; When a FreeBSD prebuilt is pinned, download takes precedence as usual.
+      (lispm-desktop-test--term-pin '(("x86_64-unknown-freebsd" . "library")))
+      (cl-letf (((symbol-function 'executable-find) (lambda (&rest _) t)))
+        (should (eq (lispm-desktop-term--plan) 'download))))))
 
 (ert-deftest lispm-desktop-test-term-source-version ()
   "The sources' version follows their contents, not their times: it is the
@@ -15996,26 +16025,27 @@ not taken."
   "A need is present, missing with a stand-in installed, or missing; what
 is said of it says which, and the App Store installs those missing or
 copies the commands installing them."
-  (cl-letf (((symbol-function 'executable-find) (lambda (name &rest _) (equal name "lispm-test-stand-in"))))
-    (pcase-let ((`(,player ,tagger) lispm-desktop-test--needs))
-      (should (eq (lispm-desktop-needs-state player) 'instead))
-      (should (eq (lispm-desktop-needs-state tagger) 'missing))
-      (should (equal (lispm-desktop-needs-missing lispm-desktop-test--needs) (list tagger)))
-      (should (equal (lispm-desktop-needs-missing lispm-desktop-test--needs t) lispm-desktop-test--needs))
-      (should (equal (lispm-desktop-needs-text "EMMS" player)
-                     "EMMS uses lispm-test-stand-in for playing music; lispm-test-player would add seeking."))
-      (should (equal (lispm-desktop-needs-text "EMMS" tagger) "EMMS needs lispm-test-tagger for reading tags."))
-      (should (equal (lispm-desktop-needs-install-command tagger) "brew install lispm-test-tagger")))
-    (let ((props `(:kind app :name "EMMS" :description "Music." :needs ,lispm-desktop-test--needs)))
-      (should (equal (lispm-desktop-store--install-commands props)
-                     "brew install lispm-test-player && brew install lispm-test-tagger"))
-      (should (equal (lispm-desktop-store--needs-to-install props) lispm-desktop-test--needs))
-      (should (string-search "It needs lispm-test-tagger for reading tags." (lispm-desktop-store--description props)))
-      (should (string-search "With it, lispm-test-tagger, for reading tags: brew install lispm-test-tagger."
-                             (lispm-desktop-store--preview (cons 'emms props))))))
-  (cl-letf (((symbol-function 'executable-find) #'always))
-    (should-not (lispm-desktop-store--install-commands
-                 `(:kind app :name "EMMS" :needs ,lispm-desktop-test--needs)))))
+  (let ((system-type 'gnu/linux))
+    (cl-letf (((symbol-function 'executable-find) (lambda (name &rest _) (equal name "lispm-test-stand-in"))))
+      (pcase-let ((`(,player ,tagger) lispm-desktop-test--needs))
+        (should (eq (lispm-desktop-needs-state player) 'instead))
+        (should (eq (lispm-desktop-needs-state tagger) 'missing))
+        (should (equal (lispm-desktop-needs-missing lispm-desktop-test--needs) (list tagger)))
+        (should (equal (lispm-desktop-needs-missing lispm-desktop-test--needs t) lispm-desktop-test--needs))
+        (should (equal (lispm-desktop-needs-text "EMMS" player)
+                       "EMMS uses lispm-test-stand-in for playing music; lispm-test-player would add seeking."))
+        (should (equal (lispm-desktop-needs-text "EMMS" tagger) "EMMS needs lispm-test-tagger for reading tags."))
+        (should (equal (lispm-desktop-needs-install-command tagger) "brew install lispm-test-tagger")))
+      (let ((props `(:kind app :name "EMMS" :description "Music." :needs ,lispm-desktop-test--needs)))
+        (should (equal (lispm-desktop-store--install-commands props)
+                       "brew install lispm-test-player && brew install lispm-test-tagger"))
+        (should (equal (lispm-desktop-store--needs-to-install props) lispm-desktop-test--needs))
+        (should (string-search "It needs lispm-test-tagger for reading tags." (lispm-desktop-store--description props)))
+        (should (string-search "With it, lispm-test-tagger, for reading tags: brew install lispm-test-tagger."
+                               (lispm-desktop-store--preview (cons 'emms props))))))
+    (cl-letf (((symbol-function 'executable-find) #'always))
+      (should-not (lispm-desktop-store--install-commands
+                   `(:kind app :name "EMMS" :needs ,lispm-desktop-test--needs))))))
 
 (ert-deftest lispm-desktop-test-needs-command-line-tools ()
   "On macOS a program of Apple's command line tools is missing while they
@@ -16055,6 +16085,40 @@ there; Homebrew is found where it installs there."
     (let ((system-type 'darwin))
       (should (lispm-desktop-needs-installable-p spotify))
       (should (equal (lispm-desktop-needs-install-command spotify) "brew install --cask spotify")))))
+
+(ert-deftest lispm-desktop-test-needs-on-freebsd ()
+  "On FreeBSD without Homebrew, brew formulae and casks are not auto-installed
+and show FreeBSD `pkg install' hints instead of offering Homebrew."
+  (let ((mpv '(program "mpv" :for "playing videos" :brew "mpv"))
+        (custom-pkg '(program "rg" :for "searching" :brew "ripgrep" :pkg "ripgrep"))
+        (spotify '(application "Spotify" :for "playing Spotify" :cask "spotify"))
+        (rotom '(program "rotom" :for "running tasks" :cargo "rotom")))
+    (let ((system-type 'berkeley-unix))
+      (cl-letf (((symbol-function 'lispm-desktop-needs-brew) #'ignore)
+                ((symbol-function 'lispm-desktop-needs--in-cargo-directory) #'ignore)
+                ((symbol-function 'executable-find) #'ignore))
+        (should-not (lispm-desktop-needs-installable-p mpv))
+        (should (equal (lispm-desktop-needs-install-command mpv) "pkg install mpv"))
+        (should (equal (lispm-desktop-needs-install-command custom-pkg) "pkg install ripgrep"))
+        (should-not (string-search "Homebrew" (lispm-desktop-needs-detail (list mpv))))
+        (should-not (lispm-desktop-needs-installable-p spotify))
+        (should-not (lispm-desktop-needs-install-command spotify))
+        (should-not (lispm-desktop-needs-installable-p rotom))
+        (should (equal (lispm-desktop-needs-install-command rotom)
+                       "pkg install rust && cargo install --locked rotom")))
+      ;; Cargo discovered in ~/.cargo/bin makes cargo needs installable.
+      (cl-letf (((symbol-function 'lispm-desktop-needs-brew) #'ignore)
+                ((symbol-function 'executable-find) #'ignore)
+                ((symbol-function 'lispm-desktop-needs--in-cargo-directory)
+                 (lambda (name) (and (equal name "cargo") "/home/user/.cargo/bin/cargo"))))
+        (should (lispm-desktop-needs-installable-p rotom))
+        (should (equal (lispm-desktop-needs-install-command rotom) "cargo install --locked rotom")))
+      ;; Libraries installed under /usr/local on FreeBSD are recognized.
+      (cl-letf (((symbol-function 'lispm-desktop-needs-brew) #'ignore)
+                ((symbol-function 'file-exists-p)
+                 (lambda (path) (equal path "/usr/local/lib/libvterm.so"))))
+        (should (lispm-desktop-needs-present-p
+                 '(library "libvterm" :for "drawing terminals" :brew "libvterm" :file "lib/libvterm.so")))))))
 
 (ert-deftest lispm-desktop-test-store-needs-from-the-catalog ()
   "An installed app needs what its catalog declares now, though it was
@@ -16562,7 +16626,8 @@ echo \"$1 $2 $3\" >> $BIN/log; rm -f $BIN/$3\n"
 (ert-deftest lispm-desktop-test-needs-without-homebrew ()
   "Without Homebrew, installing offers it first; declined, what Homebrew
 would install fails, and what waited is answered nil."
-  (let ((exec-path nil)
+  (let ((system-type 'gnu/linux)
+        (exec-path nil)
         (lispm-desktop-needs-brew-places nil)
         (lispm-desktop-needs--jobs nil)
         (lispm-desktop-needs--requests nil)
