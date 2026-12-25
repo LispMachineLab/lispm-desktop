@@ -467,6 +467,9 @@ so itself."
                       (or quote-ch (not (memq (aref spec i) '(?\s ?\t ?\n ?\r)))))
             (let ((ch (aref spec i)))
               (cond
+               ((and (eq quote-ch ?') (eq ch ?\\) (< (1+ i) len)
+                     (memq (aref spec (1+ i)) '(?' ?\\)))
+                (push (aref spec (1+ i)) buf) (setq i (+ i 2)))
                ((and (eq quote-ch ?') (eq ch ?'))
                 (setq quote-ch nil i (1+ i)))
                ((eq quote-ch ?')
@@ -535,6 +538,13 @@ so itself."
             (let ((spec (substring arg (length "--split-string="))))
               (setq expansions (1+ expansions)
                     rest (append (lispm-desktop-kernel--tokenize-env-s spec) rest))))
+           ((and (not opts-done)
+                 (string-prefix-p "-" arg)
+                 (not (string-prefix-p "--" arg))
+                 (> (length arg) 2)
+                 (memq (aref arg 1) '(?i ?v ?0)))
+            (push (substring arg 0 2) out)
+            (push (concat "-" (substring arg 2)) rest))
            ((and (not opts-done) (member arg '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
             (push arg out)
             (when rest (push (pop rest) out)))
@@ -669,14 +679,15 @@ so itself."
          ((and env-wrapper-p (not env-opts-done) (stringp arg)
                (string-prefix-p "-a" arg) (> (length arg) 2))
           (push arg out))
-         ((and env-wrapper-p (not env-opts-done) (stringp arg) (string-prefix-p "PATH=" arg))
-          (setq child-exec-path (parse-colon-path (substring arg 5)))
+         ;; Assignments stay valid after `--' until the first non-assignment command.
+         ((and env-wrapper-p (not env-cmd-seen) (stringp arg) (string-match-p "=" arg))
+          (when (string-prefix-p "PATH=" arg)
+            (setq child-exec-path (parse-colon-path (substring arg 5))))
           (push arg out))
          ;; Child command after `env' options/assignments (including after `--').
          ((and env-wrapper-p (not env-cmd-seen) (stringp arg) (> (length arg) 0)
-               (or env-opts-done
-                   (and (not (string-prefix-p "-" arg))
-                        (not (string-match-p "=" arg)))))
+               (not (string-match-p "=" arg))
+               (or env-opts-done (not (string-prefix-p "-" arg))))
           (setq env-opts-done t
                 env-cmd-seen t)
           (let* ((base (file-name-nondirectory arg))
@@ -946,7 +957,7 @@ so itself."
                              (append program '("--experimental-plan"))
                            program)))
     (lispm-desktop-kernel--mark-launch program effective cmd-forced)
-    (let* ((lispm-kernel-experimental-plan effective)
+    (let* ((lispm-kernel-experimental-plan (and effective (not cmd-forced) t))
            (rt (funcall orig launch-program)))
       (lispm-desktop-kernel--attach-launched-runtime
        (or effective cmd-forced)
