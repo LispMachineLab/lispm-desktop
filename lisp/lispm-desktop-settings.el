@@ -2720,9 +2720,8 @@ kept; with none of its panels showing here, leave it empty."
       (force-mode-line-update))))
 
 (defun lispm-desktop-settings-refresh-kernel ()
-  "Redraw only the Kernel panel buffer when it is shown and safe to refresh."
-  (when (and (lispm-desktop-settings--shown-p 'kernel)
-             (not (lispm-desktop-kernel-draining-p)))
+  "Redraw only the Kernel panel buffer when it is currently shown."
+  (when (lispm-desktop-settings--shown-p 'kernel)
     (when-let* ((buffer (get-buffer (lispm-desktop-settings--buffer-name
                                      (lispm-desktop-settings-category 'kernel)))))
       (lispm-desktop-settings--fill buffer))))
