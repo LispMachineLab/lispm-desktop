@@ -625,8 +625,9 @@ so itself."
    ((equal interp "emacs")
     (cond ((equal arg "--script") 'script)
           ((member arg '("-l" "--load")) 'load)
+          ((equal arg "--chdir") 'chdir)
           ((member arg '("--eval" "-L" "--directory" "-f" "--funcall"
-                         "--init-directory" "--chdir"))
+                         "--init-directory"))
            'value)))
    ((equal interp "node")
     (cond ((member arg '("-e" "--eval" "-p" "--print")) 'inline)
@@ -750,6 +751,13 @@ so itself."
          ((and interp-name (not interp-script-seen) (not interp-opts-done) (equal arg "--"))
           (setq interp-opts-done t)
           (push arg out))
+         ;; Emacs `--chdir=DIR' updates default-directory before resolving script operands.
+         ((and (equal interp-name "emacs") (not interp-script-seen) (not interp-opts-done)
+               (stringp arg) (string-prefix-p "--chdir=" arg))
+          (push arg out)
+          (let ((dir (substring arg (length "--chdir="))))
+            (when (and (> (length dir) 0) (not (file-remote-p dir)))
+              (setq default-directory (expand-file-name dir default-directory)))))
          ;; Per-interpreter options before the script operand.
          ((and interp-name (not interp-script-seen) (not interp-opts-done)
                (stringp arg)
@@ -759,6 +767,11 @@ so itself."
             (when rest
               (let ((operand (pop rest)))
                 (cond
+                 ((eq kind 'chdir)
+                  (push operand out)
+                  (when (and (stringp operand) (> (length operand) 0)
+                             (not (file-remote-p operand)))
+                    (setq default-directory (expand-file-name operand default-directory))))
                  ((memq kind '(script load))
                   (let ((resolved (and (stringp operand)
                                        (> (length operand) 0)
@@ -946,13 +959,9 @@ so itself."
                            window))))))))))))
 
 (defun lispm-desktop-kernel--cached-rejection-still-matches-p (program)
-  "Return non-nil when cached rejected binary still matches PROGRAM."
+  "Return non-nil when cached rejected binary matches PROGRAM (non-destructive)."
   (let ((rej lispm-desktop-kernel--plan-rejected-program))
-    (when rej
-      (if (lispm-desktop-kernel--identity-still-matches-p rej program)
-          t
-        (setq lispm-desktop-kernel--plan-rejected-program nil)
-        nil))))
+    (and rej (lispm-desktop-kernel--identity-still-matches-p rej program))))
 
 (defun lispm-desktop-kernel--plan-rejected-p (&optional program)
   "Return non-nil when local kernel binary PROGRAM rejected `--experimental-plan'."
@@ -987,17 +996,14 @@ so itself."
             lispm-desktop-kernel--plan-launched-rejected nil
             lispm-desktop-kernel--plan-launched-stderr "")
       nil)
-     (lispm-desktop-kernel--plan-rejected-program
-      (lispm-desktop-kernel--cached-rejection-still-matches-p program))
      (stderr-rejected
-      (if (lispm-desktop-kernel--identity-still-matches-p
-           lispm-desktop-kernel--plan-launched-id program)
-          (progn
-            (setq lispm-desktop-kernel--plan-rejected-program
-                  lispm-desktop-kernel--plan-launched-id)
-            t)
-        (setq lispm-desktop-kernel--plan-launched-rejected nil)
-        nil)))))
+      (when lispm-desktop-kernel--plan-launched-id
+        (setq lispm-desktop-kernel--plan-rejected-program
+              lispm-desktop-kernel--plan-launched-id))
+      (lispm-desktop-kernel--identity-still-matches-p
+       lispm-desktop-kernel--plan-launched-id program))
+     (lispm-desktop-kernel--plan-rejected-program
+      (lispm-desktop-kernel--cached-rejection-still-matches-p program)))))
 
 (defun lispm-desktop-kernel-experimental-plan-effective-p ()
   "Return the effective global experimental Plan IR boolean preference."
@@ -1005,6 +1011,53 @@ so itself."
     (if (eq val 'inherit)
         (lispm-desktop-kernel--client-plan-value)
       (and val t))))
+
+(defun lispm-desktop-kernel--append-plan-flag (program)
+  "Return command list PROGRAM with `--experimental-plan' appended safely."
+  (let* ((prog (car program))
+         (args (cdr program))
+         (base (and (stringp prog) (file-name-nondirectory prog)))
+         (child (if (equal base "env")
+                    (let ((rest (lispm-desktop-kernel--expand-env-args prog args))
+                          (opts-done nil)
+                          (found nil))
+                      (while (and rest (not found))
+                        (let ((a (car rest)))
+                          (cond
+                           ((not (stringp a)) (setq found t))
+                           ((and (not opts-done) (equal a "--"))
+                            (setq opts-done t rest (cdr rest)))
+                           ((and (not opts-done)
+                                 (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
+                            (setq rest (cddr rest)))
+                           ((and (not opts-done) (string-prefix-p "-" a))
+                            (setq rest (cdr rest)))
+                           ((string-match-p "=" a)
+                            (setq rest (cdr rest)))
+                           (t (setq found t)))))
+                      (and found rest))
+                  program))
+         (child-base (and (consp child) (stringp (car child))
+                          (file-name-nondirectory (car child))))
+         (needs-arg0
+          (and (member child-base '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish"))
+               (let ((tail (cdr child))
+                     (saw-c nil)
+                     (after-c nil))
+                 (while (and tail (not saw-c))
+                   (let ((a (pop tail)))
+                     (cond
+                      ((equal a "-c")
+                       (setq saw-c t
+                             after-c (if tail (cdr tail) 'missing)))
+                      ((equal a "--") (setq tail nil))
+                      ((member a '("-o" "+o" "--rcfile" "--init-file")) (pop tail))
+                      ((string-prefix-p "-" a) nil)
+                      (t (setq tail nil)))))
+                 (and saw-c (null after-c))))))
+    (if needs-arg0
+        (append program '("lispm-kernel" "--experimental-plan"))
+      (append program '("--experimental-plan")))))
 
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
@@ -1018,7 +1071,7 @@ so itself."
                                   (not cmd-forced)
                                   (consp program)
                                   (cl-every #'stringp program))
-                             (append program '("--experimental-plan"))
+                             (lispm-desktop-kernel--append-plan-flag program)
                            program)))
     (lispm-desktop-kernel--mark-launch program effective cmd-forced)
     (let* ((lispm-kernel-experimental-plan
@@ -1030,11 +1083,13 @@ so itself."
       rt)))
 
 (defun lispm-desktop-kernel--on-program-obtained (ok)
-  "Invalidate cached Plan IR rejection after a kernel binary is obtained."
+  "Invalidate cached Plan IR rejection for the acquired default kernel binary."
   (when ok
-    (setq lispm-desktop-kernel--plan-rejected-program nil
-          lispm-desktop-kernel--plan-launched-rejected nil
-          lispm-desktop-kernel--plan-launched-stderr "")))
+    (unless (eq (car-safe lispm-desktop-kernel--plan-rejected-program) 'custom)
+      (setq lispm-desktop-kernel--plan-rejected-program nil))
+    (unless (eq (car-safe lispm-desktop-kernel--plan-launched-id) 'custom)
+      (setq lispm-desktop-kernel--plan-launched-rejected nil
+            lispm-desktop-kernel--plan-launched-stderr ""))))
 
 (defun lispm-desktop-kernel--install-start-hook ()
   "Install Desktop's managed launch wrapper via public hook or fallback advice."
