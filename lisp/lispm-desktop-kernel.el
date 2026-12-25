@@ -147,6 +147,12 @@ or restarts."
 (defvar lispm-desktop-kernel--plan-rejected-program nil
   "Identity `(TRUENAME MTIME SIZE)' of a kernel binary that rejected Plan IR.")
 
+(defvar lispm-desktop-kernel--plan-rejected-at nil
+  "Timestamp (`float-time') when `--plan-rejected-program' was recorded.")
+
+(defvar lispm-desktop-kernel--plan-rejected-opaque nil
+  "Non-nil when `--plan-rejected-program' came from an opaque inline launcher.")
+
 (defvar lispm-desktop-kernel--plan-launched-rt nil
   "Managed kernel runtime created by the latest local launch.")
 
@@ -649,6 +655,22 @@ so itself."
               (and attrs (file-attribute-size attrs))))
     arg))
 
+(defun lispm-desktop-kernel--resolve-emacs-load (operand emacs-load-path)
+  "Resolve Emacs `-l'/`--load' OPERAND via `default-directory' and load path."
+  (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
+    (let ((direct (expand-file-name operand)))
+      (cond
+       ((and (file-regular-p direct) (file-readable-p direct))
+        direct)
+       ((not (file-name-absolute-p operand))
+        (cl-loop for dir in (reverse emacs-load-path)
+                 for hit = (cl-some
+                            (lambda (suffix)
+                              (let ((cand (expand-file-name (concat operand suffix) dir)))
+                                (and (file-regular-p cand) (file-readable-p cand) cand)))
+                            '("" ".elc" ".el"))
+                 when hit return hit))))))
+
 (defun lispm-desktop-kernel--fingerprint-args (prog args)
   "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
   (let* ((default-directory (expand-file-name "~/"))
@@ -766,6 +788,15 @@ so itself."
           (let ((dir (substring arg (length "--directory="))))
             (when (and (> (length dir) 0) (not (file-remote-p dir)))
               (push (expand-file-name dir default-directory) emacs-load-path))))
+         ;; Emacs `--load=FILE' fingerprints the loaded Lisp file.
+         ((and (equal interp-name "emacs") (not interp-script-seen) (not interp-opts-done)
+               (stringp arg) (string-prefix-p "--load=" arg))
+          (let* ((operand (substring arg (length "--load=")))
+                 (resolved (lispm-desktop-kernel--resolve-emacs-load operand emacs-load-path)))
+            (push (if resolved
+                      (lispm-desktop-kernel--fingerprint-file arg resolved)
+                    arg)
+                  out)))
          ;; Per-interpreter options before the script operand.
          ((and interp-name (not interp-script-seen) (not interp-opts-done)
                (stringp arg)
@@ -786,25 +817,14 @@ so itself."
                              (not (file-remote-p operand)))
                     (push (expand-file-name operand default-directory) emacs-load-path)))
                  ((memq kind '(script load))
-                  (let* ((direct (and (stringp operand)
-                                      (> (length operand) 0)
-                                      (not (file-remote-p operand))
-                                      (expand-file-name operand)))
-                         (resolved
-                          (cond
-                           ((and direct (file-regular-p direct) (file-readable-p direct))
-                            direct)
-                           ((and (eq kind 'load) (equal interp-name "emacs")
-                                 (stringp operand) (> (length operand) 0)
-                                 (not (file-remote-p operand))
-                                 (not (file-name-absolute-p operand)))
-                            (cl-loop for dir in (reverse emacs-load-path)
-                                     for hit = (cl-some
-                                                (lambda (suffix)
-                                                  (let ((cand (expand-file-name (concat operand suffix) dir)))
-                                                    (and (file-regular-p cand) (file-readable-p cand) cand)))
-                                                '("" ".elc" ".el"))
-                                     when hit return hit)))))
+                  (let ((resolved
+                         (if (and (eq kind 'load) (equal interp-name "emacs"))
+                             (lispm-desktop-kernel--resolve-emacs-load operand emacs-load-path)
+                           (let ((direct (and (stringp operand)
+                                              (> (length operand) 0)
+                                              (not (file-remote-p operand))
+                                              (expand-file-name operand))))
+                             (and direct (file-regular-p direct) (file-readable-p direct) direct)))))
                     (when (eq kind 'script)
                       (setq interp-script-seen t))
                     (push (if resolved
@@ -986,10 +1006,67 @@ so itself."
                              (substring window (- (length window) 512))
                            window))))))))))))
 
+(defun lispm-desktop-kernel--opaque-inline-launcher-p (program)
+  "Return non-nil when command list PROGRAM runs opaque inline code."
+  (when (and (consp program) (stringp (car program)))
+    (let* ((prog (car program))
+           (args (cdr program))
+           (base (file-name-nondirectory prog))
+           (child (if (equal base "env")
+                      (let ((rest (lispm-desktop-kernel--expand-env-args prog args))
+                            (opts-done nil)
+                            (found nil))
+                        (while (and rest (not found))
+                          (let ((a (car rest)))
+                            (cond
+                             ((not (stringp a)) (setq found t))
+                             ((and (not opts-done) (equal a "--"))
+                              (setq opts-done t rest (cdr rest)))
+                             ((and (not opts-done)
+                                   (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
+                              (setq rest (cddr rest)))
+                             ((and (not opts-done) (string-prefix-p "-" a))
+                              (setq rest (cdr rest)))
+                             ((string-match-p "=" a)
+                              (setq rest (cdr rest)))
+                             (t (setq found t)))))
+                        (and found rest))
+                    program))
+           (interp (and (consp child) (stringp (car child))
+                        (lispm-desktop-kernel--canonical-interpreter
+                         (file-name-nondirectory (car child))))))
+      (when interp
+        (let ((case-fold-search nil)
+              (tail (cdr child))
+              (hit nil))
+          (while (and tail (not hit))
+            (let ((a (pop tail)))
+              (cond
+               ((not (stringp a)) (setq tail nil))
+               ((equal a "--") (setq tail nil))
+               ((and (member interp '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish"))
+                     (string-prefix-p "-" a) (not (string-prefix-p "--" a))
+                     (string-match-p "c" (substring a 1)))
+                (setq hit t))
+               ((eq (lispm-desktop-kernel--interp-option-kind interp a) 'inline)
+                (setq hit t))
+               ((member a '("-o" "+o" "-O" "+O" "--rcfile" "--init-file"
+                            "--eval" "--chdir" "-L" "--directory" "-l" "--load"
+                            "-W" "-X" "-r" "--require" "--import" "-I"))
+                (when (equal a "--eval") (setq hit t))
+                (pop tail))
+               ((string-prefix-p "-" a) nil)
+               (t (setq tail nil)))))
+          hit)))))
+
 (defun lispm-desktop-kernel--cached-rejection-still-matches-p (program)
   "Return non-nil when cached rejected binary matches PROGRAM (non-destructive)."
   (let ((rej lispm-desktop-kernel--plan-rejected-program))
-    (and rej (lispm-desktop-kernel--identity-still-matches-p rej program))))
+    (and rej
+         (or (not lispm-desktop-kernel--plan-rejected-opaque)
+             (and (numberp lispm-desktop-kernel--plan-rejected-at)
+                  (< (- (float-time) lispm-desktop-kernel--plan-rejected-at) 60.0)))
+         (lispm-desktop-kernel--identity-still-matches-p rej program))))
 
 (defun lispm-desktop-kernel--plan-rejected-p (&optional program)
   "Return non-nil when local kernel binary PROGRAM rejected `--experimental-plan'."
@@ -1027,7 +1104,11 @@ so itself."
      (stderr-rejected
       (when lispm-desktop-kernel--plan-launched-id
         (setq lispm-desktop-kernel--plan-rejected-program
-              lispm-desktop-kernel--plan-launched-id))
+              lispm-desktop-kernel--plan-launched-id
+              lispm-desktop-kernel--plan-rejected-at (float-time)
+              lispm-desktop-kernel--plan-rejected-opaque
+              (lispm-desktop-kernel--opaque-inline-launcher-p
+               (or program (bound-and-true-p lispm-kernel-desktop-program)))))
       (lispm-desktop-kernel--identity-still-matches-p
        lispm-desktop-kernel--plan-launched-id program))
      (lispm-desktop-kernel--plan-rejected-program
@@ -1069,7 +1150,8 @@ so itself."
                           (file-name-nondirectory (car child))))
          (needs-arg0
           (and (member child-base '("sh" "bash" "zsh" "dash" "ash" "ksh"))
-               (let ((tail (cdr child))
+               (let ((case-fold-search nil)
+                     (tail (cdr child))
                      (saw-c nil)
                      (after-c nil))
                  (while (and tail (not saw-c))
@@ -1081,7 +1163,7 @@ so itself."
                        (setq saw-c t
                              after-c (if tail (cdr tail) 'missing)))
                       ((equal a "--") (setq tail nil))
-                      ((member a '("-o" "+o" "--rcfile" "--init-file")) (pop tail))
+                      ((member a '("-o" "+o" "-O" "+O" "--rcfile" "--init-file")) (pop tail))
                       ((string-prefix-p "-" a) nil)
                       (t (setq tail nil)))))
                  (and saw-c (null after-c))))))
@@ -1096,6 +1178,8 @@ so itself."
          (supported (and (lispm-desktop-kernel-experimental-plan-supported-p)
                          (not (lispm-desktop-kernel--plan-rejected-p program))))
          (effective (and want supported t))
+         (inline-launcher (and effective (not cmd-forced)
+                               (lispm-desktop-kernel--opaque-inline-launcher-p program)))
          ;; Append explicitly for command lists when child args omit it, avoiding env-operand false hits.
          (launch-program (if (and effective
                                   (not cmd-forced)
@@ -1106,6 +1190,10 @@ so itself."
     (lispm-desktop-kernel--mark-launch program effective cmd-forced)
     (let* ((lispm-kernel-experimental-plan
             (and effective (not cmd-forced) (not (consp program)) t))
+           (process-environment
+            (if inline-launcher
+                (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)
+              process-environment))
            (rt (funcall orig launch-program)))
       (lispm-desktop-kernel--attach-launched-runtime
        (or effective cmd-forced)
