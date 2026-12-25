@@ -434,9 +434,17 @@ so itself."
   (let ((raw (or program (bound-and-true-p lispm-kernel-desktop-program))))
     (and (consp raw) (member "--experimental-plan" (cdr raw)) t)))
 
-(defun lispm-desktop-kernel--fingerprint-args (args)
-  "Return fingerprinted copies of command ARGS, honoring wrapper `PATH=' overrides."
+(defconst lispm-desktop-kernel--interpreters
+  '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish" "python" "python3" "sbcl" "emacs" "perl" "ruby" "node")
+  "Interpreter basenames whose first non-option script operand is fingerprinted.")
+
+(defun lispm-desktop-kernel--fingerprint-args (prog args)
+  "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH."
   (let ((default-directory (expand-file-name "~/"))
+        (interp-p (and (stringp prog)
+                       (member (file-name-nondirectory prog)
+                               lispm-desktop-kernel--interpreters)))
+        (script-seen nil)
         (child-exec-path (if-let* ((env-path (getenv "PATH")))
                              (parse-colon-path env-path)
                            exec-path))
@@ -452,14 +460,18 @@ so itself."
              (not (string-match-p "=" arg))
              (not (file-remote-p arg)))
         (let* ((exec-path child-exec-path)
+               (check-script (and interp-p (not script-seen)))
                (resolved (cond
                           ((file-name-absolute-p arg) arg)
                           ((string-match-p "/" arg) (expand-file-name arg))
+                          (check-script (and (file-regular-p arg) (expand-file-name arg)))
                           (t (executable-find arg)))))
+          (when check-script (setq script-seen t))
           (push (if (and (stringp resolved)
                          (not (file-remote-p resolved))
                          (file-regular-p resolved)
-                         (file-executable-p resolved))
+                         (or (file-executable-p resolved)
+                             (and check-script (file-readable-p resolved))))
                     (let* ((real (file-truename resolved))
                            (attrs (file-attributes real)))
                       (list arg
@@ -486,7 +498,7 @@ so itself."
                        (lispm-kernel-program-file))))
          (prog (if (consp raw) (car raw) raw))
          (args (and (consp raw)
-                    (lispm-desktop-kernel--fingerprint-args (cdr raw))))
+                    (lispm-desktop-kernel--fingerprint-args prog (cdr raw))))
          (resolved (cond
                     ((not (stringp prog)) nil)
                     ((file-name-absolute-p prog) prog)
@@ -602,7 +614,11 @@ so itself."
                (not live)
                (or exited (null rt))
                (null rt-hello)
-               lispm-desktop-kernel--plan-launched-rejected)))
+               (or lispm-desktop-kernel--plan-launched-rejected
+                   (and (stringp lispm-desktop-kernel--plan-launched-stderr)
+                        (string-match-p
+                         "\\(?:Unknown option\\|unknown option\\)[ \t:]+[\"'`]?--experimental-plan\\(?:[\"'` \t\r\n]\\|\\'\\)"
+                         lispm-desktop-kernel--plan-launched-stderr))))))
     (cond
      ;; A live managed runtime advertising :experimental-plan proves compatibility.
      ((and live rt-hello (memq :experimental-plan (plist-get rt-hello :features)))
@@ -776,6 +792,10 @@ modes off."
            (list 'stopped (or (nth 2 job)
                               (bound-and-true-p lispm-kernel-program-problem)
                               (lispm-desktop-kernel--why (bound-and-true-p lispm-kernel-desktop-last-error)))))
+          ((lispm-desktop-kernel-draining-p)
+           (list 'exited
+                 (lispm-desktop-kernel--why (bound-and-true-p lispm-kernel-desktop-last-error))
+                 (float-time)))
           ((fboundp 'lispm-kernel-desktop-status)
            (pcase (lispm-kernel-desktop-status)
              (`(running ,process ,since) (list 'running (process-id process) since))
@@ -798,12 +818,28 @@ modes off."
   (let ((cmd (or program (bound-and-true-p lispm-kernel-desktop-program)))
         (override-seen nil)
         (override-val nil))
-    (when (consp cmd)
-      (dolist (arg (cdr cmd))
-        (when (and (stringp arg)
-                   (string-prefix-p "LISPM_KERNEL_EXPERIMENTAL_PLAN=" arg))
-          (setq override-seen t
-                override-val (substring arg (length "LISPM_KERNEL_EXPERIMENTAL_PLAN="))))))
+    (when (and (consp cmd) (stringp (car cmd))
+               (equal (file-name-nondirectory (car cmd)) "env"))
+      (let ((rest (cdr cmd))
+            (done nil))
+        (while (and rest (not done))
+          (let ((arg (pop rest)))
+            (cond
+             ((not (stringp arg)) (setq done t))
+             ((equal arg "--") (setq done t))
+             ((member arg '("-i" "-" "--ignore-environment"))
+              (setq override-seen t override-val nil))
+             ((equal arg "-u")
+              (when (equal (pop rest) "LISPM_KERNEL_EXPERIMENTAL_PLAN")
+                (setq override-seen t override-val nil)))
+             ((member arg '("-uLISPM_KERNEL_EXPERIMENTAL_PLAN"
+                            "--unset=LISPM_KERNEL_EXPERIMENTAL_PLAN"))
+              (setq override-seen t override-val nil))
+             ((string-prefix-p "LISPM_KERNEL_EXPERIMENTAL_PLAN=" arg)
+              (setq override-seen t
+                    override-val (substring arg (length "LISPM_KERNEL_EXPERIMENTAL_PLAN="))))
+             ((or (string-prefix-p "-" arg) (string-match-p "=" arg)) nil)
+             (t (setq done t)))))))
     (let ((raw (if override-seen
                    override-val
                  (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN"))))
