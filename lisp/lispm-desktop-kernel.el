@@ -424,11 +424,18 @@ modes off."
 
 (defun lispm-desktop-kernel-apply-experimental-plan (on)
   "Apply experimental plan flag ON to `lispm-kernel' and restart if running."
-  (setq lispm-kernel-experimental-plan (and on t))
-  (when (and (not noninteractive)
-             lispm-desktop-kernel
-             (lispm-desktop-kernel--on-p))
-    (lispm-desktop-kernel-restart)))
+  (let ((target (and on t))
+        (prev (and (bound-and-true-p lispm-kernel-experimental-plan) t)))
+    (unless (eq target prev)
+      (setq lispm-kernel-experimental-plan target)
+      (when (and (not noninteractive)
+                 lispm-desktop-kernel
+                 (lispm-desktop-kernel--on-p))
+        (condition-case err
+            (lispm-desktop-kernel-restart)
+          (error
+           (setq lispm-kernel-experimental-plan prev)
+           (signal (car err) (cdr err))))))))
 
 (defun lispm-desktop-kernel--changed (_symbol value operation _where)
   "Apply VALUE, set to `lispm-desktop-kernel' by OPERATION.
