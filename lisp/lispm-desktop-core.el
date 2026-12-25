@@ -423,6 +423,10 @@ more than a third of it, so a small terminal keeps room for the rest."
   "Return non-nil on GNU/Linux."
   (eq system-type 'gnu/linux))
 
+(defun lispm-desktop-bsd-p ()
+  "Return non-nil on BSD systems (such as FreeBSD)."
+  (memq system-type '(berkeley-unix gnu/kfreebsd)))
+
 (defun lispm-desktop-gui-p ()
   "Return non-nil when Emacs is running with a graphical display."
   (display-graphic-p))

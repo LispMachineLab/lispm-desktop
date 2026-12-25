@@ -90,9 +90,32 @@ sh linux/build-emacs.sh ~/lispm-emacs
 LISPM_EMACS_DEB=$(ls ~/lispm-emacs/lispm-emacs-*.deb) sh install.sh
 #+end_src
 
+** On FreeBSD
+
+On FreeBSD (amd64 or arm64):
+
+#+begin_src sh
+curl -fsSL https://lispm.ai/install.sh | sh
+#+end_src
+
+[[file:install.sh][install.sh]] uses an installed GNU Emacs 30.1 or later (or installs =emacs= and =git= via =pkg=
+when missing), checks out LispM in =~/.lispm=, installs its packages, and adds =~/.local/bin/lispm=
+and a desktop entry.  To select an existing Emacs binary directly, pass =LISPM_EMACS_BIN=/path/to/emacs=.
+
+FreeBSD's prebuilt =pkg= package for =emacs= has =XWIDGETS= disabled by default, so LispM Browser
+is hidden until Emacs is built with =XWIDGETS= enabled (WebKitGTK) from FreeBSD ports:
+
+#+begin_src sh
+cd /usr/ports/editors/emacs
+make config          # enable XWIDGETS (selects GTK3 / WebKitGTK)
+make install clean
+#+end_src
+
+As on GNU/Linux, Chrome extensions in LispM Browser remain macOS 15.4+ only.
+
 ** In your own Emacs
 
-Emacs 30.1 or later (31 recommended) built with SVG images, git and curl, on macOS or GNU/Linux:
+Emacs 30.1 or later (31 recommended) built with SVG images, git and curl, on macOS, GNU/Linux, or FreeBSD:
 
 #+begin_src sh
 git clone https://github.com/LispMachineLab/lispm-desktop ~/lispm-desktop
