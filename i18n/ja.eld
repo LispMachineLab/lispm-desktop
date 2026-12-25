@@ -1675,5 +1675,6 @@ Rust のパッケージマネージャ Cargo が
   ("Experimental: Algebraic Plan IR" . "実験的機能：代数的 Plan IR")
   ("Starts lispm-kernel with --experimental-plan for algebraic Plan IR, stamp caching, and opt-in agent wave scheduling.  Takes effect when lispm-kernel starts or restarts." . "lispm-kernel を --experimental-plan 付きで起動し、代数的 Plan IR、スタンプキャッシュ、および任意のエージェント波スケジューリングを有効にします。lispm-kernel の起動または再起動時に有効になります。")
   ("Experimental Plan IR requires a newer lispm-kernel client." . "実験的 Plan IR を使用するには、より新しい lispm-kernel クライアントが必要です。")
+  ("The configured lispm-kernel executable does not support --experimental-plan." . "設定されている lispm-kernel 実行ファイルは --experimental-plan をサポートしていません。")
   ("Restart lispm-kernel to apply the Experimental Plan IR change." . "実験的 Plan IR の変更を適用するには、lispm-kernel を再起動してください。")
   ("LISPM_KERNEL_EXPERIMENTAL_PLAN is set in the environment and keeps Plan IR enabled." . "環境変数 LISPM_KERNEL_EXPERIMENTAL_PLAN が設定されているため、Plan IR は有効のままです。")))

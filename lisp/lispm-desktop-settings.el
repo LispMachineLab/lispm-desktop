@@ -2189,6 +2189,10 @@ LispM runs on, which LispM.app switches."
      (insert "\n")
      (lispm-desktop-settings--paragraph
       (lispm-desktop-tr "Experimental Plan IR requires a newer lispm-kernel client.")))
+    ('unsupported-program
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "The configured lispm-kernel executable does not support --experimental-plan.")))
     ('restart-needed
      (insert "\n")
      (lispm-desktop-settings--paragraph
