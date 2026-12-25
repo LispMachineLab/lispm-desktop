@@ -2105,6 +2105,8 @@ about it; keep drawing it while it changes by itself."
   (pcase (lispm-desktop-kernel-status)
     ('(off)
      (lispm-desktop-settings--paragraph (lispm-desktop-tr "Off: Emacs reads the sessions itself.")))
+    ('(draining)
+     (lispm-desktop-settings--paragraph (lispm-desktop-tr "Finishing pending work…")))
     (`(installing ,fraction)
      (lispm-desktop-settings--paragraph
       (if fraction
