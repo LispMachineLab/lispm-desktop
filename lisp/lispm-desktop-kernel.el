@@ -462,6 +462,7 @@ so itself."
        (t
         (let ((buf '())
               (quote-ch nil)
+              (quoted-seen nil)
               (tok-done nil))
           (while (and (< i len) (not stop) (not tok-done)
                       (or quote-ch (not (memq (aref spec i) '(?\s ?\t ?\n ?\r)))))
@@ -502,10 +503,10 @@ so itself."
                ((and (eq quote-ch ?\") (eq ch ?\"))
                 (setq quote-ch nil i (1+ i)))
                ((and (null quote-ch) (memq ch '(?' ?\")))
-                (setq quote-ch ch i (1+ i)))
+                (setq quote-ch ch quoted-seen t i (1+ i)))
                (t
                 (push ch buf) (setq i (1+ i))))))
-          (when (or buf (not stop))
+          (when (or buf quoted-seen)
             (push (apply #'string (nreverse buf)) tokens))))))
     (nreverse tokens)))
 
@@ -593,6 +594,18 @@ so itself."
   '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish" "python" "python3" "sbcl" "emacs" "perl" "ruby" "node")
   "Interpreter basenames whose single script operand is fingerprinted.")
 
+(defun lispm-desktop-kernel--canonical-interpreter (name)
+  "Normalize interpreter basename NAME (including versioned names), or return nil."
+  (when (stringp name)
+    (let ((case-fold-search nil))
+      (cond
+       ((member name lispm-desktop-kernel--interpreters) name)
+       ((string-match-p "\\`python[0-9]+\\(?:\\.[0-9]+\\)*\\'" name) "python3")
+       ((string-match-p "\\`ruby[0-9]+\\(?:\\.[0-9]+\\)*\\'" name) "ruby")
+       ((string-match-p "\\`perl[0-9]+\\(?:\\.[0-9]+\\)*\\'" name) "perl")
+       ((string-match-p "\\`node[0-9]+\\(?:\\.[0-9]+\\)*\\'" name) "node")
+       ((string-match-p "\\`emacs-[0-9]+\\(?:\\.[0-9]+\\)*\\'" name) "emacs")))))
+
 (defun lispm-desktop-kernel--interp-option-kind (interp arg)
   "Classify option ARG for INTERP as `script', `value', `inline', or nil."
   (cond
@@ -636,8 +649,7 @@ so itself."
   "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
   (let* ((default-directory (expand-file-name "~/"))
          (prog-base (and (stringp prog) (file-name-nondirectory prog)))
-         (interp-name (and (member prog-base lispm-desktop-kernel--interpreters)
-                           prog-base))
+         (interp-name (lispm-desktop-kernel--canonical-interpreter prog-base))
          (interp-script-seen nil)
          (interp-opts-done nil)
          (env-wrapper-p (equal prog-base "env"))
@@ -722,8 +734,8 @@ so itself."
                                  ((file-name-absolute-p arg) arg)
                                  ((string-match-p "/" arg) (expand-file-name arg))
                                  (t (executable-find arg))))))
-            (when (member base lispm-desktop-kernel--interpreters)
-              (setq interp-name base))
+            (when-let* ((canon (lispm-desktop-kernel--canonical-interpreter base)))
+              (setq interp-name canon))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
                            (file-regular-p resolved)
@@ -777,8 +789,9 @@ so itself."
                       (lispm-desktop-kernel--fingerprint-file arg resolved)
                     arg)
                   out)))
-         ;; Non-interpreter custom/env-wrapped launcher: fingerprint executable path args only.
-         ((and (or (not env-wrapper-p) env-cmd-seen) (not interp-name)
+         ;; Non-interpreter launchers and forwarded post-script args: fingerprint executables only.
+         ((and (or (not env-wrapper-p) env-cmd-seen)
+               (or (not interp-name) interp-script-seen)
                (stringp arg) (> (length arg) 0)
                (not (string-prefix-p "-" arg))
                (not (string-match-p "=" arg))
@@ -988,16 +1001,16 @@ so itself."
          (supported (and (lispm-desktop-kernel-experimental-plan-supported-p)
                          (not (lispm-desktop-kernel--plan-rejected-p program))))
          (effective (and want supported t))
-         ;; Ensure legacy clients (without public start hook) also pass the flag to command lists.
+         ;; Append explicitly for command lists when child args omit it, avoiding env-operand false hits.
          (launch-program (if (and effective
                                   (not cmd-forced)
                                   (consp program)
-                                  (not (boundp 'lispm-kernel-desktop-start-function))
                                   (cl-every #'stringp program))
                              (append program '("--experimental-plan"))
                            program)))
     (lispm-desktop-kernel--mark-launch program effective cmd-forced)
-    (let* ((lispm-kernel-experimental-plan (and effective (not cmd-forced) t))
+    (let* ((lispm-kernel-experimental-plan
+            (and effective (not cmd-forced) (not (consp program)) t))
            (rt (funcall orig launch-program)))
       (lispm-desktop-kernel--attach-launched-runtime
        (or effective cmd-forced)
@@ -1008,7 +1021,8 @@ so itself."
   "Invalidate cached Plan IR rejection after a kernel binary is obtained."
   (when ok
     (setq lispm-desktop-kernel--plan-rejected-program nil
-          lispm-desktop-kernel--plan-launched-rejected nil)))
+          lispm-desktop-kernel--plan-launched-rejected nil
+          lispm-desktop-kernel--plan-launched-stderr "")))
 
 (defun lispm-desktop-kernel--install-start-hook ()
   "Install Desktop's managed launch wrapper via public hook or fallback advice."
