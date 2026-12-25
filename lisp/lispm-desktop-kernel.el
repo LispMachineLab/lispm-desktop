@@ -750,10 +750,7 @@ so itself."
                      (let ((cand (concat direct suffix)))
                        (and (file-regular-p cand) (file-readable-p cand) cand)))
                    '(".elc" ".el" ""))
-        (or (cl-some (lambda (suffix)
-                       (let ((cand (concat direct suffix)))
-                         (and (file-regular-p cand) (file-readable-p cand) cand)))
-                     '(".elc" ".el" ""))
+        (or (and (file-regular-p direct) (file-readable-p direct) direct)
             (cl-loop for dir in (reverse emacs-load-path)
                      for hit = (cl-some
                                 (lambda (suffix)
@@ -1119,36 +1116,11 @@ so itself."
       found)))
 
 (defun lispm-desktop-kernel--opaque-inline-launcher-p (program)
-  "Return non-nil when command list PROGRAM runs opaque inline code."
-  (when (and (consp program) (stringp (car program)))
-    (let* ((prog (car program))
-           (args (cdr program))
-           (base (file-name-nondirectory prog))
-           (child (if (equal base "env")
-                      (let ((rest (lispm-desktop-kernel--expand-env-args prog args))
-                            (opts-done nil)
-                            (found nil))
-                        (while (and rest (not found))
-                          (let ((a (car rest)))
-                            (cond
-                             ((not (stringp a)) (setq found t))
-                             ((and (not opts-done) (equal a "--"))
-                              (setq opts-done t rest (cdr rest)))
-                             ((and (not opts-done)
-                                   (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
-                              (setq rest (cddr rest)))
-                             ((and (not opts-done) (string-prefix-p "-" a))
-                              (setq rest (cdr rest)))
-                             ((string-match-p "=" a)
-                              (setq rest (cdr rest)))
-                             (t (setq found t)))))
-                        (and found rest))
-                    program))
-           (interp (and (consp child) (stringp (car child))
-                        (lispm-desktop-kernel--canonical-interpreter
-                         (file-name-nondirectory (car child))))))
-      ;; All interpreter launchers (inline or script) receive Plan IR via env, never CLI args.
-      (and interp t))))
+  "Return non-nil when list PROGRAM is a wrapper rather than `lispm-kernel'."
+  (and (consp program)
+       (stringp (car program))
+       (not (member (file-name-nondirectory (car program))
+                    '("lispm-kernel" "lispm-kernel.exe")))))
 
 (defun lispm-desktop-kernel--cached-rejection-still-matches-p (program)
   "Return non-nil when cached rejected binary matches PROGRAM (non-destructive)."
@@ -1176,7 +1148,8 @@ so itself."
                       (lispm-kernel-runtime-exited rt)))
          (same-rt (or (null rt) (eq rt lispm-desktop-kernel--plan-launched-rt)))
          (stderr-rejected
-          (and lispm-desktop-kernel--plan-launched-cmd-flag
+          (and (or lispm-desktop-kernel--plan-launched-cmd-flag
+                   lispm-desktop-kernel--plan-launched-inline)
                same-rt
                (not live)
                (or exited (null rt))
@@ -1185,10 +1158,11 @@ so itself."
                    (lispm-desktop-kernel--stderr-rejects-plan-p
                     lispm-desktop-kernel--plan-launched-stderr t)))))
     (cond
-     ;; A live managed runtime that received the flag and advertised :experimental-plan proves support.
+     ;; A live managed runtime that received Plan activation and advertised :experimental-plan proves support.
      ((and live
            (eq rt lispm-desktop-kernel--plan-launched-rt)
-           lispm-desktop-kernel--plan-launched-cmd-flag
+           (or lispm-desktop-kernel--plan-launched-cmd-flag
+               lispm-desktop-kernel--plan-launched-inline)
            (lispm-desktop-kernel--hello-has-feature-p rt-hello :experimental-plan))
       (setq lispm-desktop-kernel--plan-rejected-program nil
             lispm-desktop-kernel--plan-launched-rejected nil
@@ -1249,36 +1223,6 @@ so itself."
                   (t (setq k n)))))
              hit))))
 
-(defun lispm-desktop-kernel--inject-expanded-env-plan (expanded)
-  "Insert `LISPM_KERNEL_EXPERIMENTAL_PLAN=1' before command in EXPANDED env args."
-  (let ((rest (copy-sequence expanded))
-        (opts-done nil)
-        (inserted nil)
-        (out '()))
-    (while rest
-      (let ((a (pop rest)))
-        (cond
-         (inserted (push a out))
-         ((not (stringp a))
-          (push "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" out)
-          (setq inserted t)
-          (push a out))
-         ((and (not opts-done) (equal a "--"))
-          (setq opts-done t)
-          (push a out))
-         ((and (not opts-done) (lispm-desktop-kernel--env-opt-takes-arg-p a))
-          (push a out)
-          (when rest (push (pop rest) out)))
-         ((and (not opts-done) (string-prefix-p "-" a))
-          (push a out))
-         ((string-match-p "=" a)
-          (push a out))
-         (t
-          (push "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" out)
-          (setq inserted t)
-          (push a out)))))
-    (nreverse out)))
-
 (defun lispm-desktop-kernel--splice-env-s-plan (spec opts-done need-operand)
   "Splice Plan IR env into `env -S' SPEC; return (SPEC STATUS OPTS-DONE NEED-OP)."
   (let ((spans (lispm-desktop-kernel--tokenize-env-s-spans spec))
@@ -1315,7 +1259,9 @@ so itself."
       (list spec nil opts-done need-operand)))))
 
 (defun lispm-desktop-kernel--inject-env-plan (program)
-  "Inject `LISPM_KERNEL_EXPERIMENTAL_PLAN=1' after `env' options in raw PROGRAM."
+  "Inject `LISPM_KERNEL_EXPERIMENTAL_PLAN=1' after `env' options in raw PROGRAM.
+Return `(PROGRAM . INJECTED-P)'.  Leaves nested `-S' commands untouched so
+`${VAR}' substitutions are never expanded into argv."
   (let ((rest (copy-sequence (cdr program)))
         (opts-done nil)
         (need-operand nil)
@@ -1383,11 +1329,9 @@ so itself."
           (push "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" out)
           (setq inserted t)
           (push a out)))))
-    (if nested-s
-        (cons (car program)
-              (lispm-desktop-kernel--inject-expanded-env-plan
-               (lispm-desktop-kernel--expand-env-args (car program) (cdr program))))
-      (nreverse out))))
+    (if (and inserted (not nested-s))
+        (cons (nreverse out) t)
+      (cons program nil))))
 
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
@@ -1401,10 +1345,11 @@ so itself."
                                (lispm-desktop-kernel--opaque-inline-launcher-p program)))
          (env-inline (and inline-launcher (consp program) (stringp (car program))
                           (equal (file-name-nondirectory (car program)) "env")))
-         ;; For inline launchers, enable via env only so we never break shell $0 or Node CLI parsing.
+         (env-res (and env-inline (lispm-desktop-kernel--inject-env-plan program)))
+         (env-injected (and env-res (cdr env-res)))
+         ;; For wrapper launchers, enable via env only so we never break wrapper CLI parsing or $0.
          (launch-program (cond
-                          (env-inline
-                           (lispm-desktop-kernel--inject-env-plan program))
+                          (env-injected (car env-res))
                           ((and effective
                                 (not cmd-forced)
                                 (not inline-launcher)
@@ -1417,7 +1362,7 @@ so itself."
     (let* ((lispm-kernel-experimental-plan
             (and effective (not cmd-forced) (not (consp program)) t))
            (process-environment
-            (if (and inline-launcher (not env-inline))
+            (if (and inline-launcher (not env-injected))
                 (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)
               process-environment))
            (rt (funcall orig launch-program)))
@@ -1425,7 +1370,7 @@ so itself."
                  (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt))
         (setq lispm-desktop-kernel--plan-rejected-retried t))
       (lispm-desktop-kernel--attach-launched-runtime
-       (or (and effective (not inline-launcher)) cmd-forced)
+       (or effective cmd-forced)
        (and (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt) rt))
       rt)))
 
