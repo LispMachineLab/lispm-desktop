@@ -83,7 +83,9 @@
 (defvar lispm-kernel-program-progress-functions)
 (defvar lispm-kernel-exec-timeout)
 (defvar lispm-kernel-experimental-plan)
+(defvar lispm-kernel-desktop-start-function)
 (declare-function lispm-kernel-dispatch "ext:lispm-kernel" (runtime))
+(declare-function lispm-kernel-runtime-p "ext:lispm-kernel" (object))
 (declare-function lispm-kernel-live-p "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-hello "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-exited "ext:lispm-kernel" (runtime))
@@ -150,6 +152,9 @@ or restarts."
 
 (defvar lispm-desktop-kernel--plan-launched-flag nil
   "Non-nil when Desktop passed `--experimental-plan' to the last local launch.")
+
+(defvar lispm-desktop-kernel--plan-launched-cmd-flag nil
+  "Non-nil when the last local launch passed `--experimental-plan'.")
 
 (defvar lispm-desktop-kernel--plan-launched-env nil
   "Non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' was active at the last launch.")
@@ -376,7 +381,7 @@ so itself."
                   (and (fboundp 'lispm-kernel-program-file)
                        (lispm-kernel-program-file))))
          (prog (if (consp raw) (car raw) raw))
-         (args (and (consp raw) (cdr raw)))
+         (args (and (consp raw) (copy-sequence (cdr raw))))
          (resolved (cond
                     ((not (stringp prog)) nil)
                     ((file-name-absolute-p prog) prog)
@@ -393,22 +398,24 @@ so itself."
      ((stringp prog)
       (list prog nil nil args)))))
 
-(defun lispm-desktop-kernel--mark-launch (program flag)
-  "Record launched PROGRAM identity, FLAG, env state, and reset stderr capture."
+(defun lispm-desktop-kernel--mark-launch (program flag cmd-flag)
+  "Record launched PROGRAM identity, FLAG, CMD-FLAG, env state, and reset stderr."
   (setq lispm-desktop-kernel--plan-launched-rt nil
         lispm-desktop-kernel--plan-launched-id (lispm-desktop-kernel--program-identity program)
         lispm-desktop-kernel--plan-launched-flag (and flag t)
+        lispm-desktop-kernel--plan-launched-cmd-flag (and (or flag cmd-flag) t)
         lispm-desktop-kernel--plan-launched-env (lispm-desktop-kernel--env-experimental-plan-p)
         lispm-desktop-kernel--plan-launched-at (float-time)
         lispm-desktop-kernel--plan-launched-stderr ""
         lispm-desktop-kernel--plan-launched-rejected nil))
 
-(defun lispm-desktop-kernel--attach-launched-runtime (flag)
+(defun lispm-desktop-kernel--attach-launched-runtime (capture-stderr &optional rt)
   "Attach managed runtime tracking and optional per-process stderr capture."
-  (when-let* ((rt (and (fboundp 'lispm-kernel-desktop-peek-runtime)
-                       (lispm-kernel-desktop-peek-runtime))))
+  (when-let* ((rt (or rt
+                      (and (fboundp 'lispm-kernel-desktop-peek-runtime)
+                           (lispm-kernel-desktop-peek-runtime)))))
     (setq lispm-desktop-kernel--plan-launched-rt rt)
-    (when (and flag (fboundp 'lispm-kernel-runtime-stderr))
+    (when (and capture-stderr (fboundp 'lispm-kernel-runtime-stderr))
       (when-let* ((stderr (lispm-kernel-runtime-stderr rt)))
         (when (processp stderr)
           (add-function
@@ -428,6 +435,30 @@ so itself."
                              (substring window (- (length window) 512))
                            window))))))))))))
 
+(defun lispm-desktop-kernel--cached-rejection-still-matches-p (program)
+  "Return non-nil when cached rejected binary still matches PROGRAM."
+  (let ((rej lispm-desktop-kernel--plan-rejected-program))
+    (when rej
+      (if (or program (bound-and-true-p lispm-kernel-desktop-program))
+          (let ((cur-id (lispm-desktop-kernel--program-identity program)))
+            (cond
+             ((and cur-id (equal cur-id rej)) t)
+             (cur-id
+              (setq lispm-desktop-kernel--plan-rejected-program nil)
+              nil)))
+        ;; Downloaded default binary: stat the recorded path directly without hashing sources.
+        (let* ((path (car rej))
+               (attrs (and (stringp path) (file-attributes path)))
+               (cur-id (and attrs
+                            (list path
+                                  (file-attribute-modification-time attrs)
+                                  (file-attribute-size attrs)
+                                  nil))))
+          (if (and cur-id (equal cur-id rej))
+              t
+            (setq lispm-desktop-kernel--plan-rejected-program nil)
+            nil))))))
+
 (defun lispm-desktop-kernel--plan-rejected-p (&optional program)
   "Return non-nil when local kernel binary PROGRAM rejected `--experimental-plan'."
   (let* ((rt (and (fboundp 'lispm-kernel-desktop-peek-runtime)
@@ -439,7 +470,7 @@ so itself."
                       (lispm-kernel-runtime-exited rt)))
          (same-rt (or (null rt) (eq rt lispm-desktop-kernel--plan-launched-rt)))
          (stderr-rejected
-          (and lispm-desktop-kernel--plan-launched-flag
+          (and lispm-desktop-kernel--plan-launched-cmd-flag
                same-rt
                (not live)
                (or exited (null rt))
@@ -450,21 +481,15 @@ so itself."
      ((and live rt-hello (memq :experimental-plan (plist-get rt-hello :features)))
       (setq lispm-desktop-kernel--plan-rejected-program nil)
       nil)
-     ;; Only resolve program identity when checking a cached rejection or an eligible failure.
-     ((or lispm-desktop-kernel--plan-rejected-program stderr-rejected)
-      (let ((cur-id (lispm-desktop-kernel--program-identity program)))
-        (cond
-         ((and cur-id (equal cur-id lispm-desktop-kernel--plan-rejected-program)) t)
-         ((and cur-id
-               lispm-desktop-kernel--plan-rejected-program
-               (not (equal cur-id lispm-desktop-kernel--plan-rejected-program)))
-          (setq lispm-desktop-kernel--plan-rejected-program nil)
-          nil)
-         ((and stderr-rejected
-               cur-id
-               (equal cur-id lispm-desktop-kernel--plan-launched-id))
+     (lispm-desktop-kernel--plan-rejected-program
+      (lispm-desktop-kernel--cached-rejection-still-matches-p program))
+     (stderr-rejected
+      (let ((cur-id (if (or program (bound-and-true-p lispm-kernel-desktop-program))
+                        (lispm-desktop-kernel--program-identity program)
+                      lispm-desktop-kernel--plan-launched-id)))
+        (when (and cur-id (equal cur-id lispm-desktop-kernel--plan-launched-id))
           (setq lispm-desktop-kernel--plan-rejected-program cur-id)
-          t)))))))
+          t))))))
 
 (defun lispm-desktop-kernel-experimental-plan-effective-p ()
   "Return the effective global experimental Plan IR boolean preference."
@@ -476,13 +501,36 @@ so itself."
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
   (let* ((want (lispm-desktop-kernel-experimental-plan-effective-p))
+         (cmd-forced (lispm-desktop-kernel--command-forces-plan-p program))
          (supported (and (lispm-desktop-kernel-experimental-plan-supported-p)
                          (not (lispm-desktop-kernel--plan-rejected-p program))))
          (effective (and want supported t)))
-    (lispm-desktop-kernel--mark-launch program effective)
-    (let ((lispm-kernel-experimental-plan effective))
-      (prog1 (funcall orig program)
-        (lispm-desktop-kernel--attach-launched-runtime effective)))))
+    (lispm-desktop-kernel--mark-launch program effective cmd-forced)
+    (let* ((lispm-kernel-experimental-plan effective)
+           (rt (funcall orig program)))
+      (lispm-desktop-kernel--attach-launched-runtime
+       (or effective cmd-forced)
+       (and (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt) rt))
+      rt)))
+
+(defun lispm-desktop-kernel--install-start-hook ()
+  "Install Desktop's managed launch wrapper via public hook or fallback advice."
+  (cond
+   ((boundp 'lispm-kernel-desktop-start-function)
+    (add-function :around lispm-kernel-desktop-start-function
+                  #'lispm-desktop-kernel--around-start-runtime))
+   ((fboundp 'lispm-kernel-desktop--start-runtime)
+    (advice-add 'lispm-kernel-desktop--start-runtime :around
+                #'lispm-desktop-kernel--around-start-runtime))))
+
+(defun lispm-desktop-kernel--remove-start-hook ()
+  "Remove Desktop's managed launch wrapper."
+  (when (boundp 'lispm-kernel-desktop-start-function)
+    (remove-function lispm-kernel-desktop-start-function
+                     #'lispm-desktop-kernel--around-start-runtime))
+  (when (fboundp 'lispm-kernel-desktop--start-runtime)
+    (advice-remove 'lispm-kernel-desktop--start-runtime
+                   #'lispm-desktop-kernel--around-start-runtime)))
 
 (defun lispm-desktop-kernel--turn-on ()
   "Turn on the kernel's mode reading the agents' sessions, which gets the
@@ -490,17 +538,13 @@ kernel's program in the background, its messages on the frame clock,
 then `lispm-kernel-package-mode' and `lispm-kernel-exec-mode', where the
 kernel's Lisp has them."
   (lispm-desktop-kernel--load)
-  (when (fboundp 'lispm-kernel-desktop--start-runtime)
-    (advice-add 'lispm-kernel-desktop--start-runtime :around
-                #'lispm-desktop-kernel--around-start-runtime))
+  (lispm-desktop-kernel--install-start-hook)
   (lispm-desktop-kernel--clock-on)
   (unless (lispm-desktop-kernel--on-p)
     (condition-case err
         (funcall (lispm-desktop-kernel--mode) 1)
       (error
-       (when (fboundp 'lispm-kernel-desktop--start-runtime)
-         (advice-remove 'lispm-kernel-desktop--start-runtime
-                        #'lispm-desktop-kernel--around-start-runtime))
+       (lispm-desktop-kernel--remove-start-hook)
        (signal (car err) (cdr err)))))
   (when (and (require 'lispm-kernel-package nil t) (not lispm-kernel-package-mode))
     (lispm-kernel-package-mode 1))
@@ -542,9 +586,7 @@ modes off."
       (lispm-kernel-package-mode -1))
     (when (lispm-desktop-kernel--on-p)
       (funcall (lispm-desktop-kernel--mode) -1))
-    (when (fboundp 'lispm-kernel-desktop--start-runtime)
-      (advice-remove 'lispm-kernel-desktop--start-runtime
-                     #'lispm-desktop-kernel--around-start-runtime))
+    (lispm-desktop-kernel--remove-start-hook)
     (lispm-desktop-kernel--clock-off)))
 
 (defun lispm-desktop-kernel-restart ()
@@ -619,7 +661,9 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
   (let* ((env-forced (lispm-desktop-kernel--env-experimental-plan-p))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (client-ok (lispm-desktop-kernel-experimental-plan-supported-p))
-         (rejected (and (or want env-forced) client-ok
+         (cmd-forced (lispm-desktop-kernel--command-forces-plan-p))
+         (rejected (and (or want env-forced cmd-forced)
+                        (or client-ok cmd-forced)
                         (lispm-desktop-kernel--plan-rejected-p)))
          (rt (and lispm-desktop-kernel
                   (lispm-desktop-kernel--on-p)
@@ -629,7 +673,8 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
          (hello (and live (fboundp 'lispm-kernel-runtime-hello)
                      (lispm-kernel-runtime-hello rt)))
          (rt-has-plan (and hello (memq :experimental-plan (plist-get hello :features)) t))
-         (cmd-forced (lispm-desktop-kernel--command-forces-plan-p))
+         (rt-launched-flag (and rt (eq rt lispm-desktop-kernel--plan-launched-rt)
+                                lispm-desktop-kernel--plan-launched-cmd-flag))
          (started-at (when (and live (null hello))
                        (or (and (eq rt lispm-desktop-kernel--plan-launched-rt)
                                 lispm-desktop-kernel--plan-launched-at)
@@ -640,8 +685,8 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
     (cond
      ((and env-forced rt-has-plan) 'env-forced)
      ((and (or want env-forced) (not client-ok)) 'unsupported)
-     ((and (or want env-forced) rejected) 'unsupported-program)
-     ((and live (null hello) (or want env-forced cmd-forced)
+     ((and (or want env-forced cmd-forced) rejected) 'unsupported-program)
+     ((and live (null hello) (or want env-forced cmd-forced rt-launched-flag)
            (numberp started-at)
            (< (- (float-time) started-at) 10.0))
       'pending)
