@@ -1671,4 +1671,6 @@ Rust のパッケージマネージャ Cargo が
   ("Skipped because of local changes: %s.  Clean them before updating all parts." . "ローカルの変更によりスキップ：%s。すべてをアップデートする前に整理してください。")
   ("Blocked by local changes" . "ローカルの変更により保留")
   ("Auto-approve outside root and always-ask tools" . "ルート外への書き込みと常に確認するツールを自動承認")
-  ("when the tool class is set to Allow" . "ツール分類が「許可」の場合")))
+  ("when the tool class is set to Allow" . "ツール分類が「許可」の場合")
+  ("Experimental: Algebraic Plan IR" . "実験的機能：代数的 Plan IR")
+  ("Starts lispm-kernel with --experimental-plan for algebraic Plan IR, stamp caching, and opt-in agent wave scheduling.  Restarts the kernel if running." . "lispm-kernel を --experimental-plan 付きで起動し、代数的 Plan IR、スタンプキャッシュ、および任意のエージェント波スケジューリングを有効にします。実行中の場合は再起動します。")))

@@ -1671,4 +1671,6 @@ Rust 的套件管理器 Cargo 會在安裝程式中
   ("Skipped because of local changes: %s.  Clean them before updating all parts." . "因目前程式碼有修改而略過：%s。請清理後再更新全部組件。")
   ("Blocked by local changes" . "因本機修改未更新")
   ("Auto-approve outside root and always-ask tools" . "自動核准根目錄外寫入與始終詢問工具")
-  ("when the tool class is set to Allow" . "當該工具類別設為允許時")))
+  ("when the tool class is set to Allow" . "當該工具類別設為允許時")
+  ("Experimental: Algebraic Plan IR" . "實驗性：代數 Plan IR")
+  ("Starts lispm-kernel with --experimental-plan for algebraic Plan IR, stamp caching, and opt-in agent wave scheduling.  Restarts the kernel if running." . "以 --experimental-plan 啟動 lispm-kernel，啟用代數 Plan IR、時間戳記快取與可選的 Agent 分波排程。若核心正在執行會自動重新啟動。")))

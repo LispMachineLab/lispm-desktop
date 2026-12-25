@@ -2162,6 +2162,17 @@ LispM runs on, which LispM.app switches."
    (lispm-desktop-tr "Use LispM Kernel") lispm-desktop-kernel
    (lambda () (lispm-desktop-settings--save 'lispm-desktop-kernel (not lispm-desktop-kernel))))
   (insert "\n")
+  (lispm-desktop-settings--check-box
+   (lispm-desktop-tr "Experimental: Algebraic Plan IR")
+   lispm-desktop-kernel-experimental-plan
+   (lambda ()
+     (lispm-desktop-settings--save
+      'lispm-desktop-kernel-experimental-plan
+      (not lispm-desktop-kernel-experimental-plan))))
+  (insert "\n")
+  (lispm-desktop-settings--paragraph
+   (lispm-desktop-tr "Starts lispm-kernel with --experimental-plan for algebraic Plan IR, stamp caching, and opt-in agent wave scheduling.  Restarts the kernel if running."))
+  (insert "\n")
   (lispm-desktop-settings--kernel-status)
   (insert "\n")
   (lispm-desktop-settings--paragraph

@@ -82,6 +82,7 @@
 (defvar lispm-kernel-program-obtained-functions)
 (defvar lispm-kernel-program-progress-functions)
 (defvar lispm-kernel-exec-timeout)
+(defvar lispm-kernel-experimental-plan)
 (declare-function lispm-kernel-dispatch "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-live-p "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-hello "ext:lispm-kernel" (runtime))
@@ -120,6 +121,15 @@ kernel lacks, its Lisp and its program, is got: in the Installer, which
 shows how far it is, once it was asked for; quietly while it is on by
 default.  Until then, and where it cannot be, the sidebar reads the
 sessions, url.el downloads and Emacs runs the programs, as with nil."
+  :type '(boolean :notify lispm-desktop-kernel--toggled)
+  :group 'lispm-desktop)
+
+(defcustom lispm-desktop-kernel-experimental-plan nil
+  "Non-nil starts lispm-kernel with `--experimental-plan'.
+This opts into experimental algebraic Plan IR jobs, stamp-cached file
+reads, and opt-in agent wave scheduling.  Toggling it from Control
+Panels' Kernel panel, `setopt', or Custom applies immediately and
+restarts the kernel when running."
   :type '(boolean :notify lispm-desktop-kernel--toggled)
   :group 'lispm-desktop)
 
@@ -321,6 +331,7 @@ kernel's program in the background, its messages on the frame clock,
 then `lispm-kernel-package-mode' and `lispm-kernel-exec-mode', where the
 kernel's Lisp has them."
   (lispm-desktop-kernel--load)
+  (setq lispm-kernel-experimental-plan (and lispm-desktop-kernel-experimental-plan t))
   (lispm-desktop-kernel--clock-on)
   (unless (lispm-desktop-kernel--on-p)
     (funcall (lispm-desktop-kernel--mode) 1))
@@ -411,11 +422,24 @@ modes off."
           ((lispm-desktop-kernel--getting-p) (list 'installing nil))
           (t (list 'running nil nil)))))
 
+(defun lispm-desktop-kernel-apply-experimental-plan (on)
+  "Apply experimental plan flag ON to `lispm-kernel' and restart if running."
+  (setq lispm-kernel-experimental-plan (and on t))
+  (when (and (not noninteractive)
+             lispm-desktop-kernel
+             (lispm-desktop-kernel--on-p))
+    (lispm-desktop-kernel-restart)))
+
 (defun lispm-desktop-kernel--changed (_symbol value operation _where)
   "Apply VALUE, set to `lispm-desktop-kernel' by OPERATION.
 This watches the variable once LispM is set up; binding it does nothing."
   (when (eq operation 'set)
     (lispm-desktop-kernel-apply value)))
+
+(defun lispm-desktop-kernel--experimental-plan-changed (_symbol value operation _where)
+  "Apply VALUE, set to `lispm-desktop-kernel-experimental-plan' by OPERATION."
+  (when (eq operation 'set)
+    (lispm-desktop-kernel-apply-experimental-plan value)))
 
 (defun lispm-desktop-kernel-version ()
   "Return the version of lispm-kernel's Lisp, as its header says, or nil
@@ -429,9 +453,12 @@ when it is not there."
 (defun lispm-desktop-setup-kernel ()
   "Turn lispm-kernel on when `lispm-desktop-kernel' says so, and follow it.
 While it is nil nothing is loaded, nor turned off."
+  (setq lispm-kernel-experimental-plan (and lispm-desktop-kernel-experimental-plan t))
   (when lispm-desktop-kernel
     (lispm-desktop-kernel-apply t))
-  (add-variable-watcher 'lispm-desktop-kernel #'lispm-desktop-kernel--changed))
+  (add-variable-watcher 'lispm-desktop-kernel #'lispm-desktop-kernel--changed)
+  (add-variable-watcher 'lispm-desktop-kernel-experimental-plan
+                        #'lispm-desktop-kernel--experimental-plan-changed))
 
 ;;;; CSP-to-FRP Kernel Bridge (Owner, Generation Supersede & Priority)
 
