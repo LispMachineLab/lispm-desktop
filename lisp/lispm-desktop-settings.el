@@ -2162,6 +2162,11 @@ LispM runs on, which LispM.app switches."
    (lispm-desktop-tr "Use LispM Kernel") lispm-desktop-kernel
    (lambda () (lispm-desktop-settings--save 'lispm-desktop-kernel (not lispm-desktop-kernel))))
   (insert "\n")
+  (lispm-desktop-settings--kernel-status)
+  (insert "\n")
+  (lispm-desktop-settings--paragraph
+   (lispm-desktop-tr "A change takes effect at once, and nothing needs restarting.  What it lacks, the Installer gets."))
+  (insert "\n")
   (lispm-desktop-settings--check-box
    (lispm-desktop-tr "Experimental: Algebraic Plan IR")
    lispm-desktop-kernel-experimental-plan
@@ -2173,6 +2178,8 @@ LispM runs on, which LispM.app switches."
   (lispm-desktop-settings--paragraph
    (lispm-desktop-tr "Starts lispm-kernel with --experimental-plan for algebraic Plan IR, stamp caching, and opt-in agent wave scheduling.  Takes effect when lispm-kernel starts or restarts."))
   (pcase (lispm-desktop-kernel-experimental-plan-state)
+    ('pending
+     (lispm-desktop-settings--kernel-later))
     ('env-forced
      (insert "\n")
      (lispm-desktop-settings--paragraph
@@ -2185,11 +2192,6 @@ LispM runs on, which LispM.app switches."
      (insert "\n")
      (lispm-desktop-settings--paragraph
       (lispm-desktop-tr "Restart lispm-kernel to apply the Experimental Plan IR change."))))
-  (insert "\n")
-  (lispm-desktop-settings--kernel-status)
-  (insert "\n")
-  (lispm-desktop-settings--paragraph
-   (lispm-desktop-tr "A change takes effect at once, and nothing needs restarting.  What it lacks, the Installer gets."))
   (lispm-desktop-settings--emacs-kernel))
 
 (defun lispm-desktop-settings--startup-added-p (item)

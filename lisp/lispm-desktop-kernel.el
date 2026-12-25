@@ -335,14 +335,41 @@ so itself."
       (get 'lispm-desktop-kernel-experimental-plan 'customized-value)
       (get 'lispm-desktop-kernel-experimental-plan 'custom-check-value)))
 
-(defun lispm-desktop-kernel--sync-experimental-plan ()
-  "Propagate Desktop's experimental Plan IR preference to `lispm-kernel'."
-  (when (and (lispm-desktop-kernel--plan-configured-p)
-             (lispm-desktop-kernel-experimental-plan-supported-p))
-    (unless lispm-desktop-kernel--plan-saved-client
-      (setq lispm-desktop-kernel--plan-saved-client
-            (cons t (and (bound-and-true-p lispm-kernel-experimental-plan) t))))
-    (setq lispm-kernel-experimental-plan (and lispm-desktop-kernel-experimental-plan t))))
+(defun lispm-desktop-kernel--plan-rejected-p ()
+  "Return non-nil when the kernel executable rejected `--experimental-plan'."
+  (let ((err (bound-and-true-p lispm-kernel-desktop-last-error)))
+    (and (stringp err)
+         (string-match-p "--experimental-plan" err)
+         t)))
+
+(defun lispm-desktop-kernel--restore-client-plan ()
+  "Release Desktop's override on `lispm-kernel-experimental-plan', if any."
+  (when lispm-desktop-kernel--plan-saved-client
+    (setq lispm-kernel-experimental-plan (cdr lispm-desktop-kernel--plan-saved-client)
+          lispm-desktop-kernel--plan-saved-client nil)))
+
+(cl-defun lispm-desktop-kernel--sync-experimental-plan (&optional (value nil value-supplied-p))
+  "Propagate Desktop's experimental Plan IR preference to `lispm-kernel'.
+Optional VALUE overrides `lispm-desktop-kernel-experimental-plan' when called
+from a variable watcher before Emacs commits the new value."
+  (let* ((configured (or (and value-supplied-p value)
+                         (lispm-desktop-kernel--plan-configured-p)))
+         (target (and (if value-supplied-p value lispm-desktop-kernel-experimental-plan) t))
+         (supported (and (lispm-desktop-kernel-experimental-plan-supported-p)
+                         (not (lispm-desktop-kernel--plan-rejected-p)))))
+    (cond
+     ((not configured)
+      (lispm-desktop-kernel--restore-client-plan))
+     (supported
+      (unless lispm-desktop-kernel--plan-saved-client
+        (setq lispm-desktop-kernel--plan-saved-client
+              (cons t (and (bound-and-true-p lispm-kernel-experimental-plan) t))))
+      (setq lispm-kernel-experimental-plan target))
+     ((not target)
+      (unless lispm-desktop-kernel--plan-saved-client
+        (setq lispm-desktop-kernel--plan-saved-client
+              (cons t (and (bound-and-true-p lispm-kernel-experimental-plan) t))))
+      (setq lispm-kernel-experimental-plan nil)))))
 
 (defun lispm-desktop-kernel--turn-on ()
   "Turn on the kernel's mode reading the agents' sessions, which gets the
@@ -353,7 +380,11 @@ kernel's Lisp has them."
   (lispm-desktop-kernel--sync-experimental-plan)
   (lispm-desktop-kernel--clock-on)
   (unless (lispm-desktop-kernel--on-p)
-    (funcall (lispm-desktop-kernel--mode) 1))
+    (condition-case err
+        (funcall (lispm-desktop-kernel--mode) 1)
+      (error
+       (lispm-desktop-kernel--restore-client-plan)
+       (signal (car err) (cdr err)))))
   (when (and (require 'lispm-kernel-package nil t) (not lispm-kernel-package-mode))
     (lispm-kernel-package-mode 1))
   (when (and (require 'lispm-kernel-exec nil t) (not lispm-kernel-exec-mode))
@@ -394,9 +425,7 @@ modes off."
       (lispm-kernel-package-mode -1))
     (when (lispm-desktop-kernel--on-p)
       (funcall (lispm-desktop-kernel--mode) -1))
-    (when lispm-desktop-kernel--plan-saved-client
-      (setq lispm-kernel-experimental-plan (cdr lispm-desktop-kernel--plan-saved-client)
-            lispm-desktop-kernel--plan-saved-client nil))
+    (lispm-desktop-kernel--restore-client-plan)
     (lispm-desktop-kernel--clock-off)))
 
 (defun lispm-desktop-kernel-restart ()
@@ -465,10 +494,15 @@ modes off."
 
 (defun lispm-desktop-kernel-experimental-plan-state ()
   "Return current status of experimental Plan IR for Control Panels.
-Returns `env-forced', `unsupported', `restart-needed', `active', or `off'."
+Returns `env-forced', `unsupported', `pending', `restart-needed',
+`active', or `off'."
   (let* ((env-forced (lispm-desktop-kernel--env-experimental-plan-p))
-         (want (and lispm-desktop-kernel-experimental-plan t))
-         (supported (lispm-desktop-kernel-experimental-plan-supported-p))
+         (configured (lispm-desktop-kernel--plan-configured-p))
+         (want (if configured
+                   (and lispm-desktop-kernel-experimental-plan t)
+                 (and (bound-and-true-p lispm-kernel-experimental-plan) t)))
+         (supported (and (lispm-desktop-kernel-experimental-plan-supported-p)
+                         (not (lispm-desktop-kernel--plan-rejected-p))))
          (rt (and lispm-desktop-kernel
                   (lispm-desktop-kernel--on-p)
                   (fboundp 'lispm-kernel-desktop-peek-runtime)
@@ -478,8 +512,10 @@ Returns `env-forced', `unsupported', `restart-needed', `active', or `off'."
                      (lispm-kernel-runtime-hello rt)))
          (rt-has-plan (and hello (memq :experimental-plan (plist-get hello :features)) t)))
     (cond
-     (env-forced 'env-forced)
      ((and want (not supported)) 'unsupported)
+     ((and live (null hello)) 'pending)
+     ((and env-forced hello (not rt-has-plan)) 'restart-needed)
+     (env-forced 'env-forced)
      ((and hello (not (eq want rt-has-plan))) 'restart-needed)
      (rt-has-plan 'active)
      (t 'off))))
@@ -489,6 +525,11 @@ Returns `env-forced', `unsupported', `restart-needed', `active', or `off'."
 This watches the variable once LispM is set up; binding it does nothing."
   (when (eq operation 'set)
     (lispm-desktop-kernel-apply value)))
+
+(defun lispm-desktop-kernel--plan-changed (_symbol value operation _where)
+  "Sync launch preference VALUE without interrupting a running kernel."
+  (when (and (eq operation 'set) lispm-desktop-kernel)
+    (lispm-desktop-kernel--sync-experimental-plan value)))
 
 (defun lispm-desktop-kernel-version ()
   "Return the version of lispm-kernel's Lisp, as its header says, or nil
@@ -504,7 +545,9 @@ when it is not there."
 While it is nil nothing is loaded, nor turned off."
   (when lispm-desktop-kernel
     (lispm-desktop-kernel-apply t))
-  (add-variable-watcher 'lispm-desktop-kernel #'lispm-desktop-kernel--changed))
+  (add-variable-watcher 'lispm-desktop-kernel #'lispm-desktop-kernel--changed)
+  (add-variable-watcher 'lispm-desktop-kernel-experimental-plan
+                        #'lispm-desktop-kernel--plan-changed))
 
 ;;;; CSP-to-FRP Kernel Bridge (Owner, Generation Supersede & Priority)
 
