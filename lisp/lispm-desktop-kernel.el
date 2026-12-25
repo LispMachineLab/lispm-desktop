@@ -592,10 +592,55 @@ so itself."
 (defun lispm-desktop-kernel--command-forces-plan-p (&optional program)
   "Return non-nil when launch command PROGRAM passes `--experimental-plan'."
   (let ((raw (or program (bound-and-true-p lispm-kernel-desktop-program))))
-    (and (consp raw)
-         (member "--experimental-plan"
-                 (lispm-desktop-kernel--env-child-args (car raw) (cdr raw)))
-         t)))
+    (when (consp raw)
+      (let* ((prog (car raw))
+             (args (cdr raw))
+             (base (and (stringp prog) (file-name-nondirectory prog)))
+             (child-cmd
+              (if (equal base "env")
+                  (let ((rest (lispm-desktop-kernel--expand-env-args prog args))
+                        (opts-done nil)
+                        (found nil))
+                    (while (and rest (not found))
+                      (let ((a (car rest)))
+                        (cond
+                         ((not (stringp a)) (setq found t))
+                         ((and (not opts-done) (equal a "--"))
+                          (setq opts-done t rest (cdr rest)))
+                         ((and (not opts-done)
+                               (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
+                          (setq rest (cddr rest)))
+                         ((and (not opts-done) (string-prefix-p "-" a))
+                          (setq rest (cdr rest)))
+                         ((string-match-p "=" a)
+                          (setq rest (cdr rest)))
+                         (t (setq found t)))))
+                    (and found rest))
+                raw))
+             (cbase (and (consp child-cmd) (stringp (car child-cmd))
+                         (file-name-nondirectory (car child-cmd))))
+             (cargs (and (consp child-cmd) (cdr child-cmd))))
+        (if (member cbase '("sh" "bash" "zsh" "dash" "ash" "ksh"))
+            ;; For POSIX shell `-c CODE ARG0 ...', ARG0 is `$0' rather than a forwarded kernel arg.
+            (let ((case-fold-search nil)
+                  (tail cargs)
+                  (saw-c nil)
+                  (forwarded nil))
+              (while (and tail (not saw-c))
+                (let ((a (pop tail)))
+                  (cond
+                   ((not (stringp a)) (setq tail nil))
+                   ((and (string-prefix-p "-" a) (not (string-prefix-p "--" a))
+                         (string-match-p "c" (substring a 1)))
+                    (setq saw-c t
+                          ;; Skip CODE (first) and ARG0 (second); remaining args are `$@'.
+                          forwarded (cddr tail)))
+                   ((equal a "--") (setq tail nil))
+                   ((member a '("-o" "+o" "-O" "+O" "--rcfile" "--init-file")) (pop tail))
+                   ((string-prefix-p "-" a) nil)
+                   (t (setq tail nil)))))
+              (and (member "--experimental-plan" (if saw-c forwarded cargs)) t))
+          (and (member "--experimental-plan" cargs) t))))))
 
 (defconst lispm-desktop-kernel--interpreters
   '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish" "python" "python3" "sbcl" "emacs" "perl" "ruby" "node")
@@ -659,11 +704,12 @@ so itself."
   "Resolve Emacs `-l'/`--load' OPERAND via `default-directory' and load path."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
     (let ((direct (expand-file-name operand)))
-      (or (cl-some (lambda (suffix)
+      (if (file-name-absolute-p operand)
+          (cl-some (lambda (suffix)
                      (let ((cand (concat direct suffix)))
                        (and (file-regular-p cand) (file-readable-p cand) cand)))
                    '("" ".elc" ".el"))
-          (when (not (file-name-absolute-p operand))
+        (or (and (file-regular-p direct) (file-readable-p direct) direct)
             (cl-loop for dir in (reverse emacs-load-path)
                      for hit = (cl-some
                                 (lambda (suffix)
@@ -1051,7 +1097,10 @@ so itself."
                      (string-prefix-p "-" a) (not (string-prefix-p "--" a))
                      (string-match-p "c" (substring a 1)))
                 (setq hit t))
-               ((or (eq kind 'inline) (equal a "--eval"))
+               ((or (eq kind 'inline)
+                    (equal a "--eval")
+                    (string-prefix-p "--eval=" a)
+                    (and (equal interp "node") (string-prefix-p "--print=" a)))
                 (setq hit t))
                ((eq kind 'script)
                 (setq tail nil))
@@ -1124,6 +1173,39 @@ so itself."
         (lispm-desktop-kernel--client-plan-value)
       (and val t))))
 
+(defun lispm-desktop-kernel--inject-env-plan (program)
+  "Inject `LISPM_KERNEL_EXPERIMENTAL_PLAN=1' after `env' options in PROGRAM."
+  (let* ((prog (car program))
+         (rest (lispm-desktop-kernel--expand-env-args prog (cdr program)))
+         (opts-done nil)
+         (inserted nil)
+         (out (list prog)))
+    (while rest
+      (let ((a (pop rest)))
+        (cond
+         (inserted
+          (push a out))
+         ((not (stringp a))
+          (push "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" out)
+          (setq inserted t)
+          (push a out))
+         ((and (not opts-done) (equal a "--"))
+          (setq opts-done t)
+          (push a out))
+         ((and (not opts-done)
+               (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
+          (push a out)
+          (when rest (push (pop rest) out)))
+         ((and (not opts-done) (string-prefix-p "-" a))
+          (push a out))
+         ((string-match-p "=" a)
+          (push a out))
+         (t
+          (push "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" out)
+          (setq inserted t)
+          (push a out)))))
+    (nreverse out)))
+
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
   (let* ((want (lispm-desktop-kernel-experimental-plan-effective-p))
@@ -1133,19 +1215,24 @@ so itself."
          (effective (and want supported t))
          (inline-launcher (and effective (not cmd-forced)
                                (lispm-desktop-kernel--opaque-inline-launcher-p program)))
+         (env-inline (and inline-launcher (consp program) (stringp (car program))
+                          (equal (file-name-nondirectory (car program)) "env")))
          ;; For inline launchers, enable via env only so we never break shell $0 or Node CLI parsing.
-         (launch-program (if (and effective
-                                  (not cmd-forced)
-                                  (not inline-launcher)
-                                  (consp program)
-                                  (cl-every #'stringp program))
-                             (append program '("--experimental-plan"))
-                           program)))
+         (launch-program (cond
+                          (env-inline
+                           (lispm-desktop-kernel--inject-env-plan program))
+                          ((and effective
+                                (not cmd-forced)
+                                (not inline-launcher)
+                                (consp program)
+                                (cl-every #'stringp program))
+                           (append program '("--experimental-plan")))
+                          (t program))))
     (lispm-desktop-kernel--mark-launch program effective cmd-forced)
     (let* ((lispm-kernel-experimental-plan
             (and effective (not cmd-forced) (not (consp program)) t))
            (process-environment
-            (if inline-launcher
+            (if (and inline-launcher (not env-inline))
                 (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)
               process-environment))
            (rt (funcall orig launch-program)))
