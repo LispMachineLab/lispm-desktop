@@ -99,7 +99,7 @@ while LispM Kit, which translates them, is being installed."
            ;; Agent owns project views, built-in spatial Office renderer, and contextual code-region actions.
            :needs "lispm-agents-work" :version "0.27.0")
     (lispm-browser :url "https://github.com/LispMachineLab/lispm-browser" :checkout "lispm-browser"
-                   :lisp-dir "lisp" :version "0.4.3")
+                   :lisp-dir "lisp" :version "0.5.0")
     (lispm-kernel :url "https://github.com/LispMachineLab/lispm-kernel" :checkout "lispm-kernel"
                   :monorepo-dir "runtime/kernel/lisp" :lisp-dir "lisp"
                   :needs "lispm-exec")
