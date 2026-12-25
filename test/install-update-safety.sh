@@ -106,6 +106,17 @@ if (
   exit 1
 fi
 grep -q 'takes root, sudo, or doas' "$test_root/freebsd-priv.out"
+# FreeBSD Emacs without xwidgets still installs cleanly and prints a browser note.
+# shellcheck disable=SC1091,SC2034,SC2329
+(
+  . "$test_root/functions.sh"
+  EMACS_PROGRAM=$test_emacs
+  LISPM_EMACS_BIN=$test_emacs
+  freebsd_emacs_has_xwidgets() { return 1; }
+  install_freebsd_emacs
+) >"$test_root/freebsd-xwidgets.out" 2>&1
+grep -q 'built without xwidgets' "$test_root/freebsd-xwidgets.out"
+grep -q 'XWIDGETS=on' "$test_root/freebsd-xwidgets.out"
 printf '%s\n' 'PASS: FreeBSD platform checks and launcher verified'
 
 # Isolate Git configuration and the batch Emacs cache/config directories.

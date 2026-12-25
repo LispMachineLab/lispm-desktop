@@ -193,6 +193,12 @@ freebsd_emacs_ok() {
   [ "$("$1" -Q --batch --eval '(princ (if (version<= "30.1" emacs-version) "ok" "old"))' 2>/dev/null || true)" = ok ]
 }
 
+# Return 0 when $1 was built with xwidgets (required by lispm-browser).
+freebsd_emacs_has_xwidgets() {
+  [ -x "$1" ] || return 1
+  [ "$("$1" -Q --batch --eval '(princ (if (featurep (quote xwidget-internal)) "yes" "no"))' 2>/dev/null || true)" = yes ]
+}
+
 check_freebsd() {
   ARCH=$(uname -m)
   case $ARCH in
@@ -1050,6 +1056,10 @@ install_freebsd_emacs() {
   fi
   freebsd_emacs_ok "$EMACS_PROGRAM" ||
     fail "LispM needs GNU Emacs 30.1 or later on FreeBSD (try pkg install emacs or emacs-devel)"
+  if ! freebsd_emacs_has_xwidgets "$EMACS_PROGRAM"; then
+    note "Note: $EMACS_PROGRAM was built without xwidgets (FreeBSD's default pkg disables XWIDGETS)."
+    note "LispM Browser requires xwidgets; to enable it, build editors/emacs from FreeBSD ports with XWIDGETS=on."
+  fi
 }
 
 # The command lispm, in ~/.local/bin, and LispM in the applications menu,
