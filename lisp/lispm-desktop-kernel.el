@@ -84,8 +84,16 @@
 (defvar lispm-kernel-exec-timeout)
 (defvar lispm-kernel-experimental-plan)
 (defvar lispm-kernel-desktop-start-hook)
+(defvar lispm-kernel-desktop-local-restarted-hook)
 (defvar lispm-control-plane--sessions)
 (defvar lispm-control-plane--list-waiters)
+(declare-function lispm-control-session-runtime "ext:lispm-control-plane" (session))
+(declare-function lispm-control-session-state "ext:lispm-control-plane" (session))
+(declare-function lispm-control-session-active-effects "ext:lispm-control-plane" (session))
+(declare-function lispm-control-session-pending-approvals "ext:lispm-control-plane" (session))
+(declare-function lispm-control-session-resync-waiters "ext:lispm-control-plane" (session))
+(declare-function widget-value "wid-edit" (widget))
+(declare-function widget-value-set "wid-edit" (widget value))
 (declare-function lispm-desktop-settings--shown-p "lispm-desktop-settings" (panel))
 (declare-function lispm-desktop-settings--render "lispm-desktop-settings" ())
 (declare-function lispm-kernel-dispatch "ext:lispm-kernel" (runtime))
@@ -138,7 +146,7 @@ This opts into experimental algebraic Plan IR jobs, stamp-cached file
 reads, and opt-in agent wave scheduling.  Toggling it from Control
 Panels' Kernel panel, `setopt', or Custom applies immediately and
 restarts the kernel when running."
-  :type '(boolean :notify lispm-desktop-kernel--toggled)
+  :type '(boolean :notify lispm-desktop-kernel--plan-toggled)
   :group 'lispm-desktop)
 
 (defun lispm-desktop-kernel--asked-p ()
@@ -161,6 +169,25 @@ passed on to Custom."
                            (when (and (widget-get variable :custom-state)
                                       (not (eq (widget-get variable :custom-state) 'saved)))
                              (custom-variable-save variable)))))))
+
+(defun lispm-desktop-kernel--plan-toggled (widget child &optional event)
+  "Validate before saving `lispm-desktop-kernel-experimental-plan' from Custom."
+  (widget-default-notify widget child event)
+  (let ((variable (widget-get widget :parent)))
+    (when (and variable (eq (car variable) 'custom-variable))
+      (run-at-time
+       0 nil
+       (lambda ()
+         (when (and (widget-get variable :custom-state)
+                    (not (eq (widget-get variable :custom-state) 'saved)))
+           (let ((val (widget-value widget)))
+             (condition-case err
+                 (progn
+                   (lispm-desktop-kernel--validate-experimental-plan-change val)
+                   (custom-variable-save variable))
+               (error
+                (widget-value-set widget lispm-desktop-kernel-experimental-plan)
+                (signal (car err) (cdr err)))))))))))
 
 ;;;; What it needs
 
@@ -340,6 +367,8 @@ then `lispm-kernel-package-mode' and `lispm-kernel-exec-mode', where the
 kernel's Lisp has them."
   (lispm-desktop-kernel--load)
   (add-hook 'lispm-kernel-desktop-start-hook #'lispm-desktop-kernel--on-runtime-start)
+  (add-hook 'lispm-kernel-desktop-local-restarted-hook
+            #'lispm-desktop-kernel--on-runtime-restarted)
   (let* ((was-on (lispm-desktop-kernel--on-p))
          (target (and lispm-desktop-kernel-experimental-plan t))
          (supported (lispm-desktop-kernel-experimental-plan-supported-p))
@@ -351,19 +380,13 @@ kernel's Lisp has them."
     (setq lispm-kernel-experimental-plan effective)
     (lispm-desktop-kernel--clock-on)
     (if (not was-on)
-        (funcall (lispm-desktop-kernel--mode) 1)
-      (let* ((rt (and (fboundp 'lispm-kernel-desktop-peek-runtime)
-                      (lispm-kernel-desktop-peek-runtime)))
-             (rt-state (lispm-desktop-kernel--runtime-plan-enabled-p rt)))
-        (when (and rt
-                   (not (lispm-desktop-kernel--runtime-busy-p rt))
-                   (or (and effective (eq rt-state :no))
-                       (and (not effective) (eq rt-state :yes))))
-          (lispm-desktop-kernel-restart)
+        (progn
+          (funcall (lispm-desktop-kernel--mode) 1)
           (when (and effective (not noninteractive)
                      (fboundp 'lispm-kernel-desktop-peek-runtime))
-            (when-let* ((new-rt (lispm-kernel-desktop-peek-runtime)))
-              (lispm-desktop-kernel--watch-experimental-plan new-rt nil 30)))))))
+            (when-let* ((rt (lispm-kernel-desktop-peek-runtime)))
+              (lispm-desktop-kernel--watch-experimental-plan rt nil 30))))
+      (lispm-desktop-kernel--reconcile-runtime effective 30)))
   (when (and (require 'lispm-kernel-package nil t) (not lispm-kernel-package-mode))
     (lispm-kernel-package-mode 1))
   (when (and (require 'lispm-kernel-exec nil t) (not lispm-kernel-exec-mode))
@@ -405,7 +428,10 @@ modes off."
     (when (lispm-desktop-kernel--on-p)
       (funcall (lispm-desktop-kernel--mode) -1))
     (lispm-desktop-kernel--cancel-plan-verify)
+    (lispm-desktop-kernel--cancel-plan-reconcile)
     (remove-hook 'lispm-kernel-desktop-start-hook #'lispm-desktop-kernel--on-runtime-start)
+    (remove-hook 'lispm-kernel-desktop-local-restarted-hook
+                 #'lispm-desktop-kernel--on-runtime-restarted)
     (lispm-desktop-kernel--clock-off)))
 
 (defun lispm-desktop-kernel-restart ()
@@ -456,6 +482,9 @@ modes off."
 (defvar lispm-desktop-kernel--plan-verify-timer nil
   "Timer verifying that a restarted kernel advertises `:experimental-plan'.")
 
+(defvar lispm-desktop-kernel--plan-reconcile-timer nil
+  "Timer reconciling an already-running kernel once hello arrives and it is idle.")
+
 (defvar lispm-desktop-kernel--plan-reverting nil
   "Non-nil while rolling back `lispm-desktop-kernel-experimental-plan'.")
 
@@ -467,13 +496,32 @@ modes off."
            (custom-variable-p 'lispm-kernel-experimental-plan))
        t))
 
-(defun lispm-desktop-kernel--control-plane-busy-p ()
-  "Return non-nil when kernel-managed agent control-plane turns are active."
-  (or (and (boundp 'lispm-control-plane--sessions)
+(defun lispm-desktop-kernel--control-plane-busy-p (runtime)
+  "Return non-nil when RUNTIME has active kernel-managed agent turns or waiters."
+  (or (and (boundp 'lispm-control-plane--list-waiters)
+           (consp lispm-control-plane--list-waiters))
+      (and (boundp 'lispm-control-plane--sessions)
            (hash-table-p lispm-control-plane--sessions)
-           (> (hash-table-count lispm-control-plane--sessions) 0))
-      (and (boundp 'lispm-control-plane--list-waiters)
-           (consp lispm-control-plane--list-waiters))))
+           (let ((busy nil))
+             (maphash
+              (lambda (_id sess)
+                (when (and (not busy)
+                           (or (not (fboundp 'lispm-control-session-runtime))
+                               (null (lispm-control-session-runtime sess))
+                               (eq (lispm-control-session-runtime sess) runtime))
+                           (or (and (fboundp 'lispm-control-session-state)
+                                    (not (eq (lispm-control-session-state sess) :idle)))
+                               (and (fboundp 'lispm-control-session-active-effects)
+                                    (let ((ht (lispm-control-session-active-effects sess)))
+                                      (and (hash-table-p ht) (> (hash-table-count ht) 0))))
+                               (and (fboundp 'lispm-control-session-pending-approvals)
+                                    (let ((ht (lispm-control-session-pending-approvals sess)))
+                                      (and (hash-table-p ht) (> (hash-table-count ht) 0))))
+                               (and (fboundp 'lispm-control-session-resync-waiters)
+                                    (consp (lispm-control-session-resync-waiters sess)))))
+                  (setq busy t)))
+              lispm-control-plane--sessions)
+             busy))))
 
 (defun lispm-desktop-kernel--env-experimental-plan-p ()
   "Return non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' enables Plan IR via env."
@@ -493,7 +541,7 @@ modes off."
                   (and (hash-table-p reqs) (> (hash-table-count reqs) 0))))
            (and (fboundp 'lispm-kernel-runtime-waiters)
                 (consp (lispm-kernel-runtime-waiters runtime)))
-           (lispm-desktop-kernel--control-plane-busy-p))))
+           (lispm-desktop-kernel--control-plane-busy-p runtime))))
 
 (defun lispm-desktop-kernel--runtime-plan-enabled-p (runtime)
   "Return `:yes', `:no', or nil when RUNTIME's hello feature state is unknown."
@@ -507,6 +555,12 @@ modes off."
     (cancel-timer lispm-desktop-kernel--plan-verify-timer))
   (setq lispm-desktop-kernel--plan-verify-timer nil))
 
+(defun lispm-desktop-kernel--cancel-plan-reconcile ()
+  "Cancel any pending experimental Plan IR startup reconciliation timer."
+  (when (timerp lispm-desktop-kernel--plan-reconcile-timer)
+    (cancel-timer lispm-desktop-kernel--plan-reconcile-timer))
+  (setq lispm-desktop-kernel--plan-reconcile-timer nil))
+
 (defun lispm-desktop-kernel--refresh-panel ()
   "Redraw the Kernel Control Panel if it is currently visible."
   (when (and (fboundp 'lispm-desktop-settings--shown-p)
@@ -517,16 +571,51 @@ modes off."
 (defun lispm-desktop-kernel--on-runtime-start ()
   "Attach Plan IR verification whenever a local kernel runtime starts."
   (when (and (not noninteractive)
-             lispm-desktop-kernel
+             (lispm-desktop-kernel--on-p)
              lispm-desktop-kernel-experimental-plan
              (bound-and-true-p lispm-kernel-experimental-plan)
              (fboundp 'lispm-kernel-desktop-peek-runtime))
     (when-let* ((rt (lispm-kernel-desktop-peek-runtime)))
       (lispm-desktop-kernel--watch-experimental-plan rt nil 30))))
 
+(defun lispm-desktop-kernel--on-runtime-restarted ()
+  "Schedule verification on the replacement runtime after a local restart."
+  (when (and (not noninteractive)
+             lispm-desktop-kernel-experimental-plan
+             (bound-and-true-p lispm-kernel-experimental-plan))
+    (run-at-time 0 nil #'lispm-desktop-kernel--on-runtime-start)))
+
+(defun lispm-desktop-kernel--reconcile-runtime (effective attempts)
+  "Ensure an already-running kernel matches EFFECTIVE Plan IR state once idle."
+  (lispm-desktop-kernel--cancel-plan-reconcile)
+  (when (and (not noninteractive)
+             (lispm-desktop-kernel--on-p)
+             (fboundp 'lispm-kernel-desktop-peek-runtime))
+    (let* ((rt (lispm-kernel-desktop-peek-runtime))
+           (env-forced (lispm-desktop-kernel--env-experimental-plan-p))
+           (want (or effective env-forced))
+           (rt-state (lispm-desktop-kernel--runtime-plan-enabled-p rt)))
+      (cond
+       ((null rt) nil)
+       ((or (null rt-state) (lispm-desktop-kernel--runtime-busy-p rt))
+        (when (> attempts 1)
+          (setq lispm-desktop-kernel--plan-reconcile-timer
+                (run-at-time 0.5 nil
+                             (lambda ()
+                               (setq lispm-desktop-kernel--plan-reconcile-timer nil)
+                               (lispm-desktop-kernel--reconcile-runtime
+                                effective (1- attempts)))))))
+       ((or (and want (eq rt-state :no))
+            (and (not want) (eq rt-state :yes)))
+        (lispm-desktop-kernel-restart)
+        (when effective
+          (when-let* ((new-rt (lispm-kernel-desktop-peek-runtime)))
+            (lispm-desktop-kernel--watch-experimental-plan new-rt nil 30))))))))
+
 (defun lispm-desktop-kernel--rollback-experimental-plan (prev)
   "Revert experimental Plan IR setting to PREV and restart if needed and idle."
   (lispm-desktop-kernel--cancel-plan-verify)
+  (lispm-desktop-kernel--cancel-plan-reconcile)
   (let ((lispm-desktop-kernel--plan-reverting t)
         (was-saved (get 'lispm-desktop-kernel-experimental-plan 'saved-value)))
     (setq lispm-kernel-experimental-plan prev)
@@ -560,7 +649,7 @@ checks, roll back to PREV."
          0.15 nil
          (lambda ()
            (setq lispm-desktop-kernel--plan-verify-timer nil)
-           (when (and lispm-desktop-kernel
+           (when (and (lispm-desktop-kernel--on-p)
                       lispm-desktop-kernel-experimental-plan
                       (fboundp 'lispm-kernel-desktop-peek-runtime)
                       (eq runtime (lispm-kernel-desktop-peek-runtime)))
@@ -577,13 +666,33 @@ checks, roll back to PREV."
                  (lispm-desktop-kernel--watch-experimental-plan
                   runtime prev (1- attempts))))))))))
 
+(defun lispm-desktop-kernel--validate-experimental-plan-change (on)
+  "Validate whether switching experimental Plan IR to ON is currently allowed.
+Signals `user-error' if the client lacks support or the runtime is busy."
+  (let ((target (and on t)))
+    (when (and target (not (lispm-desktop-kernel-experimental-plan-supported-p)))
+      (user-error (lispm-desktop-tr "Experimental Plan IR requires a newer lispm-kernel client")))
+    (when (and lispm-desktop-kernel (not noninteractive) (lispm-desktop-kernel--on-p))
+      (let* ((rt (and (fboundp 'lispm-kernel-desktop-peek-runtime)
+                      (lispm-kernel-desktop-peek-runtime)))
+             (prev (and (bound-and-true-p lispm-kernel-experimental-plan) t))
+             (env-forced (lispm-desktop-kernel--env-experimental-plan-p))
+             (effective (or target env-forced))
+             (rt-state (lispm-desktop-kernel--runtime-plan-enabled-p rt))
+             (needs-restart (or (not (eq target prev))
+                                (and effective (eq rt-state :no))
+                                (and (not effective) (eq rt-state :yes)))))
+        (when (and needs-restart (lispm-desktop-kernel--runtime-busy-p rt))
+          (user-error (lispm-desktop-tr
+                       "Cannot restart lispm-kernel while requests are in flight")))))))
+
 (defun lispm-desktop-kernel-apply-experimental-plan (on)
   "Apply experimental plan flag ON to `lispm-kernel' and restart if running."
   (unless lispm-desktop-kernel--plan-reverting
-    (let ((target (and on t)))
-      (when (and target (not (lispm-desktop-kernel-experimental-plan-supported-p)))
-        (user-error (lispm-desktop-tr "Experimental Plan IR requires a newer lispm-kernel client")))
-      (when (and (not target) (lispm-desktop-kernel--env-experimental-plan-p))
+    (let ((target (and on t))
+          (env-forced (lispm-desktop-kernel--env-experimental-plan-p)))
+      (lispm-desktop-kernel--validate-experimental-plan-change target)
+      (when (and (not target) env-forced)
         (lispm-desktop-console-error
          "lispm-kernel"
          (lispm-desktop-tr
@@ -592,17 +701,16 @@ checks, roll back to PREV."
         (let* ((rt (and (fboundp 'lispm-kernel-desktop-peek-runtime)
                         (lispm-kernel-desktop-peek-runtime)))
                (prev (and (bound-and-true-p lispm-kernel-experimental-plan) t))
+               (effective (or target env-forced))
                (rt-state (lispm-desktop-kernel--runtime-plan-enabled-p rt))
                (needs-restart (and (not noninteractive)
                                    (lispm-desktop-kernel--on-p)
                                    (or (not (eq target prev))
-                                       (and target (eq rt-state :no))
-                                       (and (not target) (eq rt-state :yes))))))
-          (when (and needs-restart (lispm-desktop-kernel--runtime-busy-p rt))
-            (user-error (lispm-desktop-tr
-                         "Cannot restart lispm-kernel while requests are in flight")))
+                                       (and effective (eq rt-state :no))
+                                       (and (not effective) (eq rt-state :yes))))))
           (when (or (not (eq target prev)) needs-restart)
             (lispm-desktop-kernel--cancel-plan-verify)
+            (lispm-desktop-kernel--cancel-plan-reconcile)
             (setq lispm-kernel-experimental-plan target)
             (when needs-restart
               (condition-case err
