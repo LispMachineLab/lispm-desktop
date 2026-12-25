@@ -2185,6 +2185,10 @@ LispM runs on, which LispM.app switches."
      (insert "\n")
      (lispm-desktop-settings--paragraph
       (lispm-desktop-tr "LISPM_KERNEL_EXPERIMENTAL_PLAN is set in the environment and keeps Plan IR enabled.")))
+    ('command-forced
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "Enabled by the configured kernel command; remove --experimental-plan there to turn it off.")))
     ('unsupported
      (insert "\n")
      (lispm-desktop-settings--paragraph

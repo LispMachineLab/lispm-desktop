@@ -1677,4 +1677,5 @@ Rust 的包管理器 Cargo 会在安装器中
   ("Experimental Plan IR requires a newer lispm-kernel client." . "实验性 Plan IR 需要更新版本的 lispm-kernel 客户端。")
   ("The configured lispm-kernel executable does not support --experimental-plan." . "当前配置的 lispm-kernel 可执行文件不支持 --experimental-plan。")
   ("Restart lispm-kernel to apply the Experimental Plan IR change." . "请重启 lispm-kernel 以应用实验性 Plan IR 更改。")
-  ("LISPM_KERNEL_EXPERIMENTAL_PLAN is set in the environment and keeps Plan IR enabled." . "环境变量 LISPM_KERNEL_EXPERIMENTAL_PLAN 已设置，Plan IR 仍保持启用。")))
+  ("LISPM_KERNEL_EXPERIMENTAL_PLAN is set in the environment and keeps Plan IR enabled." . "环境变量 LISPM_KERNEL_EXPERIMENTAL_PLAN 已设置，Plan IR 仍保持启用。")
+  ("Enabled by the configured kernel command; remove --experimental-plan there to turn it off." . "已由配置的内核启动命令启用；如需关闭，请从启动命令中移除 --experimental-plan。")))
