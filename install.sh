@@ -216,7 +216,7 @@ check_freebsd() {
     FREEBSD_EMACS=$(command -v emacs 2>/dev/null || printf '%s\n' /usr/local/bin/emacs)
   fi
   SUDO=
-  if ! command -v git >/dev/null 2>&1 || ! freebsd_emacs_ok "$FREEBSD_EMACS"; then
+  if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! freebsd_emacs_ok "$FREEBSD_EMACS"; then
     command -v pkg >/dev/null 2>&1 ||
       fail "installing packages on FreeBSD takes pkg, which is not installed"
     if [ "$(id -u)" = 0 ]; then
@@ -226,7 +226,7 @@ check_freebsd() {
     elif command -v doas >/dev/null 2>&1; then
       SUDO=doas
     else
-      fail "installing packages with pkg takes root, sudo, or doas; install emacs (30.1+) and git first, or run as root"
+      fail "installing packages with pkg takes root, sudo, or doas; install emacs (30.1+), git, and curl first, or run as root"
     fi
   fi
 }
@@ -974,6 +974,14 @@ build_modules() {
 }
 
 fetch_terminals() {
+  if [ "$OS" = freebsd ]; then
+    pinned=$("$EMACS_PROGRAM" -Q --batch -L "$DESKTOP/lisp" -l lispm-desktop-term \
+      --eval '(princ (if (lispm-desktop-term--pinned-sha256) "yes" "no"))' 2>/dev/null || printf 'no')
+    if [ "$pinned" != yes ]; then
+      note "No prebuilt native terminal module is published for FreeBSD yet; terminals will use Eat (or build locally with Rust's Cargo)."
+      return 0
+    fi
+  fi
   say "Fetching LispM's terminals"
   "$EMACS_PROGRAM" -Q --batch -L "$DESKTOP/lisp" -l lispm-desktop-term \
     -f lispm-desktop-term-batch-download >"$LISPM_HOME/terminal.log" 2>&1 ||
@@ -1029,11 +1037,13 @@ install_linux_emacs() {
   linux_apt "$deb" git ca-certificates
 }
 
-# Install GNU Emacs (30.1+) and git with FreeBSD pkg when missing.
+# Install GNU Emacs (30.1+), git, and curl with FreeBSD pkg when missing.
 install_freebsd_emacs() {
   need_git=
+  need_curl=
   need_emacs=
   command -v git >/dev/null 2>&1 || need_git=git
+  command -v curl >/dev/null 2>&1 || need_curl=curl
   if ! freebsd_emacs_ok "$EMACS_PROGRAM"; then
     if [ -n "${LISPM_EMACS_BIN:-}" ]; then
       fail "LISPM_EMACS_BIN ($LISPM_EMACS_BIN) is not GNU Emacs 30.1 or later"
@@ -1043,9 +1053,9 @@ install_freebsd_emacs() {
       *) need_emacs=emacs ;;
     esac
   fi
-  if [ -n "$need_git" ] || [ -n "$need_emacs" ]; then
+  if [ -n "$need_git" ] || [ -n "$need_curl" ] || [ -n "$need_emacs" ]; then
     # shellcheck disable=SC2086
-    set -- $need_emacs $need_git
+    set -- $need_emacs $need_git $need_curl
     say "Installing $* with pkg"
     if [ -n "$SUDO" ]; then
       note "$SUDO may ask for your password."

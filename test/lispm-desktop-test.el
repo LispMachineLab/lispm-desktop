@@ -9421,6 +9421,10 @@ for, and none is published for the others."
   (should (equal (lispm-desktop-term--target "x86_64-pc-linux-gnu") "x86_64-unknown-linux-gnu"))
   (should (equal (lispm-desktop-term--target "x86_64-unknown-linux-gnu") "x86_64-unknown-linux-gnu"))
   (should (equal (lispm-desktop-term--target "aarch64-unknown-linux-gnu") "aarch64-unknown-linux-gnu"))
+  (should (equal (lispm-desktop-term--target "amd64-portbld-freebsd15.2") "x86_64-unknown-freebsd"))
+  (should (equal (lispm-desktop-term--target "x86_64-unknown-freebsd15.2") "x86_64-unknown-freebsd"))
+  (should (equal (lispm-desktop-term--target "aarch64-portbld-freebsd15.2") "aarch64-unknown-freebsd"))
+  (should (equal (lispm-desktop-term--target "arm64-unknown-freebsd15.2") "aarch64-unknown-freebsd"))
   (should-not (lispm-desktop-term--target "aarch64-unknown-linux-musl"))
   (should-not (lispm-desktop-term--target "x86_64-pc-linux-musl"))
   (should-not (lispm-desktop-term--target "x86_64-w64-mingw32"))
@@ -9429,7 +9433,32 @@ for, and none is published for the others."
   (should (equal (lispm-desktop-term--asset "x86_64-unknown-linux-gnu")
                  "liblispm_desktop_term-x86_64-unknown-linux-gnu.so"))
   (should (equal (lispm-desktop-term--asset "aarch64-unknown-linux-gnu")
-                 "liblispm_desktop_term-aarch64-unknown-linux-gnu.so")))
+                 "liblispm_desktop_term-aarch64-unknown-linux-gnu.so"))
+  (should (equal (lispm-desktop-term--asset "x86_64-unknown-freebsd")
+                 "liblispm_desktop_term-x86_64-unknown-freebsd.so"))
+  (should (equal (lispm-desktop-term--asset "aarch64-unknown-freebsd")
+                 "liblispm_desktop_term-aarch64-unknown-freebsd.so")))
+
+(ert-deftest lispm-desktop-test-term-freebsd-fallback ()
+  "On FreeBSD without a pinned prebuilt module, fall back cleanly to Cargo
+when installed (loading a locally built library), or to Eat when Cargo is absent."
+  (lispm-desktop-test--with-term-sources
+    (let ((system-configuration "amd64-portbld-freebsd15.2"))
+      ;; Without Cargo and without a pin: Eat fallback (plan is nil, not unpinned error).
+      (cl-letf (((symbol-function 'executable-find) #'ignore))
+        (should-not (lispm-desktop-term--plan))
+        (should-not (lispm-desktop-term--unpinned-p)))
+      ;; With Cargo and no pin: falls back to local build and loads built .so.
+      (cl-letf (((symbol-function 'executable-find) (lambda (program &rest _) (equal program "cargo"))))
+        (should (eq (lispm-desktop-term--plan) 'build))
+        (let ((built (lispm-desktop-test--term-file
+                      (expand-file-name "target/release/liblispm_desktop_term.so" root) 30)))
+          (should-not (lispm-desktop-term--plan))
+          (should (equal (lispm-desktop-term--module-file) built))))
+      ;; When a FreeBSD prebuilt is pinned, download takes precedence as usual.
+      (lispm-desktop-test--term-pin '(("x86_64-unknown-freebsd" . "library")))
+      (cl-letf (((symbol-function 'executable-find) (lambda (&rest _) t)))
+        (should (eq (lispm-desktop-term--plan) 'download))))))
 
 (ert-deftest lispm-desktop-test-term-source-version ()
   "The sources' version follows their contents, not their times: it is the
@@ -16055,6 +16084,30 @@ there; Homebrew is found where it installs there."
     (let ((system-type 'darwin))
       (should (lispm-desktop-needs-installable-p spotify))
       (should (equal (lispm-desktop-needs-install-command spotify) "brew install --cask spotify")))))
+
+(ert-deftest lispm-desktop-test-needs-on-freebsd ()
+  "On FreeBSD without Homebrew, brew formulae and casks are not auto-installed
+and show FreeBSD `pkg install' hints instead of offering Homebrew."
+  (let ((mpv '(program "mpv" :for "playing videos" :brew "mpv"))
+        (custom-pkg '(program "rg" :for "searching" :brew "ripgrep" :pkg "ripgrep"))
+        (spotify '(application "Spotify" :for "playing Spotify" :cask "spotify"))
+        (rotom '(program "rotom" :for "running tasks" :cargo "rotom")))
+    (let ((system-type 'berkeley-unix))
+      (cl-letf (((symbol-function 'lispm-desktop-needs-brew) #'ignore)
+                ((symbol-function 'executable-find) #'ignore))
+        (should-not (lispm-desktop-needs-installable-p mpv))
+        (should (equal (lispm-desktop-needs-install-command mpv) "pkg install mpv"))
+        (should (equal (lispm-desktop-needs-install-command custom-pkg) "pkg install ripgrep"))
+        (should-not (string-search "Homebrew" (lispm-desktop-needs-detail (list mpv))))
+        (should-not (lispm-desktop-needs-installable-p spotify))
+        (should-not (lispm-desktop-needs-install-command spotify))
+        (should-not (lispm-desktop-needs-installable-p rotom))
+        (should (equal (lispm-desktop-needs-install-command rotom)
+                       "pkg install rust && cargo install --locked rotom")))
+      (cl-letf (((symbol-function 'lispm-desktop-needs-brew) #'ignore)
+                ((symbol-function 'executable-find) (lambda (name &rest _) (equal name "cargo"))))
+        (should (lispm-desktop-needs-installable-p rotom))
+        (should (equal (lispm-desktop-needs-install-command rotom) "cargo install --locked rotom"))))))
 
 (ert-deftest lispm-desktop-test-store-needs-from-the-catalog ()
   "An installed app needs what its catalog declares now, though it was

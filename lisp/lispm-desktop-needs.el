@@ -99,6 +99,7 @@
 (require 'subr-x)
 (require 'cl-lib)
 (require 'svg)
+(require 'lispm-desktop-core)
 (require 'lispm-desktop-platinum)
 (require 'lispm-desktop-apps)
 (require 'lispm-desktop-app-window)
@@ -146,7 +147,7 @@ in one's home.")
 (defun lispm-desktop-needs-cargo ()
   "Return Cargo, Rust's package manager, as a need: what builds the needs
 with a :cargo crate, installed before them when it is missing."
-  `(program "cargo" :for ,(lispm-desktop-tr "building programs written in Rust") :brew "rust"))
+  `(program "cargo" :for ,(lispm-desktop-tr "building programs written in Rust") :brew "rust" :pkg "rust"))
 
 (defconst lispm-desktop-needs-poll 2
   "Seconds between looks for what another program is installing: Homebrew
@@ -330,24 +331,46 @@ stand-in does the work of."
         ((lispm-desktop-needs-get need :cargo) (list 'cargo (lispm-desktop-needs-get need :cargo)))
         ((lispm-desktop-needs-get need :xcode) (list 'xcode))))
 
+(defun lispm-desktop-needs--pkg-name (need)
+  "Return the FreeBSD `pkg' package name hint for NEED, or nil."
+  (or (lispm-desktop-needs-get need :pkg)
+      (when-let* ((formula (lispm-desktop-needs-get need :brew)))
+        (file-name-nondirectory formula))))
+
 (defun lispm-desktop-needs-installable-p (need)
   "Return non-nil when the Installer can install NEED: LispM's own
 installs, Homebrew's formulae and Cargo run on macOS and GNU/Linux,
-Homebrew's casks and Apple's command line tools only on macOS."
+Homebrew's casks and Apple's command line tools only on macOS.  On BSD
+systems without Homebrew, only LispM's own installs and Cargo (when
+already on PATH) are auto-installed; other needs show `pkg' hints."
   (pcase (lispm-desktop-needs-provider need)
     ('nil nil)
     ((or '(xcode) `(cask ,_)) (eq system-type 'darwin))
+    (`(brew ,_) (or (not (lispm-desktop-bsd-p)) (and (lispm-desktop-needs-brew) t)))
+    (`(cargo ,_) (or (not (lispm-desktop-bsd-p))
+                     (and (executable-find "cargo") t)
+                     (and (lispm-desktop-needs-brew) t)))
     (_ t)))
 
 (defun lispm-desktop-needs-install-command (need)
   "Return the command installing NEED, as a shell would read it, or nil,
-as for a cask off macOS."
-  (pcase (lispm-desktop-needs-provider need)
-    (`(brew ,formula) (format "brew install %s%s" (if (lispm-desktop-needs-get need :head) "--HEAD " "") formula))
-    (`(cargo ,crate) (format "cargo install --locked %s" crate))
-    ((guard (not (eq system-type 'darwin))) nil)
-    (`(cask ,cask) (format "brew install --cask %s" cask))
-    ('(xcode) "xcode-select --install")))
+as for a cask off macOS.  On BSD systems without Homebrew, return a
+FreeBSD `pkg install' hint."
+  (let ((bsd-no-brew (and (lispm-desktop-bsd-p) (not (lispm-desktop-needs-brew)))))
+    (pcase (lispm-desktop-needs-provider need)
+      (`(brew ,formula)
+       (if bsd-no-brew
+           (format "pkg install %s" (lispm-desktop-needs--pkg-name need))
+         (format "brew install %s%s" (if (lispm-desktop-needs-get need :head) "--HEAD " "") formula)))
+      (`(cargo ,crate)
+       (if (and bsd-no-brew (not (executable-find "cargo")))
+           (format "pkg install rust && cargo install --locked %s" crate)
+         (format "cargo install --locked %s" crate)))
+      ((guard (not (eq system-type 'darwin)))
+       (when (and bsd-no-brew (lispm-desktop-needs-get need :pkg))
+         (format "pkg install %s" (lispm-desktop-needs-get need :pkg))))
+      (`(cask ,cask) (format "brew install --cask %s" cask))
+      ('(xcode) "xcode-select --install"))))
 
 (defun lispm-desktop-needs-brewed-p (need)
   "Return non-nil when Homebrew installed NEED: its formula's keg or its
