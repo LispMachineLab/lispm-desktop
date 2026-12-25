@@ -1,5 +1,5 @@
 #!/bin/sh
-# install.sh --- install LispM on macOS or GNU/Linux, or bring it up to date
+# install.sh --- install LispM on macOS, GNU/Linux, or FreeBSD, or bring it up to date
 #
 # Copyright (C) 2026  Ryan.K
 # SPDX-License-Identifier: AGPL-3.0-or-later
@@ -14,6 +14,10 @@
 #
 #   sudo apt remove lispm-emacs
 #   rm -rf ~/.lispm ~/.local/bin/lispm ~/.local/share/applications/lispm.desktop
+#
+# On FreeBSD (amd64 and arm64), it uses an installed GNU Emacs 30.1+ or
+# installs Emacs and git with pkg, checks out LispM in ~/.lispm, installs
+# its packages, and adds ~/.local/bin/lispm and the desktop entry.
 #
 # On macOS:
 #
@@ -135,7 +139,8 @@ check_system() {
   case $(uname -s) in
     Darwin) OS=macos && check_mac ;;
     Linux) OS=linux && check_linux ;;
-    *) fail "LispM installs on macOS and GNU/Linux, not on $(uname -s)" ;;
+    FreeBSD) OS=freebsd && check_freebsd ;;
+    *) fail "LispM installs on macOS, GNU/Linux, and FreeBSD, not on $(uname -s)" ;;
   esac
 }
 
@@ -179,6 +184,44 @@ check_linux() {
     SUDO=sudo
   else
     fail "installing GNU Emacs takes sudo, which is not installed"
+  fi
+}
+
+# Return 0 when $1 is an executable GNU Emacs 30.1 or later.
+freebsd_emacs_ok() {
+  [ -x "$1" ] || return 1
+  [ "$("$1" -Q --batch --eval '(princ (if (version<= "30.1" emacs-version) "ok" "old"))' 2>/dev/null || true)" = ok ]
+}
+
+check_freebsd() {
+  ARCH=$(uname -m)
+  case $ARCH in
+    amd64 | x86_64) ARCH=amd64 ;;
+    arm64 | aarch64) ARCH=arm64 ;;
+    *) fail "LispM runs on amd64 and arm64 processors on FreeBSD, not on $ARCH" ;;
+  esac
+  case ${LISPM_EMACS:-} in
+    '' | 30 | 31 | 32) ;;
+    *) fail "on FreeBSD LISPM_EMACS is 30, 31, or 32, not $LISPM_EMACS" ;;
+  esac
+  if [ -n "${LISPM_EMACS_BIN:-}" ]; then
+    FREEBSD_EMACS=$LISPM_EMACS_BIN
+  else
+    FREEBSD_EMACS=$(command -v emacs 2>/dev/null || printf '%s\n' /usr/local/bin/emacs)
+  fi
+  SUDO=
+  if ! command -v git >/dev/null 2>&1 || ! freebsd_emacs_ok "$FREEBSD_EMACS"; then
+    command -v pkg >/dev/null 2>&1 ||
+      fail "installing packages on FreeBSD takes pkg, which is not installed"
+    if [ "$(id -u)" = 0 ]; then
+      SUDO=
+    elif command -v sudo >/dev/null 2>&1; then
+      SUDO=sudo
+    elif command -v doas >/dev/null 2>&1; then
+      SUDO=doas
+    else
+      fail "installing packages with pkg takes root, sudo, or doas; install emacs (30.1+) and git first, or run as root"
+    fi
   fi
 }
 
@@ -257,11 +300,11 @@ settle_places() {
   APP=$APP_DIR/LispM.app
   STAGED=$LISPM_HOME/staging/LispM.app
   BACKUP=$LISPM_HOME/backup/LispM.app
-  if [ "$OS" = linux ]; then
-    EMACS_PROGRAM=$LINUX_EMACS
-  else
-    EMACS_PROGRAM=$APP/Contents/MacOS/Emacs
-  fi
+  case $OS in
+    linux) EMACS_PROGRAM=$LINUX_EMACS ;;
+    freebsd) EMACS_PROGRAM=$FREEBSD_EMACS ;;
+    *) EMACS_PROGRAM=$APP/Contents/MacOS/Emacs ;;
+  esac
   # The launcher finds the user profile through the home directory of whoever
   # opens LispM, when it is in the installer's: it expands the "~/".
   # shellcheck disable=SC2088
@@ -272,7 +315,7 @@ settle_places() {
 }
 
 lispm_running() {
-  if [ "$OS" = linux ]; then
+  if [ "$OS" = linux ] || [ "$OS" = freebsd ]; then
     pgrep -f -- "--init-directory=$USER_DIR" >/dev/null 2>&1 ||
       pgrep -f -- "--init-directory=$DESKTOP" >/dev/null 2>&1 ||
       pgrep -f -- "--init-directory=$LISPM_HOME/lispm-desktop" >/dev/null 2>&1
@@ -717,6 +760,8 @@ file_size() {
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | cut -d' ' -f1
+  elif command -v sha256 >/dev/null 2>&1; then
+    sha256 -q "$1"
   else
     shasum -a 256 "$1" | cut -d' ' -f1
   fi
@@ -978,6 +1023,35 @@ install_linux_emacs() {
   linux_apt "$deb" git ca-certificates
 }
 
+# Install GNU Emacs (30.1+) and git with FreeBSD pkg when missing.
+install_freebsd_emacs() {
+  need_git=
+  need_emacs=
+  command -v git >/dev/null 2>&1 || need_git=git
+  if ! freebsd_emacs_ok "$EMACS_PROGRAM"; then
+    if [ -n "${LISPM_EMACS_BIN:-}" ]; then
+      fail "LISPM_EMACS_BIN ($LISPM_EMACS_BIN) is not GNU Emacs 30.1 or later"
+    fi
+    case ${LISPM_EMACS:-} in
+      31 | 32) need_emacs=emacs-devel ;;
+      *) need_emacs=emacs ;;
+    esac
+  fi
+  if [ -n "$need_git" ] || [ -n "$need_emacs" ]; then
+    # shellcheck disable=SC2086
+    set -- $need_emacs $need_git
+    say "Installing $* with pkg"
+    if [ -n "$SUDO" ]; then
+      note "$SUDO may ask for your password."
+    fi
+    $SUDO env ASSUME_ALWAYS_YES=yes pkg install -y "$@" ||
+      fail "pkg could not install $*"
+    EMACS_PROGRAM=$(command -v emacs 2>/dev/null || printf '%s\n' /usr/local/bin/emacs)
+  fi
+  freebsd_emacs_ok "$EMACS_PROGRAM" ||
+    fail "LispM needs GNU Emacs 30.1 or later on FreeBSD (try pkg install emacs or emacs-devel)"
+}
+
 # The command lispm, in ~/.local/bin, and LispM in the applications menu,
 # with its icon: both start LispM's Emacs on the checkout.
 make_launcher() {
@@ -987,7 +1061,7 @@ make_launcher() {
   cat >"$LAUNCHER" <<EOF
 #!/bin/sh
 # LispM: GNU Emacs, as install.sh installed it, on LispM Desktop.
-exec "$LINUX_EMACS" --init-directory="$USER_DIR" "\$@"
+exec "$EMACS_PROGRAM" --init-directory="$USER_DIR" "\$@"
 EOF
   chmod 755 "$LAUNCHER"
   cp "$DESKTOP/linux/lispm.png" "$data/icons/hicolor/512x512/apps/lispm.png"
@@ -1064,17 +1138,7 @@ switch() {
   fi
 }
 
-install_linux() {
-  settle_places
-  refuse_running
-  begin_work
-  install_linux_emacs
-  prepare_user_dir
-  fetch_projects
-  EMACS_BEFORE=
-  install_packages
-  fetch_terminals
-  make_launcher
+finish_xdg_install() {
   say "LispM is installed"
   case :$PATH: in
     *":$HOME/.local/bin:"*) ;;
@@ -1086,6 +1150,34 @@ install_linux() {
   else
     note "Open it from the applications menu, or run lispm (lispm -nw in a terminal)."
   fi
+}
+
+install_linux() {
+  settle_places
+  refuse_running
+  begin_work
+  install_linux_emacs
+  prepare_user_dir
+  fetch_projects
+  EMACS_BEFORE=
+  install_packages
+  fetch_terminals
+  make_launcher
+  finish_xdg_install
+}
+
+install_freebsd() {
+  settle_places
+  refuse_running
+  begin_work
+  install_freebsd_emacs
+  prepare_user_dir
+  fetch_projects
+  EMACS_BEFORE=
+  install_packages
+  fetch_terminals
+  make_launcher
+  finish_xdg_install
 }
 
 install() {
@@ -1113,6 +1205,8 @@ main() {
   case $OS.${LISPM_STEP:-} in
     linux.) install_linux ;;
     linux.*) fail "LISPM_STEP is for LispM.app, on macOS" ;;
+    freebsd.) install_freebsd ;;
+    freebsd.*) fail "LISPM_STEP is for LispM.app, on macOS" ;;
     *.) install ;;
     *.stage) stage ;;
     *.switch) switch ;;

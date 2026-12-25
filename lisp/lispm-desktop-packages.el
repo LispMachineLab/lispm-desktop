@@ -94,7 +94,9 @@ then be called without the click's event."
 (defun lispm-desktop-packages--refresh-missing ()
   "Refresh archive contents once and prefetch missing session packages in parallel."
   (when (fboundp 'lispm-desktop-deps--refresh)
-    (let* ((candidates (append (when (or (lispm-desktop-macos-p) (lispm-desktop-linux-p))
+    (let* ((candidates (append (when (or (lispm-desktop-macos-p)
+                                         (lispm-desktop-linux-p)
+                                         (lispm-desktop-bsd-p))
                                  '(exec-path-from-shell))
                                '(which-key magit vertico marginalia orderless consult
                                  embark embark-consult corfu cape dracula-theme yasnippet
@@ -191,9 +193,11 @@ then be called without the click's event."
 
   ;; A package is installed even when the `:if' of its declaration is
   ;; false, so a declaration that may not apply goes inside a `when'.
-  (when (or (lispm-desktop-macos-p) (lispm-desktop-linux-p))
-    ;; Opened from the Dock, or from the applications menu of a GNU/Linux
-    ;; desktop, Emacs gets none of the shell's environment: take its PATH,
+  (when (or (lispm-desktop-macos-p)
+            (lispm-desktop-linux-p)
+            (lispm-desktop-bsd-p))
+    ;; Opened from the Dock, or from the applications menu of a GNU/Linux or
+    ;; BSD desktop, Emacs gets none of the shell's environment: take its PATH,
     ;; and the API keys LispM's agents use.  Installed in a batch Emacs
     ;; too, as the installer runs one, so that the first start has nothing
     ;; to fetch.

@@ -46,6 +46,68 @@ fi
 grep -q 'Intel Macs are no longer officially supported' "$test_root/intel.out"
 printf '%s\n' 'PASS: Apple silicon and Rosetta accepted; Intel Mac rejected'
 
+# FreeBSD platform checks: amd64 and arm64 accepted, unsupported arch rejected,
+# and launcher uses EMACS_PROGRAM rather than the Linux hardcoded path.
+# shellcheck disable=SC1091,SC2329
+(
+  . "$test_root/functions.sh"
+  uname() {
+    case ${1:-} in
+      -s) printf '%s\n' FreeBSD ;;
+      -m) printf '%s\n' amd64 ;;
+    esac
+  }
+  LISPM_EMACS_BIN=$test_emacs
+  check_system
+  [ "$OS" = freebsd ]
+  [ "$ARCH" = amd64 ]
+  LISPM_HOME=$test_root/freebsd-home
+  settle_places
+  [ "$EMACS_PROGRAM" = "$test_emacs" ]
+  HOME=$test_root/freebsd-user
+  DESKTOP=$source_root
+  make_launcher
+  grep -Fq "exec \"$test_emacs\" --init-directory=\"$USER_DIR\"" "$HOME/.local/bin/lispm"
+)
+# shellcheck disable=SC1091,SC2329
+(
+  . "$test_root/functions.sh"
+  uname() { printf '%s\n' arm64; }
+  LISPM_EMACS_BIN=$test_emacs
+  check_freebsd
+  [ "$ARCH" = arm64 ]
+)
+# shellcheck disable=SC1091,SC2329
+if (
+  . "$test_root/functions.sh"
+  uname() { printf '%s\n' riscv64; }
+  check_freebsd
+) >"$test_root/freebsd-arch.out" 2>&1; then
+  printf '%s\n' 'FAIL: Unsupported FreeBSD arch was accepted' >&2
+  exit 1
+fi
+grep -q 'amd64 and arm64 processors on FreeBSD' "$test_root/freebsd-arch.out"
+# shellcheck disable=SC1091,SC2034,SC2329
+if (
+  . "$test_root/functions.sh"
+  uname() { printf '%s\n' amd64; }
+  LISPM_EMACS_BIN=$test_root/nonexistent-emacs
+  id() { printf '%s\n' 1000; }
+  command() {
+    case ${2:-} in
+      pkg) return 0 ;;
+      sudo | doas | git) return 1 ;;
+      *) builtin command "$@" ;;
+    esac
+  }
+  check_freebsd
+) >"$test_root/freebsd-priv.out" 2>&1; then
+  printf '%s\n' 'FAIL: Missing privilege helper on FreeBSD was accepted' >&2
+  exit 1
+fi
+grep -q 'takes root, sudo, or doas' "$test_root/freebsd-priv.out"
+printf '%s\n' 'PASS: FreeBSD platform checks and launcher verified'
+
 # Isolate Git configuration and the batch Emacs cache/config directories.
 # The production check sets user-emacs-directory and package-user-dir itself.
 mkdir -p "$test_root/user" "$test_root/remotes"
