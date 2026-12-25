@@ -150,6 +150,9 @@ or restarts."
 (defvar lispm-desktop-kernel--plan-rejected-at nil
   "Timestamp (`float-time') when `--plan-rejected-program' was recorded.")
 
+(defvar lispm-desktop-kernel--plan-rejected-retried nil
+  "Non-nil once an unflagged fallback launch ran for `--plan-rejected-program'.")
+
 (defvar lispm-desktop-kernel--plan-launched-rt nil
   "Managed kernel runtime created by the latest local launch.")
 
@@ -597,6 +600,31 @@ so itself."
             (setq cmd-found t)))))
       (and cmd-found rest))))
 
+(defun lispm-desktop-kernel--shell-inline-tail (args)
+  "If POSIX shell ARGS invokes `-c', return `(t . AFTER-C-ARGS)', else nil."
+  (let ((case-fold-search nil)
+        (tail args)
+        (result nil))
+    (while (and tail (not result))
+      (let ((a (pop tail)))
+        (cond
+         ((not (stringp a)) (setq tail nil))
+         ((equal a "--") (setq tail nil))
+         ((and (string-prefix-p "-" a) (not (string-prefix-p "--" a))
+               (lispm-desktop-kernel--short-opt-has-flag-p a '(?c) '(?o ?O)))
+          (setq result (cons t tail)))
+         ((member a '("-o" "+o" "-O" "+O" "--rcfile" "--init-file"))
+          (pop tail))
+         ((and (or (string-prefix-p "-" a) (string-prefix-p "+" a))
+               (not (string-prefix-p "--" a))
+               (> (length a) 1)
+               (memq (aref a (1- (length a))) '(?o ?O)))
+          (pop tail))
+         ((or (string-prefix-p "-" a) (string-prefix-p "+" a))
+          nil)
+         (t (setq tail nil)))))
+    result))
+
 (defun lispm-desktop-kernel--command-forces-plan-p (&optional program)
   "Return non-nil when launch command PROGRAM passes `--experimental-plan'."
   (let ((raw (or program (bound-and-true-p lispm-kernel-desktop-program))))
@@ -630,24 +658,10 @@ so itself."
              (cargs (and (consp child-cmd) (cdr child-cmd))))
         (if (member cbase '("sh" "bash" "zsh" "dash" "ash" "ksh"))
             ;; For POSIX shell `-c CODE ARG0 ...', ARG0 is `$0' rather than a forwarded kernel arg.
-            (let ((case-fold-search nil)
-                  (tail cargs)
-                  (saw-c nil)
-                  (forwarded nil))
-              (while (and tail (not saw-c))
-                (let ((a (pop tail)))
-                  (cond
-                   ((not (stringp a)) (setq tail nil))
-                   ((and (string-prefix-p "-" a) (not (string-prefix-p "--" a))
-                         (string-match-p "c" (substring a 1)))
-                    (setq saw-c t
-                          ;; Skip CODE (first) and ARG0 (second); remaining args are `$@'.
-                          forwarded (cddr tail)))
-                   ((equal a "--") (setq tail nil))
-                   ((member a '("-o" "+o" "-O" "+O" "--rcfile" "--init-file")) (pop tail))
-                   ((string-prefix-p "-" a) nil)
-                   (t (setq tail nil)))))
-              (and (member "--experimental-plan" (if saw-c forwarded cargs)) t))
+            (let ((inline (lispm-desktop-kernel--shell-inline-tail cargs)))
+              (and (member "--experimental-plan"
+                           (if inline (cddr (cdr inline)) cargs))
+                   t))
           (and (member "--experimental-plan" cargs) t))))))
 
 (defconst lispm-desktop-kernel--interpreters
@@ -1111,49 +1125,47 @@ so itself."
                         (lispm-desktop-kernel--canonical-interpreter
                          (file-name-nondirectory (car child))))))
       (when interp
-        (let ((case-fold-search nil)
-              (tail (cdr child))
-              (hit nil))
-          (while (and tail (not hit))
-            (let* ((a (pop tail))
-                   (kind (and (stringp a)
-                              (lispm-desktop-kernel--interp-option-kind interp a))))
-              (cond
-               ((not (stringp a)) (setq tail nil))
-               ((equal a "--") (setq tail nil))
-               ((and (member interp '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish"))
-                     (lispm-desktop-kernel--short-opt-has-flag-p a '(?c) '(?o ?O)))
-                (setq hit t))
-               ((and (member interp '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish"))
-                     (string-prefix-p "-" a) (not (string-prefix-p "--" a))
-                     (> (length a) 1)
-                     (memq (aref a (1- (length a))) '(?o ?O)))
-                (pop tail))
-               ((and (member interp '("python" "python3"))
-                     (lispm-desktop-kernel--short-opt-has-flag-p a '(?c ?m) '(?W ?X)))
-                (setq hit t))
-               ((and (member interp '("perl" "ruby"))
-                     (lispm-desktop-kernel--short-opt-has-flag-p a '(?e ?E) '(?I ?M ?m ?r)))
-                (setq hit t))
-               ((or (eq kind 'inline)
-                    (equal a "--eval")
-                    (string-prefix-p "--eval=" a)
-                    (and (equal interp "node") (string-prefix-p "--print=" a)))
-                (setq hit t))
-               ((eq kind 'script)
-                (setq tail nil))
-               ((memq kind '(value load chdir load-dir))
-                (pop tail))
-               ((string-prefix-p "-" a) nil)
-               (t (setq tail nil)))))
-          hit)))))
+        (if (member interp '("sh" "bash" "zsh" "dash" "ash" "ksh"))
+            (and (lispm-desktop-kernel--shell-inline-tail (cdr child)) t)
+          (let ((case-fold-search nil)
+                (tail (cdr child))
+                (hit nil))
+            (while (and tail (not hit))
+              (let* ((a (pop tail))
+                     (kind (and (stringp a)
+                                (lispm-desktop-kernel--interp-option-kind interp a))))
+                (cond
+                 ((not (stringp a)) (setq tail nil))
+                 ((equal a "--") (setq tail nil))
+                 ((and (equal interp "fish")
+                       (lispm-desktop-kernel--short-opt-has-flag-p a '(?c) '()))
+                  (setq hit t))
+                 ((and (member interp '("python" "python3"))
+                       (lispm-desktop-kernel--short-opt-has-flag-p a '(?c ?m) '(?W ?X)))
+                  (setq hit t))
+                 ((and (member interp '("perl" "ruby"))
+                       (lispm-desktop-kernel--short-opt-has-flag-p a '(?e ?E) '(?I ?M ?m ?r)))
+                  (setq hit t))
+                 ((or (eq kind 'inline)
+                      (equal a "--eval")
+                      (string-prefix-p "--eval=" a)
+                      (and (equal interp "node") (string-prefix-p "--print=" a)))
+                  (setq hit t))
+                 ((eq kind 'script)
+                  (setq tail nil))
+                 ((memq kind '(value load chdir load-dir))
+                  (pop tail))
+                 ((string-prefix-p "-" a) nil)
+                 (t (setq tail nil)))))
+            hit))))))
 
 (defun lispm-desktop-kernel--cached-rejection-still-matches-p (program)
   "Return non-nil when cached rejected binary matches PROGRAM (non-destructive)."
   (let ((rej lispm-desktop-kernel--plan-rejected-program))
     (and rej
-         ;; Bound custom launcher rejections to 60s so upgraded wrapped targets recover.
+         ;; Guarantee at least one unflagged fallback retry before 60s expiry for custom launchers.
          (or (not (eq (car-safe rej) 'custom))
+             (not lispm-desktop-kernel--plan-rejected-retried)
              (and (numberp lispm-desktop-kernel--plan-rejected-at)
                   (< (- (float-time) lispm-desktop-kernel--plan-rejected-at) 60.0)))
          (lispm-desktop-kernel--identity-still-matches-p rej program))))
@@ -1199,6 +1211,7 @@ so itself."
               (or lispm-desktop-kernel--plan-launched-rejected-at
                   lispm-desktop-kernel--plan-launched-at
                   (float-time))
+              lispm-desktop-kernel--plan-rejected-retried nil
               lispm-desktop-kernel--plan-launched-rejected nil
               lispm-desktop-kernel--plan-launched-rejected-at nil
               lispm-desktop-kernel--plan-launched-stderr ""))
@@ -1262,7 +1275,19 @@ so itself."
            ((and (not opts-done) (equal tok "--"))
             (setq opts-done t i end))
            ((and (not opts-done)
-                 (member tok '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
+                 (or (member tok '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0"))
+                     (and (string-prefix-p "-" tok)
+                          (not (string-prefix-p "--" tok))
+                          (> (length tok) 1)
+                          (let ((k 1) (n (length tok)) (takes-arg nil))
+                            (while (< k n)
+                              (let ((ch (aref tok k)))
+                                (cond
+                                 ((memq ch '(?i ?v ?0)) (setq k (1+ k)))
+                                 ((and (= k (1- n)) (memq ch '(?u ?C ?P ?a)))
+                                  (setq takes-arg t k n))
+                                 (t (setq k n)))))
+                            takes-arg))))
             (setq i end)
             (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
               (setq i (1+ i)))
@@ -1337,8 +1362,9 @@ so itself."
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
   (let* ((want (lispm-desktop-kernel-experimental-plan-effective-p))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p program))
+         (rejected (lispm-desktop-kernel--plan-rejected-p program))
          (supported (and (lispm-desktop-kernel-experimental-plan-supported-p)
-                         (not (lispm-desktop-kernel--plan-rejected-p program))))
+                         (not rejected)))
          (effective (and want supported t))
          (inline-launcher (and effective (not cmd-forced)
                                (lispm-desktop-kernel--opaque-inline-launcher-p program)))
@@ -1355,6 +1381,8 @@ so itself."
                                 (cl-every #'stringp program))
                            (append program '("--experimental-plan")))
                           (t program))))
+    (when (and want rejected)
+      (setq lispm-desktop-kernel--plan-rejected-retried t))
     (lispm-desktop-kernel--mark-launch program effective cmd-forced)
     (let* ((lispm-kernel-experimental-plan
             (and effective (not cmd-forced) (not (consp program)) t))
