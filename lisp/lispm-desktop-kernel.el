@@ -150,9 +150,6 @@ or restarts."
 (defvar lispm-desktop-kernel--plan-rejected-at nil
   "Timestamp (`float-time') when `--plan-rejected-program' was recorded.")
 
-(defvar lispm-desktop-kernel--plan-rejected-opaque nil
-  "Non-nil when `--plan-rejected-program' came from an opaque inline launcher.")
-
 (defvar lispm-desktop-kernel--plan-launched-rt nil
   "Managed kernel runtime created by the latest local launch.")
 
@@ -1097,6 +1094,14 @@ so itself."
                      (string-prefix-p "-" a) (not (string-prefix-p "--" a))
                      (string-match-p "c" (substring a 1)))
                 (setq hit t))
+               ((and (member interp '("python" "python3"))
+                     (string-prefix-p "-" a) (not (string-prefix-p "--" a))
+                     (string-match-p "[cm]" (substring a 1)))
+                (setq hit t))
+               ((and (member interp '("perl" "ruby"))
+                     (string-prefix-p "-" a) (not (string-prefix-p "--" a))
+                     (string-match-p "[eE]" (substring a 1)))
+                (setq hit t))
                ((or (eq kind 'inline)
                     (equal a "--eval")
                     (string-prefix-p "--eval=" a)
@@ -1114,7 +1119,8 @@ so itself."
   "Return non-nil when cached rejected binary matches PROGRAM (non-destructive)."
   (let ((rej lispm-desktop-kernel--plan-rejected-program))
     (and rej
-         (or (not lispm-desktop-kernel--plan-rejected-opaque)
+         ;; Bound custom launcher rejections to 60s so upgraded wrapped targets recover.
+         (or (not (eq (car-safe rej) 'custom))
              (and (numberp lispm-desktop-kernel--plan-rejected-at)
                   (< (- (float-time) lispm-desktop-kernel--plan-rejected-at) 60.0)))
          (lispm-desktop-kernel--identity-still-matches-p rej program))))
@@ -1157,9 +1163,6 @@ so itself."
         (setq lispm-desktop-kernel--plan-rejected-program
               lispm-desktop-kernel--plan-launched-id
               lispm-desktop-kernel--plan-rejected-at (float-time)
-              lispm-desktop-kernel--plan-rejected-opaque
-              (lispm-desktop-kernel--opaque-inline-launcher-p
-               (or program (bound-and-true-p lispm-kernel-desktop-program)))
               lispm-desktop-kernel--plan-launched-rejected nil
               lispm-desktop-kernel--plan-launched-stderr ""))
       (lispm-desktop-kernel--cached-rejection-still-matches-p program))
@@ -1173,13 +1176,46 @@ so itself."
         (lispm-desktop-kernel--client-plan-value)
       (and val t))))
 
+(defun lispm-desktop-kernel--splice-env-s-plan (spec)
+  "Splice Plan IR env assignment into `env -S' SPEC without expanding vars."
+  (let ((i 0)
+        (len (length spec))
+        (insert-pos 0)
+        (done nil))
+    (while (and (< i len) (not done))
+      (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
+        (setq i (1+ i)))
+      (setq insert-pos i)
+      (cond
+       ((>= i len) (setq done t))
+       ((eq (aref spec i) ?-)
+        (let ((start i))
+          (while (and (< i len) (not (memq (aref spec i) '(?\s ?\t ?\n ?\r))))
+            (setq i (1+ i)))
+          (let ((tok (substring spec start i)))
+            (cond
+             ((equal tok "--")
+              (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
+                (setq i (1+ i)))
+              (setq insert-pos i done t))
+             ((member tok '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0"))
+              (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
+                (setq i (1+ i)))
+              (while (and (< i len) (not (memq (aref spec i) '(?\s ?\t ?\n ?\r))))
+                (setq i (1+ i))))))))
+       (t (setq done t))))
+    (concat (substring spec 0 insert-pos)
+            "LISPM_KERNEL_EXPERIMENTAL_PLAN=1 "
+            (substring spec insert-pos))))
+
 (defun lispm-desktop-kernel--inject-env-plan (program)
-  "Inject `LISPM_KERNEL_EXPERIMENTAL_PLAN=1' after `env' options in PROGRAM."
-  (let* ((prog (car program))
-         (rest (lispm-desktop-kernel--expand-env-args prog (cdr program)))
-         (opts-done nil)
-         (inserted nil)
-         (out (list prog)))
+  "Inject `LISPM_KERNEL_EXPERIMENTAL_PLAN=1' after `env' options in raw PROGRAM."
+  (let ((prog (car program))
+        (rest (copy-sequence (cdr program)))
+        (opts-done nil)
+        (inserted nil)
+        (out (list (car program))))
+    (ignore prog)
     (while rest
       (let ((a (pop rest)))
         (cond
@@ -1189,6 +1225,19 @@ so itself."
           (push "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" out)
           (setq inserted t)
           (push a out))
+         ((and (not opts-done) (member a '("-S" "--split-string")) rest (stringp (car rest)))
+          (push a out)
+          (push (lispm-desktop-kernel--splice-env-s-plan (pop rest)) out)
+          (setq inserted t))
+         ((and (not opts-done) (string-prefix-p "-S" a) (> (length a) 2))
+          (push (concat "-S" (lispm-desktop-kernel--splice-env-s-plan (substring a 2))) out)
+          (setq inserted t))
+         ((and (not opts-done) (string-prefix-p "--split-string=" a))
+          (push (concat "--split-string="
+                        (lispm-desktop-kernel--splice-env-s-plan
+                         (substring a (length "--split-string="))))
+                out)
+          (setq inserted t))
          ((and (not opts-done) (equal a "--"))
           (setq opts-done t)
           (push a out))
