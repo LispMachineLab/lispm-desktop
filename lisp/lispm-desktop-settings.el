@@ -2171,7 +2171,20 @@ LispM runs on, which LispM.app switches."
       (not lispm-desktop-kernel-experimental-plan))))
   (insert "\n")
   (lispm-desktop-settings--paragraph
-   (lispm-desktop-tr "Starts lispm-kernel with --experimental-plan for algebraic Plan IR, stamp caching, and opt-in agent wave scheduling.  Restarts the kernel if running."))
+   (lispm-desktop-tr "Starts lispm-kernel with --experimental-plan for algebraic Plan IR, stamp caching, and opt-in agent wave scheduling.  Takes effect when lispm-kernel starts or restarts."))
+  (pcase (lispm-desktop-kernel-experimental-plan-state)
+    ('env-forced
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "LISPM_KERNEL_EXPERIMENTAL_PLAN is set in the environment and keeps Plan IR enabled.")))
+    ('unsupported
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "Experimental Plan IR requires a newer lispm-kernel client.")))
+    ('restart-needed
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "Restart lispm-kernel to apply the Experimental Plan IR change."))))
   (insert "\n")
   (lispm-desktop-settings--kernel-status)
   (insert "\n")
