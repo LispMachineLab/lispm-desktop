@@ -11,8 +11,8 @@ LISPM_UI ?= ../lispm-ui
 # lispm-stickies, whose notes the desktop shows: bundled under builtin/stickies.
 LISPM_STICKIES ?= builtin/stickies
 # lispm-auth, whose store the desktop opens at the first start: under
-# lispm-kernel/runtime/auth by default, as lispm-desktop-deps.el looks for it.
-LISPM_AUTH ?= ../lispm-kernel/runtime/auth
+# lispm-auth by default, as lispm-desktop-deps.el looks for it.
+LISPM_AUTH ?= ../lispm-auth
 # lispm-kernel/lisp, which provides runtime primitives (lispm-exec,
 # lispm-local-http, lispm-websocket) and the kernel client.
 LISPM_KERNEL ?= ../lispm-kernel/lisp

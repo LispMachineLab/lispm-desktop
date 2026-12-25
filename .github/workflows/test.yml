@@ -31,6 +31,10 @@ jobs:
           path: .deps/lispm-kernel
       - uses: actions/checkout@v7
         with:
+          repository: LispMachineLab/lispm-auth
+          path: .deps/lispm-auth
+      - uses: actions/checkout@v7
+        with:
           repository: LispMachineLab/lispm-agent
           path: .deps/lispm-agent
       - uses: actions/checkout@v7
@@ -47,7 +51,7 @@ jobs:
           LISPM_KERNEL=.deps/lispm-kernel/lisp
           LISPM_BROWSER=.deps/lispm-browser/lisp
           LISPM_AGENT=.deps/lispm-agent/lisp
-          LISPM_AUTH=.deps/lispm-kernel/runtime/auth
+          LISPM_AUTH=.deps/lispm-auth
           LISPM_STICKIES=builtin/stickies
 
   terminal-module:

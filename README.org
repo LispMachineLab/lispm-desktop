@@ -20,7 +20,9 @@ these views in the session area and handles sidebar hit regions.
 | [[https://github.com/LispMachineLab/lispm][lispm]]           | top-level umbrella and release manifest (=components.eld=)        |
 | [[https://github.com/LispMachineLab/lispm-agent][lispm-agent]]     | AI agents inside Emacs                                            |
 | *lispm-desktop* | Emacs as a classic-style desktop, set up as a workspace for agents (this repository) |
-| [[https://github.com/LispMachineLab/lispm-kernel][lispm-kernel]]    | Common Lisp (SBCL) runtime kernel, =lispm-exec=, HTTP/WS, auth, and security |
+| [[https://github.com/LispMachineLab/lispm-kernel][lispm-kernel]]    | Common Lisp (SBCL) runtime kernel, =lispm-exec=, HTTP, and WebSocket |
+| [[https://github.com/LispMachineLab/lispm-auth][lispm-auth]]      | encrypted key store for LispM                                     |
+| [[https://github.com/LispMachineLab/lispm-security][lispm-security]]  | static analysis, tool pinning, and OSV security checks for LispM  |
 | [[https://github.com/LispMachineLab/lispm-ui][lispm-ui]]        | pure UI & SDK layer (controls, forms, looks, =lispm-kit=, =lispm-prebuilt=) |
 | [[https://github.com/LispMachineLab/lispm-browser][lispm-browser]]   | a WebKit browser in Emacs, with keyboard hints and Chrome extensions |
 | [[https://github.com/LispMachineLab/lispm-store][lispm-store]]     | the catalog LispM Desktop's App Store installs from               |
@@ -314,7 +316,7 @@ its output in =*Service: NAME*=.
 ** Security
 
 LispM keeps the keys its agents use encrypted under one password, and asks for it when it starts
-(LispM Auth, [[https://github.com/LispMachineLab/lispm-kernel/tree/main/runtime/auth][lispm-kernel/runtime/auth]]).  The Security control panel says how the
+(LispM Auth, [[https://github.com/LispMachineLab/lispm-auth][lispm-auth]]).  The Security control panel says how the
 password stands, sets it the first time, changes it, locks the store now, and says whether the
 Desktop asks for the password when it starts; the Desktop asks by default, and the panel revokes
 that.  LispM itself always asks, and the panel cannot revoke it.
