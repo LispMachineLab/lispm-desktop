@@ -1040,7 +1040,11 @@ Preserves JSON key declaration order, array fallbacks, and `*` specificity."
         (sub (or subpath ".")))
     (cond
      ((> d 6) nil)
-     ((stringp val) (and (equal sub ".") val))
+     ((stringp val)
+      (and (equal sub ".")
+           (string-prefix-p "./" val)
+           (not (string-match-p "/\\.\\.\\(?:/\\|\\'\\)" val))
+           val))
      ((vectorp val)
       (let ((i 0) (n (length val)) (hit nil))
         (while (and (< i n) (null hit))
@@ -1268,6 +1272,60 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
             (push (apply #'string (nreverse buf)) tokens))))
       (nreverse tokens))))
 
+(defun lispm-desktop-kernel--fingerprint-node-options (node-options dir conditions)
+  "Return fingerprinted preload and env-file dependencies from NODE-OPTIONS."
+  (let ((rest (lispm-desktop-kernel--split-node-options node-options))
+        (deps '()))
+    (while rest
+      (let* ((a (pop rest))
+             (k (and (stringp a) (lispm-desktop-kernel--interp-option-kind "node" a))))
+        (cond
+         ((eq k 'load)
+          (when-let* ((operand (pop rest)))
+            (let ((resolved (lispm-desktop-kernel--resolve-node-preload
+                             operand dir
+                             (member a '("--import" "--loader" "--experimental-loader"))
+                             conditions)))
+              (push (if resolved
+                        (lispm-desktop-kernel--fingerprint-file operand resolved)
+                      operand)
+                    deps))))
+         ((eq k 'load-attached)
+          (let* ((eq-pos (string-search "=" a))
+                 (operand (and eq-pos (substring a (1+ eq-pos))))
+                 (resolved (lispm-desktop-kernel--resolve-node-preload
+                            operand dir
+                            (or (string-prefix-p "--import=" a)
+                                (string-prefix-p "--loader=" a)
+                                (string-prefix-p "--experimental-loader=" a))
+                            conditions)))
+            (push (if resolved
+                      (lispm-desktop-kernel--fingerprint-file a resolved)
+                    a)
+                  deps)))
+         ((eq k 'env-file)
+          (when-let* ((operand (pop rest)))
+            (let ((direct (and (stringp operand) (> (length operand) 0)
+                               (not (file-remote-p operand))
+                               (lispm-desktop-kernel--resolve-local-path operand dir))))
+              (push (if (and direct (file-regular-p direct) (file-readable-p direct))
+                        (lispm-desktop-kernel--fingerprint-file operand direct)
+                      (list 'missing-file operand direct))
+                    deps))))
+         ((eq k 'env-file-attached)
+          (let* ((eq-pos (string-search "=" a))
+                 (operand (and eq-pos (substring a (1+ eq-pos))))
+                 (direct (and (stringp operand) (> (length operand) 0)
+                              (not (file-remote-p operand))
+                              (lispm-desktop-kernel--resolve-local-path operand dir))))
+            (push (if (and direct (file-regular-p direct) (file-readable-p direct))
+                      (lispm-desktop-kernel--fingerprint-file a direct)
+                    (list 'missing-file a direct))
+                  deps)))
+         ((memq k '(inline node-cond value))
+          (pop rest)))))
+    (nreverse deps)))
+
 (defun lispm-desktop-kernel--prescan-node-conditions (args &optional node-options)
   "Return Node export conditions from NODE-OPTIONS and ARGS (with `node-addons')."
   (let ((no-addons nil)
@@ -1393,7 +1451,10 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
             emacs-cmd-dir default-directory))
     (when (equal interp-name "node")
       (setq node-conditions
-            (lispm-desktop-kernel--prescan-node-conditions rest child-node-options)))
+            (lispm-desktop-kernel--prescan-node-conditions rest child-node-options))
+      (when-let* ((nopts (lispm-desktop-kernel--fingerprint-node-options
+                          child-node-options default-directory node-conditions)))
+        (push (cons 'node-options nopts) out)))
     (while rest
       (let ((arg (pop rest)))
         (cond
@@ -1460,6 +1521,10 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                (member arg '("-uHOME" "--unset=HOME")))
           (push "HOME" env-stage-unsets)
           (push arg out))
+         ((and env-wrapper-p (not env-opts-done)
+               (member arg '("-uNODE_OPTIONS" "--unset=NODE_OPTIONS")))
+          (push "NODE_OPTIONS" env-stage-unsets)
+          (push arg out))
          ((and env-wrapper-p (not env-opts-done) (equal arg "--env0-from"))
           (push arg out)
           (when rest
@@ -1499,7 +1564,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
           (let* ((eq-pos (string-search "=" arg))
                  (k (substring arg 0 eq-pos))
                  (v (substring arg (1+ eq-pos))))
-            (when (member k '("PATH" "EMACSLOADPATH" "HOME"))
+            (when (member k '("PATH" "EMACSLOADPATH" "NODE_OPTIONS" "HOME"))
               (push (cons k v) env-stage-assigns)))
           (push (cons 'env-assign (secure-hash 'sha256 arg)) out))
          ;; Child command after `env' options/assignments (including after `--').
@@ -1533,7 +1598,10 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                 (when (equal canon "node")
                   (setq node-conditions
                         (lispm-desktop-kernel--prescan-node-conditions
-                         rest child-node-options)))))
+                         rest child-node-options))
+                  (when-let* ((nopts (lispm-desktop-kernel--fingerprint-node-options
+                                      child-node-options default-directory node-conditions)))
+                    (push (cons 'node-options nopts) out)))))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
                            (file-regular-p resolved)
@@ -2645,6 +2713,8 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
 (add-variable-watcher 'lispm-desktop-kernel-experimental-plan
                       #'lispm-desktop-kernel--plan-pref-changed)
 (add-variable-watcher 'lispm-kernel-experimental-plan
+                      #'lispm-desktop-kernel--plan-pref-changed)
+(add-variable-watcher 'lispm-kernel-desktop-program
                       #'lispm-desktop-kernel--plan-pref-changed)
 
 (defun lispm-desktop-kernel--changed (_symbol value operation _where)

@@ -2748,7 +2748,26 @@ kept; with none of its panels showing here, leave it empty."
            (panels (lispm-desktop-settings--panels lispm-desktop-settings--category))
            (panel (or (assq lispm-desktop-settings--panel panels) (car panels))))
       (setq lispm-desktop-settings--panel (car panel))
-      (let ((control (lispm-desktop-settings--control-index)))
+      (let* ((control (lispm-desktop-settings--control-index))
+             (focus-label
+              (when-let* ((btn (and control (button-at (point)))))
+                (or (button-get btn 'lispm-ui-label)
+                    (buffer-substring-no-properties (button-start btn) (button-end btn)))))
+             (focus-occ
+              (when (and (stringp focus-label) (> (length focus-label) 0))
+                (let ((here (button-start (button-at (point))))
+                      (count 0))
+                  (save-excursion
+                    (goto-char (point-min))
+                    (let ((b (next-button (point) t)))
+                      (while (and b (< (button-start b) here))
+                        (let ((lbl (or (button-get b 'lispm-ui-label)
+                                       (buffer-substring-no-properties
+                                        (button-start b) (button-end b)))))
+                          (when (equal lbl focus-label)
+                            (setq count (1+ count))))
+                        (setq b (next-button b)))))
+                  count))))
         (erase-buffer)
         (when panel
           (insert (propertize " " 'display '(space :height (10))) "\n")
@@ -2756,8 +2775,25 @@ kept; with none of its panels showing here, leave it empty."
           (lispm-desktop-settings--frame-groups))
         (goto-char (point-min))
         (if control
-            ;; The keyboard stays on the control it was on.
-            (dotimes (_ (1+ control)) (forward-button 1 nil nil t))
+            ;; The keyboard stays on the control it was on, even if sibling controls appear or disappear.
+            (let ((matched nil))
+              (when (and (stringp focus-label) (> (length focus-label) 0))
+                (save-excursion
+                  (goto-char (point-min))
+                  (let ((seen 0)
+                        (b (next-button (point) t)))
+                    (while (and b (not matched))
+                      (let ((lbl (or (button-get b 'lispm-ui-label)
+                                     (buffer-substring-no-properties
+                                      (button-start b) (button-end b)))))
+                        (when (equal lbl focus-label)
+                          (if (= seen focus-occ)
+                              (setq matched (button-start b))
+                            (setq seen (1+ seen)))))
+                      (setq b (next-button b))))))
+              (if matched
+                  (goto-char matched)
+                (dotimes (_ (1+ control)) (forward-button 1 nil nil t))))
           (forward-line (1- line))))
       (setq lispm-ui-focus nil)
       (lispm-ui-show-focus)
