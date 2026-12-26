@@ -892,12 +892,13 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
   "Lisp/Elisp interpreter basenames whose script and load files are fingerprinted.")
 
 (defun lispm-desktop-kernel--canonical-interpreter (name)
-  "Normalize Lisp/Elisp interpreter basename NAME (e.g. versioned Emacs), or nil."
+  "Normalize Lisp/Elisp interpreter basename NAME (e.g. macOS Emacs), or nil."
   (when (stringp name)
-    (let ((case-fold-search nil))
+    (let ((case-fold-search nil)
+          (low (downcase name)))
       (cond
-       ((member name lispm-desktop-kernel--interpreters) name)
-       ((string-match-p "\\`emacs-[0-9]+\\(?:\\.[0-9]+\\)*\\'" name) "emacs")))))
+       ((member low lispm-desktop-kernel--interpreters) low)
+       ((string-match-p "\\`emacs-[0-9]+\\(?:\\.[0-9]+\\)*\\'" low) "emacs")))))
 
 (defun lispm-desktop-kernel--interp-option-kind (interp arg)
   "Classify option ARG for Lisp/Elisp INTERP as `script', `load', or `value'."
@@ -1862,7 +1863,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
     (setq lispm-desktop-kernel--plan-unmanaged-rt nil
           lispm-desktop-kernel--plan-unmanaged-prev-rt nil
           lispm-desktop-kernel--plan-unmanaged-pending nil
-          lispm-desktop-kernel--plan-unmanaged-id nil)))
+          lispm-desktop-kernel--plan-unmanaged-id nil))
+  (lispm-desktop-kernel--schedule-settings-refresh))
 
 (defun lispm-desktop-kernel--install-start-hook ()
   "Install Desktop's managed launch wrapper via public hook on capable clients."
@@ -2068,6 +2070,21 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
              (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe))
          t)))
 
+(defconst lispm-desktop-kernel--gnu-env-long-options
+  '("--ignore-environment" "--unset" "--chdir" "--argv0" "--env0-from"
+    "--split-string" "--null" "--debug" "--block-signal" "--default-signal"
+    "--ignore-signal" "--list-signal-handling" "--help" "--version")
+  "Known GNU `env' long options for unambiguous prefix canonicalization.")
+
+(defun lispm-desktop-kernel--canonical-gnu-env-opt (opt)
+  "Return canonical GNU `env' long option for unambiguous prefix OPT, or nil."
+  (when (and (stringp opt) (string-prefix-p "--" opt) (> (length opt) 2))
+    (let ((matches (cl-remove-if-not
+                    (lambda (cand) (string-prefix-p opt cand))
+                    lispm-desktop-kernel--gnu-env-long-options)))
+      (when (= (length matches) 1)
+        (car matches)))))
+
 (defun lispm-desktop-kernel--env-experimental-plan-p (&optional program)
   "Return non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' enables Plan IR."
   (let ((cmd (or program (bound-and-true-p lispm-kernel-desktop-program)))
@@ -2106,58 +2123,73 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
                       stage-assign-seen nil
                       stage-assign-val nil
                       stage-next-cwd nil))))
-        (while (and rest (not done))
-          (let ((arg (pop rest)))
-            (cond
-             ((not (stringp arg)) (setq done t))
-             ((and (not opts-done) (equal arg "--"))
-              (setq opts-done t))
-             ((or (equal arg "-")
-                  (and (not opts-done) (member arg '("-i" "--ignore-environment"))))
-              (setq stage-clear t))
-             ((and (not opts-done) (member arg '("-u" "--unset")))
-              (when (equal (pop rest) "LISPM_KERNEL_EXPERIMENTAL_PLAN")
-                (setq stage-unset-plan t)))
-             ((and (not opts-done) (equal arg "--env0-from"))
-              (let ((file (pop rest)))
-                (when (stringp file) (push file stage-env0-files))))
-             ((and (not opts-done) (string-prefix-p "--env0-from=" arg))
-              (push (substring arg (length "--env0-from=")) stage-env0-files))
-             ((and (not opts-done) (member arg '("-C" "--chdir")))
-              (let ((dir (pop rest)))
-                (when (and (stringp dir) (> (length dir) 0) (not (file-remote-p dir)))
+        (let ((inconclusive nil))
+          (while (and rest (not done))
+            (let* ((arg (pop rest))
+                   (long-p (and (not opts-done) (stringp arg)
+                                (string-prefix-p "--" arg) (> (length arg) 2)))
+                   (eq-pos (and long-p (string-search "=" arg)))
+                   (long-name (and long-p (if eq-pos (substring arg 0 eq-pos) arg)))
+                   (long-val (and eq-pos (substring arg (1+ eq-pos))))
+                   (canon-long (and long-name
+                                    (lispm-desktop-kernel--canonical-gnu-env-opt long-name))))
+              (cond
+               ((not (stringp arg)) (setq done t))
+               ((and (not opts-done) (equal arg "--"))
+                (setq opts-done t))
+               ((and long-p (null canon-long))
+                (setq inconclusive t done t))
+               ((or (equal arg "-")
+                    (and (not opts-done) (equal arg "-i"))
+                    (and (equal canon-long "--ignore-environment") (null long-val)))
+                (setq stage-clear t))
+               ((or (and (not opts-done) (equal arg "-u"))
+                    (and (equal canon-long "--unset") (null long-val)))
+                (when (equal (pop rest) "LISPM_KERNEL_EXPERIMENTAL_PLAN")
+                  (setq stage-unset-plan t)))
+               ((and (equal canon-long "--unset") long-val)
+                (when (equal long-val "LISPM_KERNEL_EXPERIMENTAL_PLAN")
+                  (setq stage-unset-plan t)))
+               ((and (equal canon-long "--env0-from") (null long-val))
+                (let ((file (pop rest)))
+                  (when (stringp file) (push file stage-env0-files))))
+               ((and (equal canon-long "--env0-from") long-val)
+                (push long-val stage-env0-files))
+               ((or (and (not opts-done) (equal arg "-C"))
+                    (and (equal canon-long "--chdir") (null long-val)))
+                (let ((dir (pop rest)))
+                  (when (and (stringp dir) (> (length dir) 0) (not (file-remote-p dir)))
+                    (setq stage-next-cwd
+                          (lispm-desktop-kernel--resolve-local-path
+                           dir (or stage-next-cwd stage-cwd))))))
+               ((and (equal canon-long "--chdir") long-val)
+                (when (and (> (length long-val) 0) (not (file-remote-p long-val)))
                   (setq stage-next-cwd
                         (lispm-desktop-kernel--resolve-local-path
-                         dir (or stage-next-cwd stage-cwd))))))
-             ((and (not opts-done) (string-prefix-p "--chdir=" arg))
-              (let ((dir (substring arg (length "--chdir="))))
-                (when (and (> (length dir) 0) (not (file-remote-p dir)))
-                  (setq stage-next-cwd
-                        (lispm-desktop-kernel--resolve-local-path
-                         dir (or stage-next-cwd stage-cwd))))))
-             ((and (not opts-done) (string-prefix-p "-C" arg) (> (length arg) 2))
-              (let ((dir (substring arg 2)))
-                (when (not (file-remote-p dir))
-                  (setq stage-next-cwd
-                        (lispm-desktop-kernel--resolve-local-path
-                         dir (or stage-next-cwd stage-cwd))))))
-             ((and (not opts-done)
-                   (member arg '("-P" "-a" "--argv0" "-L" "-U")))
-              (pop rest))
-             ((and (not opts-done)
-                   (member arg '("-uLISPM_KERNEL_EXPERIMENTAL_PLAN"
-                                 "--unset=LISPM_KERNEL_EXPERIMENTAL_PLAN")))
-              (setq stage-unset-plan t))
-             ((string-prefix-p "LISPM_KERNEL_EXPERIMENTAL_PLAN=" arg)
-              (setq stage-assign-seen t
-                    stage-assign-val (substring arg (length "LISPM_KERNEL_EXPERIMENTAL_PLAN="))))
-             ((string-match-p "=" arg) nil)
-             ((and (not opts-done) (string-prefix-p "-" arg)) nil)
-             ((lispm-desktop-kernel--env-program-p arg)
-              (funcall flush-stage)
-              (setq opts-done nil))
-             (t (setq done t)))))
-        (funcall flush-stage)))
+                         long-val (or stage-next-cwd stage-cwd)))))
+               ((and (not opts-done) (string-prefix-p "-C" arg) (> (length arg) 2))
+                (let ((dir (substring arg 2)))
+                  (when (not (file-remote-p dir))
+                    (setq stage-next-cwd
+                          (lispm-desktop-kernel--resolve-local-path
+                           dir (or stage-next-cwd stage-cwd))))))
+               ((or (and (not opts-done) (member arg '("-P" "-a" "-L" "-U")))
+                    (and (equal canon-long "--argv0") (null long-val)))
+                (pop rest))
+               ((and (not opts-done) (equal arg "-uLISPM_KERNEL_EXPERIMENTAL_PLAN"))
+                (setq stage-unset-plan t))
+               ((string-prefix-p "LISPM_KERNEL_EXPERIMENTAL_PLAN=" arg)
+                (setq stage-assign-seen t
+                      stage-assign-val (substring arg (length "LISPM_KERNEL_EXPERIMENTAL_PLAN="))))
+               ((string-match-p "=" arg) nil)
+               ((and (not opts-done) (string-prefix-p "-" arg)) nil)
+               ((lispm-desktop-kernel--env-program-p arg)
+                (funcall flush-stage)
+                (setq opts-done nil))
+               (t (setq done t)))))
+          (if inconclusive
+              (setq override-seen t override-val nil)
+            (funcall flush-stage)))))
     (let ((raw (if override-seen
                    override-val
                  (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN"))))
