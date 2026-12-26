@@ -2779,20 +2779,28 @@ kept; with none of its panels showing here, leave it empty."
         (if control
             ;; The keyboard stays on the control it was on, even if sibling controls appear or disappear.
             (let ((matched nil))
-              (when (and (stringp focus-label) (> (length focus-label) 0))
-                (save-excursion
-                  (goto-char (point-min))
-                  (let ((seen 0)
-                        (b (next-button (point) t)))
-                    (while (and b (not matched))
-                      (let ((lbl (or (button-get b 'lispm-ui-label)
-                                     (buffer-substring-no-properties
-                                      (button-start b) (button-end b)))))
-                        (when (equal lbl focus-label)
-                          (if (= seen focus-occ)
-                              (setq matched (button-start b))
-                            (setq seen (1+ seen)))))
-                      (setq b (next-button b))))))
+              (let ((find-label
+                     (lambda (target target-occ)
+                       (let ((found nil)
+                             (seen 0)
+                             (b (next-button (point-min) t)))
+                         (while (and b (not found))
+                           (let ((lbl (or (button-get b 'lispm-ui-label)
+                                          (buffer-substring-no-properties
+                                           (button-start b) (button-end b)))))
+                             (when (equal lbl target)
+                               (if (= seen target-occ)
+                                   (setq found (button-start b))
+                                 (setq seen (1+ seen)))))
+                           (setq b (next-button b)))
+                         found))))
+                (when (and (stringp focus-label) (> (length focus-label) 0))
+                  (setq matched (funcall find-label focus-label focus-occ))
+                  (when (and (not matched)
+                             (equal focus-label (lispm-desktop-tr "Follow lispm-kernel Default")))
+                    (setq matched (funcall find-label
+                                           (lispm-desktop-tr "Experimental: Algebraic Plan IR")
+                                           0)))))
               (if matched
                   (goto-char matched)
                 (dotimes (_ (1+ control)) (forward-button 1 nil nil t))))

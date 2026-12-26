@@ -611,10 +611,12 @@ When ALL-VARS is nil, cache only `lispm-desktop-kernel--env0-tracked-keys'."
                             (insert-file-contents-literally path)
                             (dolist (entry (split-string (buffer-string) "\0" t))
                               (when-let* ((eq-pos (string-search "=" entry)))
-                                (let ((k (substring entry 0 eq-pos)))
+                                (let* ((cs (or locale-coding-system 'utf-8))
+                                       (k (decode-coding-string (substring entry 0 eq-pos) cs)))
                                   (when (or all-vars
                                             (member k lispm-desktop-kernel--env0-tracked-keys))
-                                    (push (cons k (substring entry (1+ eq-pos)))
+                                    (push (cons k (decode-coding-string
+                                                   (substring entry (1+ eq-pos)) cs))
                                           out))))))
                           (nreverse out)))))
             (when (and (not all-vars) stamp lispm-desktop-kernel--env0-cache)
