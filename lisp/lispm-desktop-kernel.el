@@ -648,6 +648,21 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
 (defvar lispm-desktop-kernel--expand-env-cache nil
   "Optional operation-scoped hash table caching expanded `env' argument lists.")
 
+(defconst lispm-desktop-kernel--gnu-env-long-options
+  '("--ignore-environment" "--unset" "--chdir" "--argv0" "--env0-from"
+    "--split-string" "--null" "--debug" "--block-signal" "--default-signal"
+    "--ignore-signal" "--list-signal-handling" "--help" "--version")
+  "Known GNU `env' long options for unambiguous prefix canonicalization.")
+
+(defun lispm-desktop-kernel--canonical-gnu-env-opt (opt)
+  "Return canonical GNU `env' long option for unambiguous prefix OPT, or nil."
+  (when (and (stringp opt) (string-prefix-p "--" opt) (> (length opt) 2))
+    (let ((matches (cl-remove-if-not
+                    (lambda (cand) (string-prefix-p opt cand))
+                    lispm-desktop-kernel--gnu-env-long-options)))
+      (when (= (length matches) 1)
+        (car matches)))))
+
 (defun lispm-desktop-kernel--expand-env-args (prog args)
   "Expand `env -S' / `--split-string' operands in ARGS when PROG is `env'/`genv'."
   (if (not (lispm-desktop-kernel--env-program-p prog))
@@ -726,7 +741,17 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                       stage-next-cwd nil)))
              (out '()))
         (while rest
-          (let ((arg (pop rest)))
+          (let* ((raw-arg (pop rest))
+                 (long-p (and (not opts-done) (stringp raw-arg)
+                              (string-prefix-p "--" raw-arg) (> (length raw-arg) 2)))
+                 (long-eq (and long-p (string-search "=" raw-arg)))
+                 (long-name (and long-p (if long-eq (substring raw-arg 0 long-eq) raw-arg)))
+                 (long-val (and long-eq (substring raw-arg (1+ long-eq))))
+                 (canon-long (and long-name
+                                  (lispm-desktop-kernel--canonical-gnu-env-opt long-name)))
+                 (arg (if canon-long
+                          (if long-val (concat canon-long "=" long-val) canon-long)
+                        raw-arg)))
             (cond
              ((not (stringp arg))
               (push arg out))
@@ -2070,21 +2095,6 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
              (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe))
          t)))
 
-(defconst lispm-desktop-kernel--gnu-env-long-options
-  '("--ignore-environment" "--unset" "--chdir" "--argv0" "--env0-from"
-    "--split-string" "--null" "--debug" "--block-signal" "--default-signal"
-    "--ignore-signal" "--list-signal-handling" "--help" "--version")
-  "Known GNU `env' long options for unambiguous prefix canonicalization.")
-
-(defun lispm-desktop-kernel--canonical-gnu-env-opt (opt)
-  "Return canonical GNU `env' long option for unambiguous prefix OPT, or nil."
-  (when (and (stringp opt) (string-prefix-p "--" opt) (> (length opt) 2))
-    (let ((matches (cl-remove-if-not
-                    (lambda (cand) (string-prefix-p opt cand))
-                    lispm-desktop-kernel--gnu-env-long-options)))
-      (when (= (length matches) 1)
-        (car matches)))))
-
 (defun lispm-desktop-kernel--env-experimental-plan-p (&optional program)
   "Return non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' enables Plan IR."
   (let ((cmd (or program (bound-and-true-p lispm-kernel-desktop-program)))
@@ -2206,6 +2216,16 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
     (let ((left (- 60.0 (- (float-time) lispm-desktop-kernel--plan-rejected-at))))
       (and (> left 0.0) left))))
 
+(defun lispm-desktop-kernel--legacy-native-can-deliver-p (program)
+  "Return non-nil when a legacy native client can deliver Plan IR to PROGRAM."
+  (or (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
+      (not (consp program))
+      (let ((unwrapped (lispm-desktop-kernel--unwrap-env-command program)))
+        (and (consp unwrapped)
+             (stringp (car unwrapped))
+             (lispm-desktop-kernel--direct-kernel-basename-p
+              (file-name-nondirectory (car unwrapped)))))))
+
 (defun lispm-desktop-kernel-experimental-plan-state ()
   "Return current status of experimental Plan IR for Control Panels.
 Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
@@ -2250,8 +2270,8 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                          (not (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                                    lispm-desktop-kernel--plan-unmanaged-cmd-flag)))
                     (and want native-ok (lispm-desktop-kernel--client-plan-value)
-                         (or (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
-                             (not (consp (bound-and-true-p lispm-kernel-desktop-program))))
+                         (lispm-desktop-kernel--legacy-native-can-deliver-p
+                          (bound-and-true-p lispm-kernel-desktop-program))
                          (not (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                                    lispm-desktop-kernel--plan-unmanaged-want)))))))
       (cond
@@ -2296,8 +2316,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                 (and native-ok
                      (or env-forced
                          cmd-forced
-                         (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
-                         (not (consp prog))))))
+                         (lispm-desktop-kernel--legacy-native-can-deliver-p prog)))))
           (cond
            ((not delivered) 'unsupported)
            ((lispm-desktop-kernel--identity-still-matches-p
@@ -2393,8 +2412,8 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
      ((and hello (not (eq (and (or want cmd-forced) t) rt-has-plan)))
       (if (and want (not rt-has-plan) (not api-ok)
                (not env-forced) (not cmd-forced)
-               (consp (bound-and-true-p lispm-kernel-desktop-program))
-               (not (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)))
+               (not (lispm-desktop-kernel--legacy-native-can-deliver-p
+                     (bound-and-true-p lispm-kernel-desktop-program))))
           'unsupported
         'restart-needed))
      (rt-has-plan 'active)
