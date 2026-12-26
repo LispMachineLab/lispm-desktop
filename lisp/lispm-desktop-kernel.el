@@ -1126,6 +1126,8 @@ so itself."
            (lambda (_proc chunk)
              (when (and (eq rt lispm-desktop-kernel--plan-launched-rt)
                         (not lispm-desktop-kernel--plan-launched-rejected)
+                        (not (and (fboundp 'lispm-kernel-runtime-hello)
+                                  (lispm-kernel-runtime-hello rt)))
                         (stringp chunk))
                (let ((window (concat lispm-desktop-kernel--plan-launched-stderr chunk)))
                  (if (lispm-desktop-kernel--stderr-rejects-plan-p window)
@@ -1324,7 +1326,12 @@ modes off."
     (when (lispm-desktop-kernel--on-p)
       (funcall (lispm-desktop-kernel--mode) -1))
     (lispm-desktop-kernel--remove-start-hook)
-    (lispm-desktop-kernel--clock-off)))
+    (lispm-desktop-kernel--clock-off)
+    ;; Release stopped runtime references while preserving any cached rejection identity.
+    (setq lispm-desktop-kernel--plan-launched-rt nil
+          lispm-desktop-kernel--plan-observed-rt nil
+          lispm-desktop-kernel--plan-observed-state nil
+          lispm-desktop-kernel--plan-launched-stderr "")))
 
 (defun lispm-desktop-kernel-restart ()
   "Start lispm-kernel again at once, or try again to turn it on."
@@ -1436,6 +1443,14 @@ modes off."
            (not (member (downcase raw) '("0" "false" "no" "off")))
            t))))
 
+(defun lispm-desktop-kernel-plan-rejection-expiry-seconds ()
+  "Return seconds until a retried custom-launcher rejection expires, or nil."
+  (when (and (eq (car-safe lispm-desktop-kernel--plan-rejected-program) 'custom)
+             lispm-desktop-kernel--plan-rejected-retried
+             (numberp lispm-desktop-kernel--plan-rejected-at))
+    (let ((left (- 60.0 (- (float-time) lispm-desktop-kernel--plan-rejected-at))))
+      (and (> left 0.0) left))))
+
 (defun lispm-desktop-kernel-experimental-plan-state ()
   "Return current status of experimental Plan IR for Control Panels.
 Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
@@ -1485,18 +1500,18 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
             'unsupported-program)
         'restart-needed))
      (env-forced 'env-forced)
-     ((and want hello (not rt-has-plan)
-           (eq rt lispm-desktop-kernel--plan-launched-rt)
-           lispm-desktop-kernel--plan-launched-inline
-           (lispm-desktop-kernel--identity-still-matches-p
-            lispm-desktop-kernel--plan-launched-id))
-      'launcher-blocked)
      ((and (or want cmd-forced) hello (not rt-has-plan)
            (eq rt lispm-desktop-kernel--plan-launched-rt)
            lispm-desktop-kernel--plan-launched-cmd-flag
            (lispm-desktop-kernel--identity-still-matches-p
             lispm-desktop-kernel--plan-launched-id))
       'unsupported-program)
+     ((and want hello (not rt-has-plan)
+           (eq rt lispm-desktop-kernel--plan-launched-rt)
+           lispm-desktop-kernel--plan-launched-inline
+           (lispm-desktop-kernel--identity-still-matches-p
+            lispm-desktop-kernel--plan-launched-id))
+      'launcher-blocked)
      ((and (not want) cmd-forced (or (null hello) rt-has-plan)) 'command-forced)
      ((and (not want) hello rt-has-plan
            (eq rt lispm-desktop-kernel--plan-launched-rt)
