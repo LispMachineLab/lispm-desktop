@@ -586,9 +586,6 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 (defvar lispm-desktop-kernel--env0-cache (make-hash-table :test #'equal)
   "Metadata-validated cache mapping `--env0-from' paths to `(STAMP . ENTRIES)'.")
 
-(defvar lispm-desktop-kernel--env0-var-cache (make-hash-table :test #'equal)
-  "Metadata-validated cache mapping `(PATH VAR FIRST-WINS)' to `(STAMP . HIT)'.")
-
 (defun lispm-desktop-kernel--env0-file-entries (file cwd &optional all-vars)
   "Return `(KEY . VALUE)' entries from NUL-delimited FILE under CWD.
 When ALL-VARS is nil, cache only `lispm-desktop-kernel--env0-tracked-keys'."
@@ -688,36 +685,14 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                                  (need-all (not (member var lispm-desktop-kernel--env0-tracked-keys)))
                                  (hit
                                   (if need-all
-                                      (let* ((resolved (and (stringp f) (> (length f) 0)
-                                                            (not (file-remote-p f))
-                                                            (lispm-desktop-kernel--resolve-local-path f c)))
-                                             (attrs (and resolved (not (file-remote-p resolved))
-                                                         (file-regular-p resolved)
-                                                         (file-readable-p resolved)
-                                                         (file-attributes resolved)))
-                                             (stamp (and attrs
-                                                         (list (file-attribute-modification-time attrs)
-                                                               (file-attribute-status-change-time attrs)
-                                                               (file-attribute-size attrs)
-                                                               (file-attribute-file-identifier attrs))))
-                                             (vk (and stamp (list resolved var (nth 3 entry))))
-                                             (vcached (and vk (hash-table-p lispm-desktop-kernel--env0-var-cache)
-                                                           (gethash vk lispm-desktop-kernel--env0-var-cache))))
-                                        (if (and vcached (equal (car vcached) stamp))
-                                            (cdr vcached)
-                                          (let* ((ck (cons f c))
-                                                 (cached (gethash ck expansion-env0-cache 'miss))
-                                                 (entries (if (not (eq cached 'miss))
-                                                              cached
-                                                            (puthash ck (lispm-desktop-kernel--env0-file-entries f c t)
-                                                                     expansion-env0-cache)))
-                                                 (res (lispm-desktop-kernel--env0-entries-lookup
-                                                       entries var (nth 3 entry))))
-                                            (when (and vk (hash-table-p lispm-desktop-kernel--env0-var-cache))
-                                              (when (>= (hash-table-count lispm-desktop-kernel--env0-var-cache) 32)
-                                                (clrhash lispm-desktop-kernel--env0-var-cache))
-                                              (puthash vk (cons stamp res) lispm-desktop-kernel--env0-var-cache))
-                                            res)))
+                                      (let* ((ck (cons f c))
+                                             (cached (gethash ck expansion-env0-cache 'miss))
+                                             (entries (if (not (eq cached 'miss))
+                                                          cached
+                                                        (puthash ck (lispm-desktop-kernel--env0-file-entries f c t)
+                                                                 expansion-env0-cache))))
+                                        (lispm-desktop-kernel--env0-entries-lookup
+                                         entries var (nth 3 entry)))
                                     (lispm-desktop-kernel--env0-entries-lookup
                                      (lispm-desktop-kernel--env0-file-entries f c nil)
                                      var (nth 3 entry)))))
@@ -1369,9 +1344,16 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                         (file-name-as-directory path)
                       (file-name-directory path))))))
          ;; For non-Lisp launchers, fingerprint only an immediate first positional local script
-         ;; (stop before any `-...' option flag so option operands like `--log-file /tmp/x' are never fingerprinted).
+         ;; (allow a `--' option terminator, but stop before any other `-...' option flag so
+         ;; option operands like `--log-file /tmp/x' are never fingerprinted).
          ((and (or (not env-wrapper-p) env-cmd-seen)
-               (not interp-name) (not interp-script-seen) (stringp arg) (> (length arg) 0)
+               (not interp-name) (not interp-script-seen) (not interp-opts-done)
+               (equal arg "--"))
+          (setq interp-opts-done t)
+          (push arg out))
+         ((and (or (not env-wrapper-p) env-cmd-seen)
+               (not interp-name) (not interp-script-seen) (not interp-opts-done)
+               (stringp arg) (> (length arg) 0)
                (string-prefix-p "-" arg))
           (setq interp-script-seen t)
           (push arg out))
@@ -1867,14 +1849,17 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
       (lispm-desktop-kernel--schedule-unmanaged-sync))))
 
 (defun lispm-desktop-kernel--note-unmanaged-stop ()
-  "Reset legacy unmanaged stderr boundary when the kernel stops."
+  "Release runtime observers and reset stop-scoped state when the kernel stops."
+  (lispm-desktop-kernel--detach-runtime-observers)
+  (when (hash-table-p lispm-desktop-kernel--env0-cache)
+    (clrhash lispm-desktop-kernel--env0-cache))
+  (setq lispm-desktop-kernel--plan-launched-rt nil
+        lispm-desktop-kernel--plan-observed-rt nil
+        lispm-desktop-kernel--plan-observed-state nil
+        lispm-desktop-kernel--plan-launched-stderr "")
   (unless (lispm-desktop-kernel--client-plan-api-p)
     (lispm-desktop-kernel--set-unmanaged-stderr-mark)
-    (when (hash-table-p lispm-desktop-kernel--env0-cache)
-    (clrhash lispm-desktop-kernel--env0-cache))
-  (when (hash-table-p lispm-desktop-kernel--env0-var-cache)
-    (clrhash lispm-desktop-kernel--env0-var-cache))
-  (setq lispm-desktop-kernel--plan-unmanaged-rt nil
+    (setq lispm-desktop-kernel--plan-unmanaged-rt nil
           lispm-desktop-kernel--plan-unmanaged-prev-rt nil
           lispm-desktop-kernel--plan-unmanaged-pending nil
           lispm-desktop-kernel--plan-unmanaged-id nil)))
@@ -1911,8 +1896,6 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                  #'lispm-desktop-kernel--note-unmanaged-restart))
   (when (hash-table-p lispm-desktop-kernel--env0-cache)
     (clrhash lispm-desktop-kernel--env0-cache))
-  (when (hash-table-p lispm-desktop-kernel--env0-var-cache)
-    (clrhash lispm-desktop-kernel--env0-var-cache))
   (setq lispm-desktop-kernel--plan-unmanaged-rt nil
         lispm-desktop-kernel--plan-unmanaged-prev-rt nil
         lispm-desktop-kernel--plan-unmanaged-pending nil
@@ -2390,9 +2373,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
   (when (eq operation 'set)
     (when (eq symbol 'lispm-kernel-desktop-program)
       (when (hash-table-p lispm-desktop-kernel--env0-cache)
-        (clrhash lispm-desktop-kernel--env0-cache))
-      (when (hash-table-p lispm-desktop-kernel--env0-var-cache)
-        (clrhash lispm-desktop-kernel--env0-var-cache)))
+        (clrhash lispm-desktop-kernel--env0-cache)))
     (lispm-desktop-kernel--schedule-settings-refresh)))
 
 (add-variable-watcher 'lispm-desktop-kernel-experimental-plan
