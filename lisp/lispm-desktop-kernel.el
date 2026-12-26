@@ -564,6 +564,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                    ((eq next ?t) (push ?\t buf) (setq end i))
                    ((eq next ?n) (push ?\n buf) (setq end i))
                    ((eq next ?r) (push ?\r buf) (setq end i))
+                   ((eq next ?f) (push ?\f buf) (setq end i))
+                   ((eq next ?v) (push ?\v buf) (setq end i))
                    (t (push next buf) (setq end i)))))
                ((and (eq quote-ch ?\") (eq ch ?\"))
                 (setq quote-ch nil i (1+ i) end i))
@@ -2218,6 +2220,17 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
     (let ((left (- 60.0 (- (float-time) lispm-desktop-kernel--plan-rejected-at))))
       (and (> left 0.0) left))))
 
+(defun lispm-desktop-kernel--legacy-native-delivered-p (program rt)
+  "Return non-nil when a legacy native client actually delivered Plan IR for RT."
+  (or (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
+      (not (consp program))
+      (and rt
+           (fboundp 'lispm-kernel-runtime-process)
+           (let ((proc (lispm-kernel-runtime-process rt)))
+             (and (processp proc)
+                  (member "--experimental-plan" (process-command proc))
+                  t)))))
+
 (defun lispm-desktop-kernel--legacy-native-can-deliver-p (program)
   "Return non-nil when a legacy native client can deliver Plan IR to PROGRAM."
   (or (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
@@ -2318,7 +2331,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                 (and native-ok
                      (or env-forced
                          cmd-forced
-                         (lispm-desktop-kernel--legacy-native-can-deliver-p prog)))))
+                         (lispm-desktop-kernel--legacy-native-delivered-p prog rt)))))
           (cond
            ((not delivered) 'unsupported)
            ((lispm-desktop-kernel--identity-still-matches-p

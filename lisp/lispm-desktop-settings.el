@@ -2781,14 +2781,16 @@ kept; with none of its panels showing here, leave it empty."
             (let ((matched nil))
               (let ((find-label
                      (lambda (target target-occ)
-                       (let ((found nil)
+                       (let ((want-lbl (string-trim target))
+                             (found nil)
                              (seen 0)
                              (b (next-button (point-min) t)))
                          (while (and b (not found))
-                           (let ((lbl (or (button-get b 'lispm-ui-label)
-                                          (buffer-substring-no-properties
-                                           (button-start b) (button-end b)))))
-                             (when (equal lbl target)
+                           (let ((lbl (string-trim
+                                       (or (button-get b 'lispm-ui-label)
+                                           (buffer-substring-no-properties
+                                            (button-start b) (button-end b))))))
+                             (when (equal lbl want-lbl)
                                (if (= seen target-occ)
                                    (setq found (button-start b))
                                  (setq seen (1+ seen)))))
