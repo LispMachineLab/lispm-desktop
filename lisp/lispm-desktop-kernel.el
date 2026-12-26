@@ -641,9 +641,17 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 (defun lispm-desktop-kernel--direct-kernel-basename-p (base)
   "Return non-nil when executable basename BASE is a direct `lispm-kernel' binary."
   (and (stringp base)
-       (string-match-p
-        "\\`lispm-kernel\\(?:-\\(?:arm64\\|aarch64\\|x86_64\\|amd64\\)-\\(?:[a-z0-9_]+-\\)?\\(?:darwin\\|linux\\|windows\\)\\(?:-[a-z0-9_]+\\)?\\)?\\(?:\\.exe\\)?\\'"
-        base)
+       (let ((case-fold-search nil))
+         (string-match-p
+          (concat "\\`lispm-kernel"
+                  "\\(?:-\\(?:"
+                  "\\(?:arm64\\|aarch64\\|x86_64\\|amd64\\)-\\(?:apple-\\)?darwin"
+                  "\\|\\(?:arm64\\|aarch64\\|x86_64\\|amd64\\)-\\(?:unknown-\\)?linux\\(?:-\\(?:gnu\\|musl\\)\\)?"
+                  "\\|\\(?:arm64\\|aarch64\\|x86_64\\|amd64\\)-\\(?:unknown-\\)?freebsd"
+                  "\\|\\(?:arm64\\|aarch64\\|x86_64\\|amd64\\)-\\(?:pc-\\)?windows\\(?:-\\(?:msvc\\|gnu\\)\\)?"
+                  "\\)\\)?"
+                  "\\(?:\\.exe\\)?\\'")
+          base))
        t))
 
 (defun lispm-desktop-kernel--command-forces-plan-p (&optional program)
@@ -1327,11 +1335,15 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
-  (let* ((want (lispm-desktop-kernel-experimental-plan-effective-p))
+  (let* ((raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
+         (inherit-p (eq raw-pref 'inherit))
+         (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p program))
          (env-forced (lispm-desktop-kernel--env-experimental-plan-p program))
          (rejected (lispm-desktop-kernel--plan-rejected-p program))
-         (supported (and (lispm-desktop-kernel-experimental-plan-supported-p program)
+         (supported (and (if inherit-p
+                             (lispm-desktop-kernel--client-plan-api-p)
+                           (lispm-desktop-kernel-experimental-plan-supported-p program))
                          (not rejected)))
          (effective (and want supported t))
          (opaque-wrapper (and effective
@@ -1593,8 +1605,10 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
   "Return current status of experimental Plan IR for Control Panels.
 Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
 `pending', `unconfirmed', `restart-needed', `active', or `off'."
-  (let* ((env-forced (lispm-desktop-kernel--env-experimental-plan-p))
+  (let* ((raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
+         (env-forced (lispm-desktop-kernel--env-experimental-plan-p))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
+         (api-ok (lispm-desktop-kernel--client-plan-api-p))
          (client-ok (lispm-desktop-kernel-experimental-plan-supported-p))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p))
          (rejected (and (or want env-forced cmd-forced)
@@ -1623,8 +1637,10 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
            (< (- (float-time) started-at) 10.0))
       'pending)
      ((and live (null hello)) 'unconfirmed)
-     ((and (or want env-forced rt-has-plan (lispm-desktop-kernel--client-plan-value))
-           (not client-ok))
+     ((and (not api-ok)
+           (or want env-forced rt-has-plan (lispm-desktop-kernel--client-plan-value)))
+      'unsupported)
+     ((and want (not (eq raw-pref 'inherit)) (not client-ok))
       'unsupported)
      ((and (or want env-forced cmd-forced) rejected (not rt-has-plan))
       (if lispm-desktop-kernel--plan-rejected-launcher-p

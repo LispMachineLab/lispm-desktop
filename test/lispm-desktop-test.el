@@ -2031,7 +2031,10 @@ and invalidates cached rejections when the executable or argv changes."
     (dlet ((lispm-desktop-kernel-experimental-plan 'inherit)
            (lispm-kernel-experimental-plan t)
            (lispm-kernel-desktop-program bin-a))
-      (unwind-protect
+      (let ((process-environment
+             (cl-remove-if (lambda (e) (string-prefix-p "LISPM_KERNEL_EXPERIMENTAL_PLAN=" e))
+                           (copy-sequence process-environment))))
+        (unwind-protect
         (progn
           (with-temp-file bin-a (insert "#!/bin/sh\n"))
           (set-file-modes bin-a #o755)
@@ -2125,7 +2128,7 @@ and invalidates cached rejections when the executable or argv changes."
                 (list "env" "FOO=1" bin-b))
                :type 'lispm-kernel-state-error))))
       (when (process-live-p fake-stderr) (delete-process fake-stderr))
-      (delete-directory tmp t)))))
+      (delete-directory tmp t))))))
 
 (ert-deftest lispm-desktop-test-directory ()
   "`lispm-desktop-directory' is the checkout, holding the agents' icons."
