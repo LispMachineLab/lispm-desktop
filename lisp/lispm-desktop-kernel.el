@@ -828,7 +828,7 @@ so itself."
                (member arg '("-uPATH" "--unset=PATH")))
           (setq child-exec-path '("/usr/bin" "/bin"))
           (push arg out))
-         ((and env-wrapper-p (not env-opts-done) (member arg '("-a" "--argv0")))
+         ((and env-wrapper-p (not env-opts-done) (member arg '("-a" "--argv0" "--env0-from")))
           (push arg out)
           (when rest (push (pop rest) out)))
          ((and env-wrapper-p (not env-opts-done) (stringp arg)
@@ -1137,7 +1137,7 @@ so itself."
                 ((stringp program) program))))
       (and (stringp exe)
            (not (string-match-p
-                 "\\`lispm-kernel\\(?:-[^/]+\\)?\\(?:\\.exe\\)?\\'"
+                 "\\`lispm-kernel\\(?:-\\(?:arm64\\|aarch64\\|x86_64\\|amd64\\)-\\(?:darwin\\|linux\\|windows\\)\\(?:-[a-z0-9_]+\\)?\\)?\\(?:\\.exe\\)?\\'"
                  (file-name-nondirectory exe)))))))
 
 (defun lispm-desktop-kernel--cached-rejection-still-matches-p (program)
@@ -1248,10 +1248,11 @@ so itself."
 Preserves `${VAR}' literally; returns `(SPLICED-SPEC STATUS OPTS-DONE NEED-OP)'."
   (let ((raw (substring spec raw-start raw-end)))
     (cond
-     ;; Quoted nested spec: splice inside the quotes using raw text only.
+     ;; Quoted nested spec without escapes: splice inside quotes using raw text only.
      ((and (>= (length raw) 2)
            (memq (aref raw 0) '(?' ?\"))
-           (eq (aref raw (1- (length raw))) (aref raw 0)))
+           (eq (aref raw (1- (length raw))) (aref raw 0))
+           (not (string-match-p "\\\\" (substring raw 1 (1- (length raw))))))
       (let* ((inner (substring raw 1 (1- (length raw))))
              (sub (lispm-desktop-kernel--splice-env-s-plan inner opts-done nil (1+ depth))))
         (if (eq (nth 1 sub) t)
@@ -1312,10 +1313,15 @@ Preserves `${VAR}' literally; returns `(SPLICED-SPEC STATUS OPTS-DONE NEED-OP)'.
                       (_ (setq opts-done (nth 2 res) need-operand (nth 3 res))))))
                  ((string-match "\\`-[iv0]*S" raw-tok)
                   (let* ((plen (match-end 0))
-                         (res (if (< (+ pos plen) end)
+                         (res (cond
+                               ((< (+ pos plen) end)
+                                (lispm-desktop-kernel--splice-nested-raw
+                                 spec (+ pos plen) end opts-done d))
+                               (spans
+                                (let ((nxt (pop spans)))
                                   (lispm-desktop-kernel--splice-nested-raw
-                                   spec (+ pos plen) end opts-done d)
-                                (list spec 'nested-s opts-done nil))))
+                                   spec (car nxt) (cadr nxt) opts-done d)))
+                               (t (list spec 'nested-s opts-done nil)))))
                     (pcase (nth 1 res)
                       ('t (setq spliced-spec (nth 0 res)))
                       ('nested-s (setq nested-s t))
@@ -1634,7 +1640,7 @@ modes off."
               (when (equal (pop rest) "LISPM_KERNEL_EXPERIMENTAL_PLAN")
                 (setq override-seen t override-val nil)))
              ((and (not opts-done)
-                   (member arg '("-C" "-P" "-a" "--chdir" "--argv0")))
+                   (member arg '("-C" "-P" "-a" "--chdir" "--argv0" "--env0-from")))
               (pop rest))
              ((and (not opts-done)
                    (member arg '("-uLISPM_KERNEL_EXPERIMENTAL_PLAN"
