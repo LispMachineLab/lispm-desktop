@@ -684,10 +684,11 @@ so itself."
                   (cond
                    ((not (stringp a)) (setq tail nil))
                    ((equal a "--") (setq forwarded tail))
-                   ((or (eq kind 'inline) (eq kind 'script))
+                   ((eq kind 'script)
                     (pop tail)
                     (setq forwarded tail))
-                   ((or (and (equal interp "fish")
+                   ((or (eq kind 'inline)
+                        (and (equal interp "fish")
                              (lispm-desktop-kernel--short-opt-has-flag-p a '(?c) '()))
                         (and (member interp '("python" "python3"))
                              (lispm-desktop-kernel--short-opt-has-flag-p a '(?c ?m) '(?W ?X)))
@@ -697,7 +698,8 @@ so itself."
                              (or (string-prefix-p "--eval=" a)
                                  (string-prefix-p "--print=" a)
                                  (lispm-desktop-kernel--short-opt-has-flag-p a '(?e ?p) '(?r ?C)))))
-                    (setq forwarded tail))
+                    ;; Positional args to inline interpreter code are opaque; do not assume forwarding.
+                    (setq tail nil forwarded nil))
                    ((memq kind '(value load chdir load-dir))
                     (pop tail))
                    ((string-prefix-p "-" a) nil)
@@ -997,7 +999,7 @@ so itself."
                     arg)
                   out)))
          (t (push arg out)))))
-    (nreverse out)))
+    (secure-hash 'sha256 (prin1-to-string (nreverse out)))))
 
 (defun lispm-desktop-kernel--program-source-key ()
   "Return the active program selection key without hashing kernel sources."
@@ -1199,7 +1201,8 @@ so itself."
          (same-rt (or (null rt) (eq rt lispm-desktop-kernel--plan-launched-rt)))
          (stderr-rejected
           (and (or lispm-desktop-kernel--plan-launched-cmd-flag
-                   lispm-desktop-kernel--plan-launched-inline)
+                   lispm-desktop-kernel--plan-launched-inline
+                   lispm-desktop-kernel--plan-launched-env)
                same-rt
                (not live)
                (or exited (null rt))
@@ -1214,7 +1217,8 @@ so itself."
      ((and live
            (eq rt lispm-desktop-kernel--plan-launched-rt)
            (or lispm-desktop-kernel--plan-launched-cmd-flag
-               lispm-desktop-kernel--plan-launched-inline)
+               lispm-desktop-kernel--plan-launched-inline
+               lispm-desktop-kernel--plan-launched-env)
            (lispm-desktop-kernel--hello-has-feature-p rt-hello :experimental-plan))
       (setq lispm-desktop-kernel--plan-rejected-program nil
             lispm-desktop-kernel--plan-launched-rejected nil
@@ -1465,6 +1469,7 @@ Return `(PROGRAM . INJECTED-P)'.  Leaves nested `-S' commands untouched so
   (let* ((inheriting (eq (default-value 'lispm-desktop-kernel-experimental-plan) 'inherit))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p program))
+         (env-forced (lispm-desktop-kernel--env-experimental-plan-p program))
          (rejected (lispm-desktop-kernel--plan-rejected-p program))
          (supported (and (lispm-desktop-kernel-experimental-plan-supported-p)
                          (not rejected)))
@@ -1502,7 +1507,7 @@ Return `(PROGRAM . INJECTED-P)'.  Leaves nested `-S' commands untouched so
                  (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt))
         (setq lispm-desktop-kernel--plan-rejected-retried t))
       (lispm-desktop-kernel--attach-launched-runtime
-       (or effective cmd-forced)
+       (or effective cmd-forced env-forced)
        (and (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt) rt))
       rt)))
 
@@ -1651,6 +1656,8 @@ modes off."
            (locate-library "lispm-kernel-plan"))
        (or (not (featurep 'lispm-kernel))
            (custom-variable-p 'lispm-kernel-experimental-plan))
+       (or (not (featurep 'lispm-kernel-desktop))
+           (boundp 'lispm-kernel-desktop-start-function))
        t))
 
 (defun lispm-desktop-kernel--env-experimental-plan-p (&optional program)
