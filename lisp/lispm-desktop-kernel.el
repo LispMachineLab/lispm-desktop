@@ -685,8 +685,11 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                                  (need-all (not (member var lispm-desktop-kernel--env0-tracked-keys)))
                                  (hit
                                   (if need-all
-                                      (let* ((resolved (lispm-desktop-kernel--resolve-local-path f c))
-                                             (attrs (and resolved (file-regular-p resolved)
+                                      (let* ((resolved (and (stringp f) (> (length f) 0)
+                                                            (not (file-remote-p f))
+                                                            (lispm-desktop-kernel--resolve-local-path f c)))
+                                             (attrs (and resolved (not (file-remote-p resolved))
+                                                         (file-regular-p resolved)
                                                          (file-readable-p resolved)
                                                          (file-attributes resolved)))
                                              (stamp (and attrs
@@ -1509,12 +1512,29 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
               (lispm-desktop-kernel--stderr-rejects-plan-p
                tail (lispm-desktop-kernel--stderr-eof-p rt)))))))))
 
+(defvar lispm-desktop-kernel--runtime-observers nil
+  "List of `(PROC KIND FN)' advice handles installed on kernel processes.")
+
+(defun lispm-desktop-kernel--detach-runtime-observers ()
+  "Remove all process sentinel/filter observers installed by Desktop."
+  (dolist (obs lispm-desktop-kernel--runtime-observers)
+    (let ((proc (nth 0 obs))
+          (kind (nth 1 obs))
+          (fn (nth 2 obs)))
+      (when (processp proc)
+        (ignore-errors
+          (if (eq kind 'filter)
+              (remove-function (process-filter proc) fn)
+            (remove-function (process-sentinel proc) fn))))))
+  (setq lispm-desktop-kernel--runtime-observers nil))
+
 (defun lispm-desktop-kernel--attach-launched-runtime (capture-stderr &optional rt stderr-mark)
   "Attach managed runtime tracking, exit refresh, and optional stderr capture."
   (unwind-protect
       (when-let* ((rt (or rt
                           (and (fboundp 'lispm-kernel-desktop-peek-runtime)
                                (lispm-kernel-desktop-peek-runtime)))))
+        (lispm-desktop-kernel--detach-runtime-observers)
         (setq lispm-desktop-kernel--plan-launched-rt rt
               lispm-desktop-kernel--plan-observed-rt rt
               lispm-desktop-kernel--plan-observed-state 'pending)
@@ -1522,10 +1542,10 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
         (when (fboundp 'lispm-kernel-runtime-process)
           (when-let* ((proc (lispm-kernel-runtime-process rt)))
             (when (processp proc)
-              (add-function
-               :after (process-sentinel proc)
-               (lambda (_proc _event)
-                 (lispm-desktop-kernel--note-runtime-transition rt))))))
+              (let ((fn (lambda (_proc _event)
+                          (lispm-desktop-kernel--note-runtime-transition rt))))
+                (add-function :after (process-sentinel proc) fn)
+                (push (list proc 'sentinel fn) lispm-desktop-kernel--runtime-observers)))))
         (when (and capture-stderr (fboundp 'lispm-kernel-runtime-stderr))
           (when-let* ((stderr (lispm-kernel-runtime-stderr rt)))
             (when (processp stderr)
@@ -1551,27 +1571,27 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                               (if (> (length tail) 512)
                                   (substring tail (- (length tail) 512))
                                 tail)))))))
-              (add-function
-               :after (process-sentinel stderr)
-               (lambda (_proc _event)
-                 (lispm-desktop-kernel--note-runtime-transition rt)))
-              (add-function
-               :before (process-filter stderr)
-               (lambda (_proc chunk)
-                 (when (and (eq rt lispm-desktop-kernel--plan-launched-rt)
-                            (not lispm-desktop-kernel--plan-launched-rejected)
-                            (not (and (fboundp 'lispm-kernel-runtime-hello)
-                                      (lispm-kernel-runtime-hello rt)))
-                            (stringp chunk))
-                   (let ((window (concat lispm-desktop-kernel--plan-launched-stderr chunk)))
-                     (if (lispm-desktop-kernel--stderr-rejects-plan-p window)
-                         (setq lispm-desktop-kernel--plan-launched-rejected t
-                               lispm-desktop-kernel--plan-launched-rejected-at (float-time)
-                               lispm-desktop-kernel--plan-launched-stderr "")
-                       (setq lispm-desktop-kernel--plan-launched-stderr
-                             (if (> (length window) 512)
-                                 (substring window (- (length window) 512))
-                               window))))))))))
+              (let ((sfn (lambda (_proc _event)
+                           (lispm-desktop-kernel--note-runtime-transition rt)))
+                    (ffn (lambda (_proc chunk)
+                           (when (and (eq rt lispm-desktop-kernel--plan-launched-rt)
+                                      (not lispm-desktop-kernel--plan-launched-rejected)
+                                      (not (and (fboundp 'lispm-kernel-runtime-hello)
+                                                (lispm-kernel-runtime-hello rt)))
+                                      (stringp chunk))
+                             (let ((window (concat lispm-desktop-kernel--plan-launched-stderr chunk)))
+                               (if (lispm-desktop-kernel--stderr-rejects-plan-p window)
+                                   (setq lispm-desktop-kernel--plan-launched-rejected t
+                                         lispm-desktop-kernel--plan-launched-rejected-at (float-time)
+                                         lispm-desktop-kernel--plan-launched-stderr "")
+                                 (setq lispm-desktop-kernel--plan-launched-stderr
+                                       (if (> (length window) 512)
+                                           (substring window (- (length window) 512))
+                                         window))))))))
+                (add-function :after (process-sentinel stderr) sfn)
+                (add-function :before (process-filter stderr) ffn)
+                (push (list stderr 'sentinel sfn) lispm-desktop-kernel--runtime-observers)
+                (push (list stderr 'filter ffn) lispm-desktop-kernel--runtime-observers)))))
         (when (and (fboundp 'lispm-kernel-live-p) (not (lispm-kernel-live-p rt)))
           (lispm-desktop-kernel--note-runtime-transition rt)))
     (when (markerp stderr-mark)
@@ -1793,22 +1813,23 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
   (unless (lispm-desktop-kernel--client-plan-api-p)
     (let ((cur (and (fboundp 'lispm-kernel-desktop-peek-runtime)
                     (lispm-kernel-desktop-peek-runtime))))
-      (unless (and (markerp lispm-desktop-kernel--plan-unmanaged-stderr-mark)
-                   (marker-buffer lispm-desktop-kernel--plan-unmanaged-stderr-mark))
-        (lispm-desktop-kernel--set-unmanaged-stderr-mark))
-      (setq lispm-desktop-kernel--plan-unmanaged-prev-rt nil
-            lispm-desktop-kernel--plan-unmanaged-rt cur
-            lispm-desktop-kernel--plan-unmanaged-pending (null cur)
-            lispm-desktop-kernel--plan-unmanaged-want
-            (and (lispm-desktop-kernel--client-native-plan-p)
-                 (lispm-desktop-kernel--client-plan-value))
-            lispm-desktop-kernel--plan-unmanaged-env
-            (lispm-desktop-kernel--env-experimental-plan-p)
-            lispm-desktop-kernel--plan-unmanaged-cmd-flag
-            (lispm-desktop-kernel--command-forces-plan-p)
-            lispm-desktop-kernel--plan-unmanaged-id
-            (lispm-desktop-kernel--runtime-program-identity cur))
-      (lispm-desktop-kernel--schedule-unmanaged-sync))))
+      (unless (and cur (eq cur lispm-desktop-kernel--plan-unmanaged-rt))
+        (unless (and (markerp lispm-desktop-kernel--plan-unmanaged-stderr-mark)
+                     (marker-buffer lispm-desktop-kernel--plan-unmanaged-stderr-mark))
+          (lispm-desktop-kernel--set-unmanaged-stderr-mark))
+        (setq lispm-desktop-kernel--plan-unmanaged-prev-rt nil
+              lispm-desktop-kernel--plan-unmanaged-rt cur
+              lispm-desktop-kernel--plan-unmanaged-pending (null cur)
+              lispm-desktop-kernel--plan-unmanaged-want
+              (and (lispm-desktop-kernel--client-native-plan-p)
+                   (lispm-desktop-kernel--client-plan-value))
+              lispm-desktop-kernel--plan-unmanaged-env
+              (lispm-desktop-kernel--env-experimental-plan-p)
+              lispm-desktop-kernel--plan-unmanaged-cmd-flag
+              (lispm-desktop-kernel--command-forces-plan-p)
+              lispm-desktop-kernel--plan-unmanaged-id
+              (lispm-desktop-kernel--runtime-program-identity cur))
+        (lispm-desktop-kernel--schedule-unmanaged-sync)))))
 
 (defun lispm-desktop-kernel--note-unmanaged-restart ()
   "Record inherited Plan IR state before an unmanaged replacement runtime starts."
@@ -2261,13 +2282,19 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
            (eq cmd-forced lispm-desktop-kernel--plan-unmanaged-cmd-flag)
            (lispm-desktop-kernel--identity-still-matches-p
             lispm-desktop-kernel--plan-unmanaged-id))
-      (if native-ok
-          (if (and (not cmd-forced)
-                   (lispm-desktop-kernel--launcher-can-block-plan-p
-                    (bound-and-true-p lispm-kernel-desktop-program)))
-              'launcher-blocked
-            'unsupported-program)
-        'unsupported))
+      (let* ((prog (bound-and-true-p lispm-kernel-desktop-program))
+             (delivered
+              (and native-ok
+                   (or env-forced
+                       cmd-forced
+                       (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
+                       (not (consp prog))))))
+        (if delivered
+            (if (and (not cmd-forced)
+                     (lispm-desktop-kernel--launcher-can-block-plan-p prog))
+                'launcher-blocked
+              'unsupported-program)
+          'unsupported)))
      ((and (or want env-forced cmd-forced) rejected (not rt-has-plan))
       (if lispm-desktop-kernel--plan-rejected-launcher-p
           'launcher-blocked
@@ -2355,6 +2382,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                            #'lispm-desktop-kernel--plan-pref-changed)
   (remove-variable-watcher 'lispm-kernel-desktop-program
                            #'lispm-desktop-kernel--plan-pref-changed)
+  (lispm-desktop-kernel--detach-runtime-observers)
   (lispm-desktop-kernel--remove-start-hook)
   nil)
 
