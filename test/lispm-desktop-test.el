@@ -2054,9 +2054,13 @@ drains pending responses before exit refresh, and clears state on stop."
           ;; Toggling preference off while running reports restart-needed.
           (setq lispm-desktop-kernel-experimental-plan nil)
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed))
-          ;; Older client without launch hook sees launcher-forced instead of perpetual restart.
+          ;; Older client without launch hook sees launcher-forced for explicit override,
+          ;; but restart-needed when inheriting a native client default.
           (setq api-ok nil)
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'launcher-forced))
+          (let ((lispm-kernel-experimental-plan nil))
+            (setq lispm-desktop-kernel-experimental-plan 'inherit)
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed)))
           (setq api-ok t lispm-desktop-kernel-experimental-plan t)
           ;; 3. Handshake without :experimental-plan after requesting it -> not-activated.
           (setq cur-rt (list 'rt-2) rt-live t rt-exited nil rt-hello '(:features ()))
@@ -2065,7 +2069,8 @@ drains pending responses before exit refresh, and clears state on stop."
            "lispm-kernel")
           (should (equal (car seen-flags) t))
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'not-activated))
-          ;; 4. Env-forced at launch -> env var removed while running -> restart-needed.
+          ;; 4. Env-forced at launch -> env var removed while running -> restart-needed;
+          ;; and env var added after unflagged launch -> restart-needed.
           (setq lispm-desktop-kernel-experimental-plan nil
                 cur-rt (list 'rt-env) rt-live t rt-exited nil
                 rt-hello '(:features (:experimental-plan)))
@@ -2073,6 +2078,11 @@ drains pending responses before exit refresh, and clears state on stop."
             (lispm-desktop-kernel--around-start-runtime (lambda (_p) cur-rt) "lispm-kernel")
             (should (eq (lispm-desktop-kernel-experimental-plan-state) 'env-forced)))
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed))
+          (setq cur-rt (list 'rt-env-add) rt-hello '(:features ()))
+          (lispm-desktop-kernel--around-start-runtime (lambda (_p) cur-rt) "lispm-kernel")
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'off))
+          (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed)))
           (setq lispm-desktop-kernel-experimental-plan t)
           ;; 5. Sync env-injection error falls back and reports launcher-blocked;
           ;; unrelated state errors still propagate.

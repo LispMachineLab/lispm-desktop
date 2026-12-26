@@ -79,6 +79,7 @@
 (defvar lispm-kernel-desktop-start-function)
 (defvar lispm-kernel-desktop-stop-hook)
 (defvar lispm-kernel-experimental-plan)
+(defvar lispm-kernel-experimental-plan-wrapper-safe)
 (defvar lispm-kernel-program-problem)
 (defvar lispm-kernel-program-progress)
 (defvar lispm-kernel-program-source)
@@ -441,8 +442,10 @@ so itself."
          t)))
 
 (defun lispm-desktop-kernel--client-plan-api-p ()
-  "Return non-nil when `lispm-kernel' exposes Plan IR and Desktop start hook."
+  "Return non-nil when `lispm-kernel' exposes safe Plan IR and Desktop start hook."
   (and (lispm-desktop-kernel--client-native-plan-p)
+       (or (not (featurep 'lispm-kernel))
+           (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe))
        (or (not (featurep 'lispm-kernel-desktop))
            (boundp 'lispm-kernel-desktop-start-function))
        t))
@@ -558,17 +561,18 @@ Returns one of `env-forced', `unsupported', `not-activated',
            managed-rt-p
            (eq lispm-desktop-kernel--plan-launched-fallback 'launcher-blocked))
       'launcher-blocked)
-     ((and want hello (not rt-has-plan)
+     ((and (or want env-forced) hello (not rt-has-plan)
            managed-rt-p
-           lispm-desktop-kernel--plan-launched-want)
+           (or lispm-desktop-kernel--plan-launched-want
+               lispm-desktop-kernel--plan-launched-env))
       'not-activated)
      ((and env-forced (null rt)) 'env-forced)
      ((and (not want) hello rt-has-plan (not env-forced)
            (not (and managed-rt-p lispm-desktop-kernel--plan-launched-env))
-           (or (not api-ok)
+           (or (not control-ok)
                (and managed-rt-p (not lispm-desktop-kernel--plan-launched-want))))
       'launcher-forced)
-     ((and hello (not (eq (and want t) rt-has-plan))) 'restart-needed)
+     ((and hello (not (eq (and (or want env-forced) t) rt-has-plan))) 'restart-needed)
      (rt-has-plan 'active)
      (t 'off))))
 
