@@ -907,6 +907,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
          (env-opts-done nil)
          (env-cmd-seen nil)
          (env-alt-path nil)
+         (env-stage-unsets '())
+         (env-stage-assigns '())
          (child-exec-path (if-let* ((env-path (getenv "PATH")))
                               (lispm-desktop-kernel--split-literal-path env-path)
                             exec-path))
@@ -967,6 +969,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
           (push arg out)
           (when rest
             (let ((var (pop rest)))
+              (when (stringp var) (push var env-stage-unsets))
               (push var out)
               (cond
                ((equal var "PATH")
@@ -979,14 +982,17 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                                     process-environment)))))))
          ((and env-wrapper-p (not env-opts-done)
                (member arg '("-uPATH" "--unset=PATH")))
+          (push "PATH" env-stage-unsets)
           (setq child-exec-path '("/usr/bin" "/bin"))
           (push arg out))
          ((and env-wrapper-p (not env-opts-done)
                (member arg '("-uEMACSLOADPATH" "--unset=EMACSLOADPATH")))
+          (push "EMACSLOADPATH" env-stage-unsets)
           (setq child-emacs-load-path nil)
           (push arg out))
          ((and env-wrapper-p (not env-opts-done)
                (member arg '("-uHOME" "--unset=HOME")))
+          (push "HOME" env-stage-unsets)
           (setq process-environment
                 (cl-remove-if (lambda (e) (string-prefix-p "HOME=" e)) process-environment))
           (push arg out))
@@ -998,6 +1004,16 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                                   (not (equal file "-"))
                                   (not (file-remote-p file))
                                   (lispm-desktop-kernel--resolve-local-path file default-directory))))
+              (when (and resolved (file-regular-p resolved))
+                (unless (or (member "PATH" env-stage-unsets) (member "PATH" env-stage-assigns))
+                  (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup resolved default-directory "PATH")))
+                    (setq child-exec-path (lispm-desktop-kernel--split-literal-path (cdr hit)))))
+                (unless (or (member "EMACSLOADPATH" env-stage-unsets) (member "EMACSLOADPATH" env-stage-assigns))
+                  (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup resolved default-directory "EMACSLOADPATH")))
+                    (setq child-emacs-load-path (cdr hit))))
+                (unless (or (member "HOME" env-stage-unsets) (member "HOME" env-stage-assigns))
+                  (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup resolved default-directory "HOME")))
+                    (setq process-environment (cons (concat "HOME=" (cdr hit)) process-environment)))))
               (push (if (and resolved (file-regular-p resolved))
                         (lispm-desktop-kernel--fingerprint-file file resolved)
                       file)
@@ -1009,6 +1025,16 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                                 (not (equal file "-"))
                                 (not (file-remote-p file))
                                 (lispm-desktop-kernel--resolve-local-path file default-directory))))
+            (when (and resolved (file-regular-p resolved))
+              (unless (or (member "PATH" env-stage-unsets) (member "PATH" env-stage-assigns))
+                (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup resolved default-directory "PATH")))
+                  (setq child-exec-path (lispm-desktop-kernel--split-literal-path (cdr hit)))))
+              (unless (or (member "EMACSLOADPATH" env-stage-unsets) (member "EMACSLOADPATH" env-stage-assigns))
+                (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup resolved default-directory "EMACSLOADPATH")))
+                  (setq child-emacs-load-path (cdr hit))))
+              (unless (or (member "HOME" env-stage-unsets) (member "HOME" env-stage-assigns))
+                (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup resolved default-directory "HOME")))
+                  (setq process-environment (cons (concat "HOME=" (cdr hit)) process-environment)))))
             (push (if (and resolved (file-regular-p resolved))
                       (lispm-desktop-kernel--fingerprint-file arg resolved)
                     arg)
@@ -1024,11 +1050,14 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
          ((and env-wrapper-p (not env-cmd-seen) (stringp arg) (string-match-p "=" arg))
           (cond
            ((string-prefix-p "PATH=" arg)
+            (push "PATH" env-stage-assigns)
             (setq child-exec-path
                   (lispm-desktop-kernel--split-literal-path (substring arg 5))))
            ((string-prefix-p "EMACSLOADPATH=" arg)
+            (push "EMACSLOADPATH" env-stage-assigns)
             (setq child-emacs-load-path (substring arg (length "EMACSLOADPATH="))))
            ((string-prefix-p "HOME=" arg)
+            (push "HOME" env-stage-assigns)
             (setq process-environment (cons arg process-environment))))
           (push (cons 'env-assign (secure-hash 'sha256 arg)) out))
          ;; Child command after `env' options/assignments (including after `--').
@@ -1049,7 +1078,9 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             (if nested-env
                 (setq env-opts-done nil
                       env-cmd-seen nil
-                      env-alt-path nil)
+                      env-alt-path nil
+                      env-stage-unsets nil
+                      env-stage-assigns nil)
               (setq env-opts-done t
                     env-cmd-seen t)
               (when-let* ((canon (lispm-desktop-kernel--canonical-interpreter base)))
@@ -1737,12 +1768,39 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
   (let ((cmd (or program (bound-and-true-p lispm-kernel-desktop-program)))
         (override-seen nil)
         (override-val nil)
-        (env-cwd default-directory))
+        (stage-cwd (expand-file-name "~/")))
     (when (and (consp cmd) (stringp (car cmd))
                (equal (file-name-nondirectory (car cmd)) "env"))
-      (let ((rest (lispm-desktop-kernel--expand-env-args (car cmd) (cdr cmd)))
-            (opts-done nil)
-            (done nil))
+      (let* ((rest (lispm-desktop-kernel--expand-env-args (car cmd) (cdr cmd)))
+             (opts-done nil)
+             (done nil)
+             (stage-clear nil)
+             (stage-env0-files '())
+             (stage-unset-plan nil)
+             (stage-assign-seen nil)
+             (stage-assign-val nil)
+             (stage-next-cwd nil)
+             (flush-stage
+              (lambda ()
+                ;; GNU `env' order: -i, --env0-from, -u, NAME=VAL, then -C chdir.
+                (when stage-clear
+                  (setq override-seen t override-val nil))
+                (dolist (file (nreverse stage-env0-files))
+                  (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup
+                                    file stage-cwd "LISPM_KERNEL_EXPERIMENTAL_PLAN")))
+                    (setq override-seen t override-val (cdr hit))))
+                (when stage-unset-plan
+                  (setq override-seen t override-val nil))
+                (when stage-assign-seen
+                  (setq override-seen t override-val stage-assign-val))
+                (when stage-next-cwd
+                  (setq stage-cwd stage-next-cwd))
+                (setq stage-clear nil
+                      stage-env0-files nil
+                      stage-unset-plan nil
+                      stage-assign-seen nil
+                      stage-assign-val nil
+                      stage-next-cwd nil))))
         (while (and rest (not done))
           (let ((arg (pop rest)))
             (cond
@@ -1751,46 +1809,50 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
               (setq opts-done t))
              ((or (equal arg "-")
                   (and (not opts-done) (member arg '("-i" "--ignore-environment"))))
-              (setq override-seen t override-val nil))
+              (setq stage-clear t))
              ((and (not opts-done) (member arg '("-u" "--unset")))
               (when (equal (pop rest) "LISPM_KERNEL_EXPERIMENTAL_PLAN")
-                (setq override-seen t override-val nil)))
+                (setq stage-unset-plan t)))
              ((and (not opts-done) (equal arg "--env0-from"))
-              (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup
-                                (pop rest) env-cwd "LISPM_KERNEL_EXPERIMENTAL_PLAN")))
-                (setq override-seen t override-val (cdr hit))))
+              (let ((file (pop rest)))
+                (when (stringp file) (push file stage-env0-files))))
              ((and (not opts-done) (string-prefix-p "--env0-from=" arg))
-              (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup
-                                (substring arg (length "--env0-from="))
-                                env-cwd "LISPM_KERNEL_EXPERIMENTAL_PLAN")))
-                (setq override-seen t override-val (cdr hit))))
+              (push (substring arg (length "--env0-from=")) stage-env0-files))
              ((and (not opts-done) (member arg '("-C" "--chdir")))
               (let ((dir (pop rest)))
                 (when (and (stringp dir) (> (length dir) 0) (not (file-remote-p dir)))
-                  (setq env-cwd (lispm-desktop-kernel--resolve-local-path dir env-cwd)))))
+                  (setq stage-next-cwd
+                        (lispm-desktop-kernel--resolve-local-path
+                         dir (or stage-next-cwd stage-cwd))))))
              ((and (not opts-done) (string-prefix-p "--chdir=" arg))
               (let ((dir (substring arg (length "--chdir="))))
                 (when (and (> (length dir) 0) (not (file-remote-p dir)))
-                  (setq env-cwd (lispm-desktop-kernel--resolve-local-path dir env-cwd)))))
+                  (setq stage-next-cwd
+                        (lispm-desktop-kernel--resolve-local-path
+                         dir (or stage-next-cwd stage-cwd))))))
              ((and (not opts-done) (string-prefix-p "-C" arg) (> (length arg) 2))
               (let ((dir (substring arg 2)))
                 (when (not (file-remote-p dir))
-                  (setq env-cwd (lispm-desktop-kernel--resolve-local-path dir env-cwd)))))
+                  (setq stage-next-cwd
+                        (lispm-desktop-kernel--resolve-local-path
+                         dir (or stage-next-cwd stage-cwd))))))
              ((and (not opts-done)
                    (member arg '("-P" "-a" "--argv0" "-L" "-U")))
               (pop rest))
              ((and (not opts-done)
                    (member arg '("-uLISPM_KERNEL_EXPERIMENTAL_PLAN"
                                  "--unset=LISPM_KERNEL_EXPERIMENTAL_PLAN")))
-              (setq override-seen t override-val nil))
+              (setq stage-unset-plan t))
              ((string-prefix-p "LISPM_KERNEL_EXPERIMENTAL_PLAN=" arg)
-              (setq override-seen t
-                    override-val (substring arg (length "LISPM_KERNEL_EXPERIMENTAL_PLAN="))))
+              (setq stage-assign-seen t
+                    stage-assign-val (substring arg (length "LISPM_KERNEL_EXPERIMENTAL_PLAN="))))
              ((string-match-p "=" arg) nil)
              ((and (not opts-done) (string-prefix-p "-" arg)) nil)
              ((equal (file-name-nondirectory arg) "env")
+              (funcall flush-stage)
               (setq opts-done nil))
-             (t (setq done t)))))))
+             (t (setq done t)))))
+        (funcall flush-stage)))
     (let ((raw (if override-seen
                    override-val
                  (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN"))))
