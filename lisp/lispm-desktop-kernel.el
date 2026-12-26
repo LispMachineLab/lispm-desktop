@@ -644,7 +644,10 @@ When ALL-VARS is nil, cache only `lispm-desktop-kernel--env0-tracked-keys'."
         (if (and cached (equal (car cached) stamp))
             (cdr cached)
           (let* ((size (and attrs (file-attribute-size attrs)))
-                 (res (when (and (integerp size) (<= size (* 1024 1024)))
+                 (res (cond
+                       ((and (integerp size) (> size (* 1024 1024)))
+                        'oversized)
+                       ((integerp size)
                         (let ((out '()))
                           (with-temp-buffer
                             (set-buffer-multibyte nil)
@@ -658,7 +661,7 @@ When ALL-VARS is nil, cache only `lispm-desktop-kernel--env0-tracked-keys'."
                                     (push (cons k (decode-coding-string
                                                    (substring entry (1+ eq-pos)) cs))
                                           out))))))
-                          (nreverse out)))))
+                          (nreverse out))))))
             (when (and (not all-vars) stamp lispm-desktop-kernel--env0-cache)
               (when (>= (hash-table-count lispm-desktop-kernel--env0-cache) 16)
                 (clrhash lispm-desktop-kernel--env0-cache))
@@ -666,15 +669,17 @@ When ALL-VARS is nil, cache only `lispm-desktop-kernel--env0-tracked-keys'."
             res))))))
 
 (defun lispm-desktop-kernel--env0-entries-lookup (entries var &optional first-wins)
-  "Return `(t . VALUE)' when ENTRIES alist sets VAR, else nil.
+  "Return `(t . VALUE)' when ENTRIES sets VAR, `oversized' if unread, else nil.
 When FIRST-WINS is non-nil (as under `env -i'), return the first match."
-  (let ((found nil))
-    (dolist (pair entries)
-      (when (equal (car pair) var)
-        (if first-wins
-            (unless found (setq found (cons t (cdr pair))))
-          (setq found (cons t (cdr pair))))))
-    found))
+  (if (eq entries 'oversized)
+      'oversized
+    (let ((found nil))
+      (dolist (pair entries)
+        (when (equal (car pair) var)
+          (if first-wins
+              (unless found (setq found (cons t (cdr pair))))
+            (setq found (cons t (cdr pair))))))
+      found)))
 
 (defun lispm-desktop-kernel--env0-file-lookup (file cwd var &optional first-wins)
   "Return `(t . VALUE)' when NUL-delimited FILE under CWD sets VAR, else nil.
@@ -721,7 +726,9 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
              (cmd-seen nil)
              (expansions 0)
              (inherited-cleared nil)
-             (inherited-overrides nil)
+             (inherited-vars (make-hash-table :test #'equal))
+             (inherited-env0s nil)
+             (stage-epoch 0)
              (stage-cwd (expand-file-name "~/"))
              (stage-next-cwd nil)
              (stage-clear nil)
@@ -729,52 +736,62 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
              (stage-unsets '())
              (stage-assigns '())
              (expansion-env0-cache (make-hash-table :test #'equal))
+             (oversized nil)
              (lookup
               (lambda (var)
-                (let ((found nil)
-                      (val nil)
-                      (tail inherited-overrides))
-                  (while (and tail (not found))
-                    (let ((entry (car tail)))
-                      (if (eq (car entry) 'env0-file)
-                          (let* ((f (nth 1 entry))
-                                 (c (nth 2 entry))
-                                 (need-all (not (member var lispm-desktop-kernel--env0-tracked-keys)))
-                                 (ck (list f c need-all))
-                                 (cached (gethash ck expansion-env0-cache 'miss))
-                                 (idx-pair
-                                  (if (not (eq cached 'miss))
-                                      cached
-                                    (let ((first-tbl (make-hash-table :test #'equal))
-                                          (last-tbl (make-hash-table :test #'equal)))
-                                      (dolist (pair (lispm-desktop-kernel--env0-file-entries f c need-all))
-                                        (unless (gethash (car pair) first-tbl)
-                                          (puthash (car pair) (cons t (cdr pair)) first-tbl))
-                                        (puthash (car pair) (cons t (cdr pair)) last-tbl))
-                                      (puthash ck (cons first-tbl last-tbl)
-                                               expansion-env0-cache))))
-                                 (hit (gethash var (if (nth 3 entry) (car idx-pair) (cdr idx-pair)))))
-                            (when hit
-                              (setq found t val (cdr hit))))
-                        (when (equal (car entry) var)
-                          (setq found t val (cdr entry)))))
+                (let* ((v-hit (gethash var inherited-vars))
+                       (v-ep (if v-hit (car v-hit) -1))
+                       (found nil)
+                       (val nil)
+                       (tail inherited-env0s))
+                  (while (and tail (not found) (> (nth 3 (car tail)) v-ep))
+                    (let* ((entry (car tail))
+                           (f (nth 0 entry))
+                           (c (nth 1 entry))
+                           (need-all (not (member var lispm-desktop-kernel--env0-tracked-keys)))
+                           (ck (list f c need-all))
+                           (cached (gethash ck expansion-env0-cache 'miss))
+                           (idx-pair
+                            (if (not (eq cached 'miss))
+                                cached
+                              (let ((raw-entries (lispm-desktop-kernel--env0-file-entries f c need-all)))
+                                (if (eq raw-entries 'oversized)
+                                    (puthash ck 'oversized expansion-env0-cache)
+                                  (let ((first-tbl (make-hash-table :test #'equal))
+                                        (last-tbl (make-hash-table :test #'equal)))
+                                    (dolist (pair raw-entries)
+                                      (unless (gethash (car pair) first-tbl)
+                                        (puthash (car pair) (cons t (cdr pair)) first-tbl))
+                                      (puthash (car pair) (cons t (cdr pair)) last-tbl))
+                                    (puthash ck (cons first-tbl last-tbl)
+                                             expansion-env0-cache)))))))
+                      (if (eq idx-pair 'oversized)
+                          (setq oversized t found t val "")
+                        (when-let* ((hit (gethash var (if (nth 2 entry)
+                                                          (car idx-pair)
+                                                        (cdr idx-pair)))))
+                          (setq found t val (cdr hit)))))
                     (setq tail (cdr tail)))
                   (cond
                    (found val)
+                   (v-hit (cdr v-hit))
                    (inherited-cleared nil)
                    (t (getenv var))))))
              (flush-stage
               (lambda ()
                 (when stage-clear
+                  (clrhash inherited-vars)
                   (setq inherited-cleared t
-                        inherited-overrides nil))
+                        inherited-env0s nil
+                        stage-epoch (1+ stage-epoch)))
                 (dolist (file (nreverse stage-env0-files))
-                  (push (list 'env0-file file stage-cwd stage-clear)
-                        inherited-overrides))
+                  (setq stage-epoch (1+ stage-epoch))
+                  (push (list file stage-cwd stage-clear stage-epoch)
+                        inherited-env0s))
                 (dolist (var (nreverse stage-unsets))
-                  (push (cons var nil) inherited-overrides))
+                  (puthash var (cons stage-epoch nil) inherited-vars))
                 (dolist (pair (nreverse stage-assigns))
-                  (push pair inherited-overrides))
+                  (puthash (car pair) (cons stage-epoch (cdr pair)) inherited-vars))
                 (when stage-next-cwd
                   (setq stage-cwd stage-next-cwd))
                 (setq stage-clear nil
@@ -784,11 +801,10 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                       stage-next-cwd nil)))
              (out '())
              (remaining-chars 65536)
-             (oversized nil)
              (expand-split
               (lambda (spec)
                 (let ((toks (lispm-desktop-kernel--tokenize-env-s spec lookup remaining-chars)))
-                  (if (eq toks 'oversized)
+                  (if (or oversized (eq toks 'oversized))
                       (setq oversized t rest nil)
                     (let ((cost 0))
                       (dolist (tok toks)
@@ -1052,13 +1068,16 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
   "Resolve Emacs `-l'/`--load' OPERAND via `default-directory' and load paths."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
     (let* ((direct (expand-file-name operand))
+           (local-load-path
+            (cl-remove-if-not (lambda (d) (and (stringp d) (not (file-remote-p d))))
+                              load-path))
            (env-dirs (if (and (stringp env-load-path) (> (length env-load-path) 0))
                          (cl-loop for d in (split-string env-load-path path-separator nil)
                                   if (string-empty-p d)
-                                    append load-path
+                                    append local-load-path
                                   else unless (file-remote-p d)
                                     collect (expand-file-name d default-directory))
-                       load-path))
+                       local-load-path))
            (dirs (append (reverse (car load-path-pair))
                          env-dirs
                          (reverse (cdr load-path-pair)))))
@@ -2177,20 +2196,25 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
              (stage-assign-seen nil)
              (stage-assign-val nil)
              (stage-next-cwd nil)
+             (env0-inconclusive nil)
              (flush-stage
               (lambda ()
                 ;; GNU `env' order: -i, --env0-from, -u, NAME=VAL, then -C chdir.
                 (when stage-clear
-                  (setq override-seen t override-val nil))
+                  (setq override-seen t override-val nil env0-inconclusive nil))
                 (dolist (file (nreverse stage-env0-files))
-                  (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup
-                                    file stage-cwd "LISPM_KERNEL_EXPERIMENTAL_PLAN"
-                                    stage-clear)))
-                    (setq override-seen t override-val (cdr hit))))
+                  (let ((hit (lispm-desktop-kernel--env0-file-lookup
+                              file stage-cwd "LISPM_KERNEL_EXPERIMENTAL_PLAN"
+                              stage-clear)))
+                    (cond
+                     ((eq hit 'oversized)
+                      (setq env0-inconclusive t))
+                     (hit
+                      (setq override-seen t override-val (cdr hit) env0-inconclusive nil)))))
                 (when stage-unset-plan
-                  (setq override-seen t override-val nil))
+                  (setq override-seen t override-val nil env0-inconclusive nil))
                 (when stage-assign-seen
-                  (setq override-seen t override-val stage-assign-val))
+                  (setq override-seen t override-val stage-assign-val env0-inconclusive nil))
                 (when stage-next-cwd
                   (setq stage-cwd stage-next-cwd))
                 (setq stage-clear nil
@@ -2265,7 +2289,9 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
                (t (setq done t)))))
           (if (or oversized inconclusive)
               (setq override-seen t override-val nil)
-            (funcall flush-stage)))))
+            (funcall flush-stage)
+            (when env0-inconclusive
+              (setq override-seen t override-val nil))))))
     (let ((raw (if override-seen
                    override-val
                  (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN"))))
