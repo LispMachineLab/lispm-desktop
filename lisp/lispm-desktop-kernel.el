@@ -208,6 +208,12 @@ or restarts."
 (defvar lispm-desktop-kernel--plan-unmanaged-env nil
   "Non-nil when Plan IR env was active when `--plan-unmanaged-rt' launched.")
 
+(defvar lispm-desktop-kernel--plan-unmanaged-cmd-flag nil
+  "Non-nil when `--experimental-plan' was in the command for `--plan-unmanaged-rt'.")
+
+(defvar lispm-desktop-kernel--plan-unmanaged-id nil
+  "Program identity when `--plan-unmanaged-rt' was launched.")
+
 (defun lispm-desktop-kernel--asked-p ()
   "Return non-nil when `lispm-desktop-kernel' was set with Custom or
 `setopt', rather than left as it is by default."
@@ -757,7 +763,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                          "--control-stack-size" "--sysinit" "--userinit"))
            'value)))
    ((equal interp "emacs")
-    (cond ((equal arg "--script") 'script)
+    (cond ((member arg '("--script" "-script" "-x")) 'script)
           ((member arg '("-l" "--load" "-load")) 'load)
           ((member arg '("--chdir" "-chdir")) 'chdir)
           ((member arg '("-L" "--directory" "-directory")) 'load-dir)
@@ -1463,7 +1469,11 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             lispm-desktop-kernel--plan-unmanaged-want
             (lispm-desktop-kernel-experimental-plan-effective-p)
             lispm-desktop-kernel--plan-unmanaged-env
-            (lispm-desktop-kernel--env-experimental-plan-p)))))
+            (lispm-desktop-kernel--env-experimental-plan-p)
+            lispm-desktop-kernel--plan-unmanaged-cmd-flag
+            (lispm-desktop-kernel--command-forces-plan-p)
+            lispm-desktop-kernel--plan-unmanaged-id
+            (ignore-errors (lispm-desktop-kernel--program-identity))))))
 
 (defun lispm-desktop-kernel--note-unmanaged-restart ()
   "Record inherited Plan IR state before an unmanaged replacement runtime starts."
@@ -1476,7 +1486,11 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             lispm-desktop-kernel--plan-unmanaged-want
             (lispm-desktop-kernel-experimental-plan-effective-p)
             lispm-desktop-kernel--plan-unmanaged-env
-            (lispm-desktop-kernel--env-experimental-plan-p)))))
+            (lispm-desktop-kernel--env-experimental-plan-p)
+            lispm-desktop-kernel--plan-unmanaged-cmd-flag
+            (lispm-desktop-kernel--command-forces-plan-p)
+            lispm-desktop-kernel--plan-unmanaged-id
+            (ignore-errors (lispm-desktop-kernel--program-identity))))))
 
 (defun lispm-desktop-kernel--install-start-hook ()
   "Install Desktop's managed launch wrapper via public hook on capable clients."
@@ -1506,7 +1520,9 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
         lispm-desktop-kernel--plan-unmanaged-prev-rt nil
         lispm-desktop-kernel--plan-unmanaged-pending nil
         lispm-desktop-kernel--plan-unmanaged-want nil
-        lispm-desktop-kernel--plan-unmanaged-env nil)
+        lispm-desktop-kernel--plan-unmanaged-env nil
+        lispm-desktop-kernel--plan-unmanaged-cmd-flag nil
+        lispm-desktop-kernel--plan-unmanaged-id nil)
   (when (boundp 'lispm-kernel-program-obtained-functions)
     (remove-hook 'lispm-kernel-program-obtained-functions
                  #'lispm-desktop-kernel--on-program-obtained))
@@ -1772,7 +1788,9 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
       'unsupported)
      ((and want hello (not rt-has-plan) (not api-ok)
            (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
-           (eq want lispm-desktop-kernel--plan-unmanaged-want))
+           (eq want lispm-desktop-kernel--plan-unmanaged-want)
+           (lispm-desktop-kernel--identity-still-matches-p
+            lispm-desktop-kernel--plan-unmanaged-id))
       'unsupported)
      ((and (or want env-forced cmd-forced) rejected (not rt-has-plan))
       (if lispm-desktop-kernel--plan-rejected-launcher-p
@@ -1785,7 +1803,9 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                     lispm-desktop-kernel--plan-launched-id))
               (and (not api-ok)
                    (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
-                   lispm-desktop-kernel--plan-unmanaged-env))
+                   lispm-desktop-kernel--plan-unmanaged-env
+                   (lispm-desktop-kernel--identity-still-matches-p
+                    lispm-desktop-kernel--plan-unmanaged-id)))
           (if (and (not cmd-forced)
                    (lispm-desktop-kernel--opaque-inline-launcher-p
                     (bound-and-true-p lispm-kernel-desktop-program)))
@@ -1810,13 +1830,13 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
         'unsupported-program))
      ((and (not want) cmd-forced (or (null hello) rt-has-plan)) 'command-forced)
      ((and (not want) hello rt-has-plan
-           (or (and (not control-ok)
-                    (not (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
-                              lispm-desktop-kernel--plan-unmanaged-env)))
-               (and (not api-ok)
+           (or (and (not api-ok)
                     (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                     (eq want lispm-desktop-kernel--plan-unmanaged-want)
-                    (not lispm-desktop-kernel--plan-unmanaged-env))
+                    (not lispm-desktop-kernel--plan-unmanaged-env)
+                    (not lispm-desktop-kernel--plan-unmanaged-cmd-flag)
+                    (lispm-desktop-kernel--identity-still-matches-p
+                     lispm-desktop-kernel--plan-unmanaged-id))
                (and (eq rt lispm-desktop-kernel--plan-launched-rt)
                     (not lispm-desktop-kernel--plan-launched-flag)
                     (not lispm-desktop-kernel--plan-launched-env)
