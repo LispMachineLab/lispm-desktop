@@ -898,7 +898,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                (string-prefix-p "--visit=" arg))
            'visit-attached)
           ((member arg '("--eval" "-eval" "--execute" "-execute"
-                         "-f" "--funcall" "-funcall" "--init-directory"))
+                         "-f" "--funcall" "-funcall" "--init-directory"
+                         "--insert" "-insert"))
            'value)))
    ((equal interp "node")
     (cond ((member arg '("-e" "--eval" "-p" "--print")) 'inline)
@@ -1022,6 +1023,51 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
   "Resolve empty PATH ENTRIES against final child working directory CWD."
   (mapcar (lambda (entry) (if (equal entry "") cwd entry)) entries))
 
+(defun lispm-desktop-kernel--node-pkg-export-target (val esm-p &optional depth)
+  "Extract string entry target from parsed package.json exports VAL."
+  (let ((d (or depth 0)))
+    (cond
+     ((> d 6) nil)
+     ((stringp val) val)
+     ((hash-table-p val)
+      (or (when-let* ((dot (gethash "." val)))
+            (lispm-desktop-kernel--node-pkg-export-target dot esm-p (1+ d)))
+          (cl-some (lambda (k)
+                     (when-let* ((sub (gethash k val)))
+                       (lispm-desktop-kernel--node-pkg-export-target sub esm-p (1+ d))))
+                   (if esm-p '("node" "import" "default") '("node" "require" "default"))))))))
+
+(defun lispm-desktop-kernel--node-pkg-entry (pkg-dir esm-p)
+  "Resolve entry point declared by `package.json' in PKG-DIR, or nil."
+  (ignore-errors
+    (let* ((pkg-json (expand-file-name "package.json" pkg-dir))
+           (attrs (and (file-regular-p pkg-json) (file-readable-p pkg-json)
+                       (file-attributes pkg-json)))
+           (size (and attrs (file-attribute-size attrs))))
+      (when (and (integerp size) (<= size (* 256 1024))
+                 (fboundp 'json-parse-string))
+        (let* ((data (with-temp-buffer
+                       (insert-file-contents pkg-json)
+                       (json-parse-string (buffer-string) :object-type 'hash-table)))
+               (exports (and (hash-table-p data) (gethash "exports" data)))
+               (target (or (lispm-desktop-kernel--node-pkg-export-target exports esm-p)
+                           (and (hash-table-p data)
+                                (let ((m (gethash "main" data)))
+                                  (and (stringp m) m))))))
+          (when (and (stringp target) (> (length target) 0)
+                     (not (file-remote-p target)))
+            (let ((cand (lispm-desktop-kernel--resolve-local-path target pkg-dir)))
+              (cl-find-if
+               (lambda (f) (and f (file-regular-p f) (file-readable-p f)))
+               (if esm-p
+                   (list cand)
+                 (list cand
+                       (concat cand ".js")
+                       (concat cand ".cjs")
+                       (concat cand ".json")
+                       (expand-file-name "index.js" cand)
+                       (expand-file-name "index.cjs" cand)))))))))))
+
 (defun lispm-desktop-kernel--resolve-node-preload (operand dir &optional esm-p)
   "Resolve Node preload OPERAND under DIR using CJS or ESM (when ESM-P) rules."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
@@ -1035,20 +1081,22 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                             (equal raw "..")))
            (pick-file
             (lambda (base allow-ext)
-              (cl-find-if
-               (lambda (cand) (and cand (file-regular-p cand) (file-readable-p cand)))
-               (if allow-ext
-                   (list base
-                         (concat base ".js")
-                         (concat base ".cjs")
-                         (concat base ".json")
-                         (expand-file-name "index.js" base)
-                         (expand-file-name "index.cjs" base)
-                         (expand-file-name "package.json" base))
-                 (list base
-                       (expand-file-name "package.json" base)
-                       (expand-file-name "index.js" base)
-                       (expand-file-name "index.mjs" base)))))))
+              (or (and (file-directory-p base)
+                       (lispm-desktop-kernel--node-pkg-entry base esm-p))
+                  (cl-find-if
+                   (lambda (cand) (and cand (file-regular-p cand) (file-readable-p cand)))
+                   (if allow-ext
+                       (list base
+                             (concat base ".js")
+                             (concat base ".cjs")
+                             (concat base ".json")
+                             (expand-file-name "index.js" base)
+                             (expand-file-name "index.cjs" base)
+                             (expand-file-name "package.json" base))
+                     (list base
+                           (expand-file-name "index.js" base)
+                           (expand-file-name "index.mjs" base)
+                           (expand-file-name "package.json" base))))))))
       (if path-spec-p
           (funcall pick-file
                    (lispm-desktop-kernel--resolve-local-path raw dir)
@@ -2153,6 +2201,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
            (not (and cmd-forced rt-has-plan))
            (not (and inherit-p rt-has-plan))
            (not (and (not want) rt-has-plan (not env-forced) (not cmd-forced)
+                     (not (and native-ok (lispm-desktop-kernel--client-plan-value)))
                      (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                      (or lispm-desktop-kernel--plan-unmanaged-env
                          lispm-desktop-kernel--plan-unmanaged-cmd-flag)))
