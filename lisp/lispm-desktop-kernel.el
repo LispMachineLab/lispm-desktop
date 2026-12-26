@@ -628,15 +628,15 @@ Returns `oversized' if expanded output exceeds MAX-CHARS (default 65536)."
   "Environment variable keys retained by the persistent `--env0-from' cache.")
 
 (defvar lispm-desktop-kernel--diag-deps nil
-  "When bound to `(ENV-VARS . ENV0-STAMPS)', records panel diagnostic dependencies.")
+  "When bound to `[ENV-TBL ENV0-TBL PATH-TBL]', records diagnostic dependencies.")
 
 (defun lispm-desktop-kernel--getenv-tracked (var)
   "Read environment variable VAR, recording its SHA-256 digest when tracking deps."
   (let ((val (getenv var)))
-    (when (consp lispm-desktop-kernel--diag-deps)
-      (unless (assoc var (car lispm-desktop-kernel--diag-deps))
-        (push (cons var (and (stringp val) (secure-hash 'sha256 val)))
-              (car lispm-desktop-kernel--diag-deps))))
+    (when (vectorp lispm-desktop-kernel--diag-deps)
+      (let ((tbl (aref lispm-desktop-kernel--diag-deps 0)))
+        (unless (gethash var tbl)
+          (puthash var (cons t (and (stringp val) (secure-hash 'sha256 val))) tbl))))
     val))
 
 (defvar lispm-desktop-kernel--env0-cache (make-hash-table :test #'equal)
@@ -660,9 +660,10 @@ Returns `oversized' if FILE is oversized, non-regular, remote, or unreadable."
                                  (file-attribute-size attrs)
                                  (file-attribute-file-identifier attrs))))
                (dep-key (cons file cwd))
-               (_ (when (and (consp lispm-desktop-kernel--diag-deps)
-                             (not (assoc dep-key (cdr lispm-desktop-kernel--diag-deps))))
-                    (push (list dep-key path stamp) (cdr lispm-desktop-kernel--diag-deps))))
+               (_ (when (vectorp lispm-desktop-kernel--diag-deps)
+                    (let ((tbl (aref lispm-desktop-kernel--diag-deps 1)))
+                      (unless (gethash dep-key tbl)
+                        (puthash dep-key (cons path stamp) tbl)))))
                (cached (and (not all-vars) stamp lispm-desktop-kernel--env0-cache
                             (gethash path lispm-desktop-kernel--env0-cache))))
           (cond
@@ -1079,9 +1080,16 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
 
 (defun lispm-desktop-kernel--resolve-local-path (path &optional base-dir)
   "Resolve PATH against BASE-DIR following symlinks before collapsing `..'."
-  (let ((default-directory (file-name-as-directory (or base-dir default-directory))))
-    (or (ignore-errors (file-truename path))
-        (expand-file-name path default-directory))))
+  (let* ((eff-base (file-name-as-directory (or base-dir default-directory)))
+         (default-directory eff-base)
+         (resolved (or (ignore-errors (file-truename path))
+                       (expand-file-name path default-directory))))
+    (when (vectorp lispm-desktop-kernel--diag-deps)
+      (let ((tbl (aref lispm-desktop-kernel--diag-deps 2))
+            (rkey (cons path eff-base)))
+        (unless (gethash rkey tbl)
+          (puthash rkey resolved tbl))))
+    resolved))
 
 (defun lispm-desktop-kernel--add-emacs-load-dir (operand load-path-pair)
   "Record Emacs `-L'/`--directory' OPERAND in LOAD-PATH-PAIR `(PREPEND . APPEND)'."
@@ -1125,7 +1133,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
             (cl-some (lambda (suffix)
                        (let ((cand (concat base suffix)))
                          (and (file-regular-p cand) (file-readable-p cand) cand)))
-                     '(".elc" ".elc.gz" ".el" ".el.gz" "")))
+                     '(".elc" ".elc.gz" ".el" ".el.gz" "" ".gz")))
         (let* ((get-default-lp
                 (lambda ()
                   (if (and (consp default-lp-box) (car default-lp-box))
@@ -1160,7 +1168,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                               (lambda (suffix)
                                 (let ((cand (expand-file-name (concat operand suffix) dir)))
                                   (and (file-regular-p cand) (file-readable-p cand) cand)))
-                              '(".elc" ".elc.gz" ".el" ".el.gz" ""))
+                              '(".elc" ".elc.gz" ".el" ".el.gz" "" ".gz"))
                    when hit return hit))))))
 
 (defun lispm-desktop-kernel--prescan-emacs-chdir (args base-dir)
@@ -2444,31 +2452,46 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
   "Return non-nil when cached diagnostic ENTRY still matches PROG-DIGEST and deps."
   (and (consp entry)
        (equal (nth 0 entry) prog-digest)
-       (cl-every (lambda (pair)
-                   (let ((cur (getenv (car pair))))
-                     (equal (and (stringp cur) (secure-hash 'sha256 cur))
-                            (cdr pair))))
-                 (nth 1 entry))
-       (cl-every (lambda (dep)
-                   (let* ((dep-key (nth 0 dep))
-                          (old-path (nth 1 dep))
-                          (old-stamp (nth 2 dep))
-                          (file (car dep-key))
-                          (cwd (cdr dep-key))
-                          (cur-path (and (stringp file) (> (length file) 0)
-                                         (not (file-remote-p file))
-                                         (lispm-desktop-kernel--resolve-local-path file cwd)))
-                          (attrs (and cur-path (not (file-remote-p cur-path))
-                                      (file-regular-p cur-path) (file-readable-p cur-path)
-                                      (file-attributes cur-path)))
-                          (cur-stamp (and attrs
-                                          (list (file-attribute-modification-time attrs)
-                                                (file-attribute-status-change-time attrs)
-                                                (file-attribute-size attrs)
-                                                (file-attribute-file-identifier attrs)))))
-                     (and (equal cur-path old-path)
-                          (equal cur-stamp old-stamp))))
-                 (nth 2 entry))))
+       (let ((ok t))
+         (maphash (lambda (var digest-cell)
+                    (when ok
+                      (let ((cur (getenv var)))
+                        (unless (equal (and (stringp cur) (secure-hash 'sha256 cur))
+                                       (cdr digest-cell))
+                          (setq ok nil)))))
+                  (nth 1 entry))
+         (when ok
+           (maphash (lambda (rkey old-resolved)
+                      (when ok
+                        (let ((cur-resolved
+                               (lispm-desktop-kernel--resolve-local-path
+                                (car rkey) (cdr rkey))))
+                          (unless (equal cur-resolved old-resolved)
+                            (setq ok nil)))))
+                    (nth 3 entry)))
+         (when ok
+           (maphash (lambda (dep-key old-pair)
+                      (when ok
+                        (let* ((old-path (car old-pair))
+                               (old-stamp (cdr old-pair))
+                               (file (car dep-key))
+                               (cwd (cdr dep-key))
+                               (cur-path (and (stringp file) (> (length file) 0)
+                                              (not (file-remote-p file))
+                                              (lispm-desktop-kernel--resolve-local-path file cwd)))
+                               (attrs (and cur-path (not (file-remote-p cur-path))
+                                           (file-regular-p cur-path) (file-readable-p cur-path)
+                                           (file-attributes cur-path)))
+                               (cur-stamp (and attrs
+                                               (list (file-attribute-modification-time attrs)
+                                                     (file-attribute-status-change-time attrs)
+                                                     (file-attribute-size attrs)
+                                                     (file-attribute-file-identifier attrs)))))
+                          (unless (and (equal cur-path old-path)
+                                       (equal cur-stamp old-stamp))
+                            (setq ok nil)))))
+                    (nth 2 entry)))
+         ok)))
 
 (defun lispm-desktop-kernel--panel-env-diagnostics ()
   "Return `(ENV-STATUS CMD-FORCED)' cached against exact observed dependencies."
@@ -2476,15 +2499,19 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
          (prog-digest (lispm-desktop-kernel--panel-prog-digest prog)))
     (if (lispm-desktop-kernel--panel-env-diag-valid-p
          lispm-desktop-kernel--panel-env-diag-cache prog-digest)
-        (nthcdr 3 lispm-desktop-kernel--panel-env-diag-cache)
-      (let* ((lispm-desktop-kernel--diag-deps (cons nil nil))
+        (nthcdr 4 lispm-desktop-kernel--panel-env-diag-cache)
+      (let* ((lispm-desktop-kernel--diag-deps
+              (vector (make-hash-table :test #'equal)
+                      (make-hash-table :test #'equal)
+                      (make-hash-table :test #'equal)))
              (env-status (lispm-desktop-kernel--env-experimental-plan-status prog))
              (cmd-forced (lispm-desktop-kernel--command-forces-plan-p prog))
              (val (list env-status cmd-forced)))
         (setq lispm-desktop-kernel--panel-env-diag-cache
               (list prog-digest
-                    (car lispm-desktop-kernel--diag-deps)
-                    (cdr lispm-desktop-kernel--diag-deps)
+                    (aref lispm-desktop-kernel--diag-deps 0)
+                    (aref lispm-desktop-kernel--diag-deps 1)
+                    (aref lispm-desktop-kernel--diag-deps 2)
                     env-status
                     cmd-forced))
         val))))
