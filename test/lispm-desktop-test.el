@@ -1992,6 +1992,164 @@ as a check box does, without waiting for Apply."
             (should (equal saved '(lispm-desktop-kernel))))
         (kill-buffer)))))
 
+(ert-deftest lispm-desktop-test-kernel-experimental-plan-launch-and-recovery ()
+  "Experimental Plan IR respects inherit/nil/t, binds launch preference,
+reconciles state from handshake, falls back on env-injection errors,
+drains pending responses before exit refresh, and clears state on stop."
+  (let* ((lispm-desktop-kernel t)
+         (orig-featurep (symbol-function 'featurep))
+         (lispm-desktop-kernel--plan-launched-rt nil)
+         (lispm-desktop-kernel--plan-launched-want nil)
+         (lispm-desktop-kernel--plan-launched-env nil)
+         (lispm-desktop-kernel--plan-launched-fallback nil)
+         (lispm-desktop-kernel--plan-launched-at nil)
+         (lispm-desktop-kernel--plan-observed-rt nil)
+         (lispm-desktop-kernel--plan-observed-state nil)
+         (lispm-desktop-kernel--plan-observed-want nil)
+         (lispm-desktop-kernel--plan-observed-env nil)
+         (cur-rt nil)
+         (rt-live nil)
+         (rt-exited nil)
+         (rt-pending nil)
+         (rt-hello nil)
+         (hook-ok t)
+         (api-ok t)
+         (refreshes 0)
+         (seen-flags '()))
+    (unless (get 'lispm-kernel-state-error 'error-conditions)
+      (define-error 'lispm-kernel-state-error "Kernel state error"))
+    (dlet ((lispm-desktop-kernel-experimental-plan 'inherit)
+           (lispm-kernel-experimental-plan t))
+      (let ((process-environment
+             (cl-remove-if (lambda (e) (string-prefix-p "LISPM_KERNEL_EXPERIMENTAL_PLAN=" e))
+                           (copy-sequence process-environment))))
+        (cl-letf (((symbol-function 'lispm-desktop-kernel--on-p) (lambda () t))
+                  ((symbol-function 'lispm-desktop-kernel--schedule-settings-refresh)
+                   (lambda () (setq refreshes (1+ refreshes))))
+                  ((symbol-function 'lispm-desktop-kernel--client-start-hook-p) (lambda () hook-ok))
+                  ((symbol-function 'lispm-desktop-kernel--client-plan-api-p) (lambda () api-ok))
+                  ((symbol-function 'lispm-desktop-kernel--client-native-plan-p) (lambda () t))
+                  ((symbol-function 'featurep)
+                   (lambda (feature &optional subfeature)
+                     (or (eq feature 'lispm-kernel)
+                         (funcall orig-featurep feature subfeature))))
+                  ((symbol-function 'lispm-kernel-desktop-peek-runtime) (lambda () cur-rt))
+                  ((symbol-function 'lispm-kernel-runtime-p) (lambda (x) (eq x cur-rt)))
+                  ((symbol-function 'lispm-kernel-live-p) (lambda (_rt) rt-live))
+                  ((symbol-function 'lispm-kernel-pending-p) (lambda (_rt) rt-pending))
+                  ((symbol-function 'lispm-kernel-runtime-exited) (lambda (_rt) rt-exited))
+                  ((symbol-function 'lispm-kernel-runtime-hello) (lambda (_rt) rt-hello)))
+          ;; 1. inherit follows client value; explicit nil/t override it.
+          (should (eq (lispm-desktop-kernel-experimental-plan-effective-p) t))
+          (setq lispm-desktop-kernel-experimental-plan nil)
+          (should-not (lispm-desktop-kernel-experimental-plan-effective-p))
+          (setq lispm-desktop-kernel-experimental-plan t)
+          (should (eq (lispm-desktop-kernel-experimental-plan-effective-p) t))
+          ;; 2. Pending before handshake, active once hello advertises :experimental-plan.
+          (setq cur-rt (list 'rt-1) rt-live t rt-exited nil rt-pending nil rt-hello nil refreshes 0)
+          (lispm-desktop-kernel--around-start-runtime
+           (lambda (_p) (push lispm-kernel-experimental-plan seen-flags) cur-rt)
+           "lispm-kernel")
+          (should (equal (car seen-flags) t))
+          (should (= refreshes 1))
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'pending))
+          (setq rt-hello '(:features (:experimental-plan)))
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'active))
+          ;; Toggling preference off while running reports restart-needed.
+          (setq lispm-desktop-kernel-experimental-plan nil)
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed))
+          ;; Older client without launch hook sees launcher-forced for explicit override,
+          ;; but restart-needed when inheriting a native client default.
+          (setq hook-ok nil api-ok nil)
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'launcher-forced))
+          (let ((lispm-kernel-experimental-plan nil))
+            (setq lispm-desktop-kernel-experimental-plan 'inherit)
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed)))
+          (setq hook-ok t api-ok t lispm-desktop-kernel-experimental-plan t)
+          ;; 3. Handshake without :experimental-plan after requesting it -> not-activated.
+          (setq cur-rt (list 'rt-2) rt-live t rt-exited nil rt-hello '(:features ()))
+          (lispm-desktop-kernel--around-start-runtime
+           (lambda (_p) (push lispm-kernel-experimental-plan seen-flags) cur-rt)
+           "lispm-kernel")
+          (should (equal (car seen-flags) t))
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'not-activated))
+          ;; 4. Env-forced at launch -> env var removed while running -> restart-needed;
+          ;; failed ambient opt-in + new Desktop opt-in -> restart-needed;
+          ;; and env var added after unflagged launch -> restart-needed.
+          (setq lispm-desktop-kernel-experimental-plan nil
+                cur-rt (list 'rt-env) rt-live t rt-exited nil
+                rt-hello '(:features (:experimental-plan)))
+          (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))
+            (lispm-desktop-kernel--around-start-runtime (lambda (_p) cur-rt) "lispm-kernel")
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'env-forced)))
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed))
+          (setq cur-rt (list 'rt-env-fail) rt-hello '(:features ()))
+          (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))
+            (lispm-desktop-kernel--around-start-runtime (lambda (_p) cur-rt) "lispm-kernel")
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'not-activated))
+            (setq lispm-desktop-kernel-experimental-plan t)
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed)))
+          (setq lispm-desktop-kernel-experimental-plan nil
+                cur-rt (list 'rt-env-add) rt-hello '(:features ()))
+          (lispm-desktop-kernel--around-start-runtime (lambda (_p) cur-rt) "lispm-kernel")
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'off))
+          (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed)))
+          ;; Turning off a managed opt-in while env is also set prompts restart first.
+          (setq lispm-desktop-kernel-experimental-plan t
+                cur-rt (list 'rt-env-managed) rt-hello '(:features (:experimental-plan)))
+          (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))
+            (lispm-desktop-kernel--around-start-runtime (lambda (_p) cur-rt) "lispm-kernel")
+            (setq lispm-desktop-kernel-experimental-plan nil)
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed)))
+          ;; Unmanaged client without start hook distinguishes post-launch env opt-in
+          ;; (restart-needed) from an already-present failed ambient opt-in (not-activated).
+          (setq lispm-desktop-kernel-experimental-plan nil
+                hook-ok nil api-ok nil
+                cur-rt (list 'rt-unmanaged-post) rt-hello '(:features ()))
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'off))
+          (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed)))
+          (setq cur-rt (list 'rt-unmanaged) rt-hello '(:features ()))
+          (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'not-activated)))
+          (setq hook-ok t api-ok t lispm-desktop-kernel-experimental-plan t)
+          ;; 5. Sync env-injection error falls back and reports launcher-blocked;
+          ;; unrelated state errors still propagate.
+          (let ((attempts 0))
+            (setq cur-rt (list 'rt-3) rt-live t rt-exited nil rt-hello '(:features ()))
+            (lispm-desktop-kernel--around-start-runtime
+             (lambda (_p)
+               (setq attempts (1+ attempts))
+               (if lispm-kernel-experimental-plan
+                   (signal 'lispm-kernel-state-error
+                           (list "Cannot inject LISPM_KERNEL_EXPERIMENTAL_PLAN into env -i command: x"))
+                 cur-rt))
+             (list "env" "-i" "lispm-kernel"))
+            (should (= attempts 2))
+            (should (eq lispm-desktop-kernel--plan-launched-fallback 'launcher-blocked))
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'launcher-blocked))
+            (should-error
+             (lispm-desktop-kernel--around-start-runtime
+              (lambda (_p)
+                (signal 'lispm-kernel-state-error
+                        (list "No kernel program to run: (env LISPM_KERNEL_EXPERIMENTAL_PLAN=1)")))
+              (list "env" "FOO=1" "lispm-kernel"))
+             :type 'lispm-kernel-state-error))
+          ;; 6. Exit transition waits until pending responses drain before refreshing.
+          (setq refreshes 0 rt-live nil rt-exited t rt-pending t)
+          (should (lispm-desktop-kernel--draining-p cur-rt))
+          (lispm-desktop-kernel--note-runtime-transition cur-rt)
+          (should (= refreshes 0))
+          (setq rt-pending nil)
+          (lispm-desktop-kernel--note-runtime-transition cur-rt)
+          (should (= refreshes 1))
+          ;; 7. Stop hook clears transient launch state.
+          (lispm-desktop-kernel--on-stop)
+          (should-not lispm-desktop-kernel--plan-launched-rt)
+          (should-not lispm-desktop-kernel--plan-launched-env)
+          (should-not lispm-desktop-kernel--plan-launched-fallback))))))
+
 (ert-deftest lispm-desktop-test-directory ()
   "`lispm-desktop-directory' is the checkout, holding the agents' icons."
   (should (file-exists-p (expand-file-name "lisp/lispm-desktop.el" lispm-desktop-directory)))
@@ -11871,7 +12029,7 @@ it.  As LispM's terminal, a panel is listed in the minibuffer instead."
     "startup-command" "startup-service" "service-level"
     "update-check-automatically" "update-schedule"
     "update-install-automatically" "store-update-automatically"
-    "kernel" "emacs-build")
+    "kernel" "kernel-experimental-plan" "emacs-build")
   "The settings `settings_get' lists, each control a Control Panels panel
 offers.  The rules that mean something on one system only, pty and Apple
 Events, are there where they do.  Listed out, so that none is lost as the
