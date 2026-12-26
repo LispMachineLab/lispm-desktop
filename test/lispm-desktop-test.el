@@ -1993,147 +1993,94 @@ as a check box does, without waiting for Apply."
         (kill-buffer)))))
 
 (ert-deftest lispm-desktop-test-kernel-experimental-plan-launch-and-recovery ()
-  "Experimental Plan IR respects inherit/nil/t, gates wrappers, recovers from
-stderr and synchronous env-injection rejections, reconciles on handshake,
-and invalidates cached rejections when the executable or argv changes."
-  (let* ((tmp (make-temp-file "lispm-plan-test-" t))
-         (bin-a (expand-file-name "lispm-kernel" tmp))
-         (bin-b (expand-file-name "lispm-kernel-x86_64-linux" tmp))
-         (lispm-desktop-kernel t)
+  "Experimental Plan IR respects inherit/nil/t, binds launch preference,
+reconciles state from handshake, falls back on env-injection errors,
+and clears transient state on stop."
+  (let* ((lispm-desktop-kernel t)
          (orig-featurep (symbol-function 'featurep))
-         (lispm-desktop-kernel--plan-rejected-program nil)
-         (lispm-desktop-kernel--plan-rejected-at nil)
-         (lispm-desktop-kernel--plan-rejected-retried nil)
-         (lispm-desktop-kernel--plan-rejected-launcher-p nil)
          (lispm-desktop-kernel--plan-launched-rt nil)
-         (lispm-desktop-kernel--plan-launched-id nil)
-         (lispm-desktop-kernel--plan-launched-flag nil)
-         (lispm-desktop-kernel--plan-launched-cmd-flag nil)
-         (lispm-desktop-kernel--plan-launched-inline nil)
-         (lispm-desktop-kernel--plan-launched-env nil)
+         (lispm-desktop-kernel--plan-launched-want nil)
+         (lispm-desktop-kernel--plan-launched-fallback nil)
          (lispm-desktop-kernel--plan-launched-at nil)
-         (lispm-desktop-kernel--plan-launched-stderr "")
-         (lispm-desktop-kernel--plan-launched-rejected nil)
-         (lispm-desktop-kernel--plan-launched-rejected-at nil)
          (lispm-desktop-kernel--plan-observed-rt nil)
          (lispm-desktop-kernel--plan-observed-state nil)
-         (lispm-desktop-kernel--runtime-observers nil)
          (cur-rt nil)
          (rt-live nil)
          (rt-exited nil)
          (rt-hello nil)
-         (stderr-live t)
-         (stderr-filter #'ignore)
-         (stderr-sentinel #'ignore)
-         (fake-stderr (make-pipe-process :name "lispm-plan-test-stderr" :noquery t))
          (seen-flags '()))
     (unless (get 'lispm-kernel-state-error 'error-conditions)
       (define-error 'lispm-kernel-state-error "Kernel state error"))
     (dlet ((lispm-desktop-kernel-experimental-plan 'inherit)
-           (lispm-kernel-experimental-plan t)
-           (lispm-kernel-experimental-plan-wrapper-safe t)
-           (lispm-kernel-desktop-program bin-a))
+           (lispm-kernel-experimental-plan t))
       (let ((process-environment
              (cl-remove-if (lambda (e) (string-prefix-p "LISPM_KERNEL_EXPERIMENTAL_PLAN=" e))
                            (copy-sequence process-environment))))
-        (unwind-protect
-        (progn
-          (with-temp-file bin-a (insert "#!/bin/sh\n"))
-          (set-file-modes bin-a #o755)
-          (with-temp-file bin-b (insert "#!/bin/sh\n# v2\n"))
-          (set-file-modes bin-b #o755)
-          (set-process-filter fake-stderr (lambda (p s) (funcall stderr-filter p s)))
-          (set-process-sentinel fake-stderr (lambda (p e) (funcall stderr-sentinel p e)))
-          (cl-letf (((symbol-function 'lispm-desktop-kernel--on-p) (lambda () t))
-                    ((symbol-function 'lispm-desktop-kernel--schedule-settings-refresh) #'ignore)
-                    ((symbol-function 'lispm-desktop-kernel--client-plan-api-p) (lambda () t))
-                    ((symbol-function 'lispm-desktop-kernel--client-native-plan-p) (lambda () t))
-                    ((symbol-function 'featurep)
-                     (lambda (feature &optional subfeature)
-                       (or (eq feature 'lispm-kernel)
-                           (funcall orig-featurep feature subfeature))))
-                    ((symbol-function 'lispm-kernel-desktop-peek-runtime) (lambda () cur-rt))
-                    ((symbol-function 'lispm-kernel-runtime-p) (lambda (x) (eq x cur-rt)))
-                    ((symbol-function 'lispm-kernel-live-p) (lambda (_rt) rt-live))
-                    ((symbol-function 'lispm-kernel-pending-p) (lambda (_rt) nil))
-                    ((symbol-function 'lispm-kernel-runtime-exited) (lambda (_rt) rt-exited))
-                    ((symbol-function 'lispm-kernel-runtime-hello) (lambda (_rt) rt-hello))
-                    ((symbol-function 'lispm-kernel-runtime-process) (lambda (_rt) nil))
-                    ((symbol-function 'lispm-kernel-runtime-stderr)
-                     (lambda (_rt) (if stderr-live fake-stderr nil))))
-            ;; 1. inherit follows client value; explicit nil overrides client t.
-            (should (eq (lispm-desktop-kernel-experimental-plan-effective-p) t))
-            (setq lispm-desktop-kernel-experimental-plan nil)
-            (should-not (lispm-desktop-kernel-experimental-plan-effective-p))
-            (setq lispm-desktop-kernel-experimental-plan t)
-            (should (eq (lispm-desktop-kernel-experimental-plan-effective-p) t))
-            ;; 2. Production wrapper capability gate honors lispm-kernel-experimental-plan-wrapper-safe.
-            (let ((wrapper (list "env" "FOO=1" bin-a)))
-              (dlet ((lispm-kernel-experimental-plan-wrapper-safe nil))
-                (should-not (lispm-desktop-kernel-experimental-plan-supported-p wrapper))
-                (setq cur-rt (list 'rt-wrap) rt-live t rt-exited nil rt-hello '(:features ()))
-                (lispm-desktop-kernel--around-start-runtime
-                 (lambda (_p) (push lispm-kernel-experimental-plan seen-flags) cur-rt)
-                 wrapper)
-                (should (equal (car seen-flags) nil)))
-              (should (lispm-desktop-kernel-experimental-plan-supported-p wrapper)))
-            ;; 3. Split stderr rejection across chunks + EOF -> unflagged fallback retry.
-            (setq cur-rt (list 'rt-1) rt-live t rt-exited nil rt-hello nil stderr-live t)
+        (cl-letf (((symbol-function 'lispm-desktop-kernel--on-p) (lambda () t))
+                  ((symbol-function 'lispm-desktop-kernel--schedule-settings-refresh) #'ignore)
+                  ((symbol-function 'lispm-desktop-kernel--client-plan-api-p) (lambda () t))
+                  ((symbol-function 'lispm-desktop-kernel--client-native-plan-p) (lambda () t))
+                  ((symbol-function 'featurep)
+                   (lambda (feature &optional subfeature)
+                     (or (eq feature 'lispm-kernel)
+                         (funcall orig-featurep feature subfeature))))
+                  ((symbol-function 'lispm-kernel-desktop-peek-runtime) (lambda () cur-rt))
+                  ((symbol-function 'lispm-kernel-runtime-p) (lambda (x) (eq x cur-rt)))
+                  ((symbol-function 'lispm-kernel-live-p) (lambda (_rt) rt-live))
+                  ((symbol-function 'lispm-kernel-runtime-exited) (lambda (_rt) rt-exited))
+                  ((symbol-function 'lispm-kernel-runtime-hello) (lambda (_rt) rt-hello)))
+          ;; 1. inherit follows client value; explicit nil/t override it.
+          (should (eq (lispm-desktop-kernel-experimental-plan-effective-p) t))
+          (setq lispm-desktop-kernel-experimental-plan nil)
+          (should-not (lispm-desktop-kernel-experimental-plan-effective-p))
+          (setq lispm-desktop-kernel-experimental-plan t)
+          (should (eq (lispm-desktop-kernel-experimental-plan-effective-p) t))
+          ;; 2. Pending before handshake, active once hello advertises :experimental-plan.
+          (setq cur-rt (list 'rt-1) rt-live t rt-exited nil rt-hello nil)
+          (lispm-desktop-kernel--around-start-runtime
+           (lambda (_p) (push lispm-kernel-experimental-plan seen-flags) cur-rt)
+           "lispm-kernel")
+          (should (equal (car seen-flags) t))
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'pending))
+          (setq rt-hello '(:features (:experimental-plan)))
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'active))
+          ;; Toggling preference off while running reports restart-needed.
+          (setq lispm-desktop-kernel-experimental-plan nil)
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed))
+          (setq lispm-desktop-kernel-experimental-plan t)
+          ;; 3. Handshake without :experimental-plan after requesting it -> unsupported-program.
+          (setq cur-rt (list 'rt-2) rt-live t rt-exited nil rt-hello '(:features ()))
+          (lispm-desktop-kernel--around-start-runtime
+           (lambda (_p) (push lispm-kernel-experimental-plan seen-flags) cur-rt)
+           "lispm-kernel")
+          (should (equal (car seen-flags) t))
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'unsupported-program))
+          ;; 4. Sync env-injection error falls back and reports launcher-blocked;
+          ;; unrelated state errors still propagate.
+          (let ((attempts 0))
+            (setq cur-rt (list 'rt-3) rt-live t rt-exited nil rt-hello '(:features ()))
             (lispm-desktop-kernel--around-start-runtime
-             (lambda (_p) (push lispm-kernel-experimental-plan seen-flags) cur-rt)
-             bin-a)
-            (should (equal (car seen-flags) t))
-            (funcall (process-filter fake-stderr) fake-stderr "error: unknown option --experi")
-            (funcall (process-filter fake-stderr) fake-stderr "mental-plan")
-            (setq rt-live nil rt-exited t stderr-live nil)
-            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'unsupported-program))
-            ;; Subsequent launch retries unflagged and marks retried.
-            (setq cur-rt (list 'rt-2) rt-live t rt-exited nil rt-hello '(:features ()))
-            (lispm-desktop-kernel--around-start-runtime
-             (lambda (_p) (push lispm-kernel-experimental-plan seen-flags) cur-rt)
-             bin-a)
-            (should (equal (car seen-flags) nil))
-            (should lispm-desktop-kernel--plan-rejected-retried)
-            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'unsupported-program))
-            ;; 4. Changing executable invalidates cached rejection and reconciles on handshake.
-            (setq lispm-kernel-desktop-program bin-b)
-            (should-not (lispm-desktop-kernel--plan-rejected-p bin-b))
-            (setq cur-rt (list 'rt-3) rt-live t rt-exited nil rt-hello nil)
-            (lispm-desktop-kernel--around-start-runtime
-             (lambda (_p) (push lispm-kernel-experimental-plan seen-flags) cur-rt)
-             bin-b)
-            (should (equal (car seen-flags) t))
-            (setq rt-hello '(:features (:experimental-plan)))
-            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'active))
-            ;; 5. Sync env-injection error falls back and reports launcher-blocked; unrelated error propagates.
-            (let ((wrap-cmd (list "env" "-i" "-S" "-S ${K}" bin-b))
-                  (attempts 0))
-              (setq lispm-kernel-desktop-program wrap-cmd
-                    cur-rt (list 'rt-4) rt-live t rt-exited nil rt-hello '(:features ()))
-              (lispm-desktop-kernel--around-start-runtime
-               (lambda (_p)
-                 (setq attempts (1+ attempts))
-                 (if lispm-kernel-experimental-plan
-                     (signal 'lispm-kernel-state-error
-                             (list "Cannot inject LISPM_KERNEL_EXPERIMENTAL_PLAN into env -i command: x"))
-                   cur-rt))
-               wrap-cmd)
-              (should (= attempts 2))
-              (should lispm-desktop-kernel--plan-rejected-launcher-p)
-              (should (eq (lispm-desktop-kernel-experimental-plan-state) 'launcher-blocked))
-              ;; Raw argv change invalidates cached rejection.
-              (should-not (lispm-desktop-kernel--plan-rejected-p (list "env" "-i" bin-b)))
-              ;; Unrelated state error is not swallowed.
-              (should-error
-               (lispm-desktop-kernel--around-start-runtime
-                (lambda (_p)
-                  (signal 'lispm-kernel-state-error
-                          (list "No kernel program to run: (env LISPM_KERNEL_EXPERIMENTAL_PLAN=1)")))
-                (list "env" "FOO=1" bin-b))
-               :type 'lispm-kernel-state-error))))
-      (lispm-desktop-kernel--detach-runtime-observers)
-      (when (process-live-p fake-stderr) (delete-process fake-stderr))
-      (delete-directory tmp t))))))
+             (lambda (_p)
+               (setq attempts (1+ attempts))
+               (if lispm-kernel-experimental-plan
+                   (signal 'lispm-kernel-state-error
+                           (list "Cannot inject LISPM_KERNEL_EXPERIMENTAL_PLAN into env -i command: x"))
+                 cur-rt))
+             (list "env" "-i" "lispm-kernel"))
+            (should (= attempts 2))
+            (should (eq lispm-desktop-kernel--plan-launched-fallback 'launcher-blocked))
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'launcher-blocked))
+            (should-error
+             (lispm-desktop-kernel--around-start-runtime
+              (lambda (_p)
+                (signal 'lispm-kernel-state-error
+                        (list "No kernel program to run: (env LISPM_KERNEL_EXPERIMENTAL_PLAN=1)")))
+              (list "env" "FOO=1" "lispm-kernel"))
+             :type 'lispm-kernel-state-error))
+          ;; 5. Stop hook clears transient launch state.
+          (lispm-desktop-kernel--on-stop)
+          (should-not lispm-desktop-kernel--plan-launched-rt)
+          (should-not lispm-desktop-kernel--plan-launched-fallback))))))
 
 (ert-deftest lispm-desktop-test-directory ()
   "`lispm-desktop-directory' is the checkout, holding the agents' icons."
