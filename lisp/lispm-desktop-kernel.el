@@ -1033,12 +1033,19 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
 
 (defun lispm-desktop-kernel--node-pkg-export-target (val esm-p &optional depth subpath conditions)
   "Extract string entry target from parsed package.json exports VAL.
-Preserves JSON key declaration order and supports `*` pattern exports."
+Preserves JSON key declaration order, array fallbacks, and `*` specificity."
   (let ((d (or depth 0))
         (sub (or subpath ".")))
     (cond
      ((> d 6) nil)
      ((stringp val) (and (equal sub ".") val))
+     ((vectorp val)
+      (let ((i 0) (n (length val)) (hit nil))
+        (while (and (< i n) (null hit))
+          (setq hit (lispm-desktop-kernel--node-pkg-export-target
+                     (aref val i) esm-p (1+ d) sub conditions)
+                i (1+ i)))
+        hit))
      ((consp val)
       (let* ((sub-sym (intern sub))
              (sub-entry (and (zerop d) (assq sub-sym val))))
@@ -1047,24 +1054,37 @@ Preserves JSON key declaration order and supports `*` pattern exports."
           (lispm-desktop-kernel--node-pkg-export-target
            (cdr sub-entry) esm-p (1+ d) "." conditions))
          ((and (zerop d) (not (equal sub ".")))
-          ;; Check wildcard subpath patterns such as `"./*" -> "./dist/*.js"'.
-          (let ((hit nil))
+          ;; Rank matching `*` subpath patterns by Node specificity:
+          ;; longest prefix before `*`, then longest suffix after `*`.
+          (let ((matches nil)
+                (hit nil))
             (dolist (pair val)
-              (when (and (null hit) (consp pair) (symbolp (car pair)))
+              (when (and (consp pair) (symbolp (car pair)))
                 (let* ((k (symbol-name (car pair)))
                        (star (string-search "*" k)))
                   (when star
                     (let ((pre (substring k 0 star))
                           (post (substring k (1+ star))))
-                      (when (and (>= (length sub) (+ (length pre) (length post)))
+                      (when (and (not (string-search "*" post))
+                                 (>= (length sub) (+ (length pre) (length post)))
                                  (string-prefix-p pre sub)
                                  (string-suffix-p post sub))
-                        (let* ((mid (substring sub (length pre)
-                                               (- (length sub) (length post))))
-                               (raw-target (lispm-desktop-kernel--node-pkg-export-target
-                                            (cdr pair) esm-p (1+ d) "." conditions)))
-                          (when (stringp raw-target)
-                            (setq hit (string-replace "*" mid raw-target))))))))))
+                        (let ((mid (substring sub (length pre)
+                                              (- (length sub) (length post)))))
+                          (push (list (length pre) (length post) mid (cdr pair))
+                                matches))))))))
+            (setq matches
+                  (sort (nreverse matches)
+                        (lambda (a b)
+                          (or (> (car a) (car b))
+                              (and (= (car a) (car b))
+                                   (> (cadr a) (cadr b)))))))
+            (dolist (m matches)
+              (when (null hit)
+                (let ((raw-target (lispm-desktop-kernel--node-pkg-export-target
+                                   (nth 3 m) esm-p (1+ d) "." conditions)))
+                  (when (stringp raw-target)
+                    (setq hit (string-replace "*" (nth 2 m) raw-target))))))
             hit))
          (t
           (let ((allowed (append (mapcar #'intern conditions)
@@ -1878,7 +1898,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                same-rt
                (not live)
                (not (lispm-desktop-kernel--runtime-draining-p rt))
-               (or exited (null rt))
+               (or exited (null rt) (lispm-desktop-kernel--stderr-eof-p rt))
                (null rt-hello)
                (or lispm-desktop-kernel--plan-launched-rejected
                    (lispm-desktop-kernel--stderr-rejects-plan-p
@@ -2113,10 +2133,10 @@ kernel's program in the background, its messages on the frame clock,
 then `lispm-kernel-package-mode' and `lispm-kernel-exec-mode', where the
 kernel's Lisp has them."
   (lispm-desktop-kernel--load)
-  (lispm-desktop-kernel--set-unmanaged-stderr-mark)
   (lispm-desktop-kernel--install-start-hook)
   (lispm-desktop-kernel--clock-on)
   (unless (lispm-desktop-kernel--on-p)
+    (lispm-desktop-kernel--set-unmanaged-stderr-mark)
     (condition-case err
         (funcall (lispm-desktop-kernel--mode) 1)
       (error
@@ -2463,7 +2483,13 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
            (eq cmd-forced lispm-desktop-kernel--plan-unmanaged-cmd-flag)
            (lispm-desktop-kernel--identity-still-matches-p
             lispm-desktop-kernel--plan-unmanaged-id))
-      'unsupported)
+      (if native-ok
+          (if (and (not cmd-forced)
+                   (lispm-desktop-kernel--opaque-inline-launcher-p
+                    (bound-and-true-p lispm-kernel-desktop-program)))
+              'launcher-blocked
+            'unsupported-program)
+        'unsupported))
      ((and (or want env-forced cmd-forced) rejected (not rt-has-plan))
       (if lispm-desktop-kernel--plan-rejected-launcher-p
           'launcher-blocked
