@@ -576,21 +576,26 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
   "Split `env -S' SPEC honoring quotes, comments, and `env -S' escapes."
   (mapcar #'cddr (lispm-desktop-kernel--tokenize-env-s-spans spec lookup-fn)))
 
-(defvar lispm-desktop-kernel--env0-cache nil
-  "Optional per-operation hash table caching parsed `--env0-from' entries.")
+(defvar lispm-desktop-kernel--env0-cache (make-hash-table :test #'equal)
+  "Metadata-validated cache mapping `--env0-from' paths to `(STAMP . ENTRIES)'.")
 
 (defun lispm-desktop-kernel--env0-file-entries (file cwd)
   "Return alist of `(KEY . VALUE)' entries from NUL-delimited FILE under CWD."
   (ignore-errors
     (when (and (stringp file) (> (length file) 0) (not (file-remote-p file)))
       (let* ((path (lispm-desktop-kernel--resolve-local-path file cwd))
-             (cached (and lispm-desktop-kernel--env0-cache path
-                          (gethash path lispm-desktop-kernel--env0-cache 'miss))))
-        (if (and cached (not (eq cached 'miss)))
-            cached
-          (let* ((attrs (and path (file-regular-p path) (file-readable-p path)
-                             (file-attributes path)))
-                 (size (and attrs (file-attribute-size attrs)))
+             (attrs (and path (file-regular-p path) (file-readable-p path)
+                         (file-attributes path)))
+             (stamp (and attrs
+                         (list (file-attribute-modification-time attrs)
+                               (file-attribute-status-change-time attrs)
+                               (file-attribute-size attrs)
+                               (file-attribute-file-identifier attrs))))
+             (cached (and stamp lispm-desktop-kernel--env0-cache
+                          (gethash path lispm-desktop-kernel--env0-cache))))
+        (if (and cached (equal (car cached) stamp))
+            (cdr cached)
+          (let* ((size (and attrs (file-attribute-size attrs)))
                  (res (when (and (integerp size) (<= size (* 1024 1024)))
                         (let ((out '()))
                           (with-temp-buffer
@@ -602,8 +607,10 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                                             (substring entry (1+ eq-pos)))
                                       out))))
                           (nreverse out)))))
-            (when (and lispm-desktop-kernel--env0-cache path)
-              (puthash path res lispm-desktop-kernel--env0-cache))
+            (when (and stamp lispm-desktop-kernel--env0-cache)
+              (when (>= (hash-table-count lispm-desktop-kernel--env0-cache) 64)
+                (clrhash lispm-desktop-kernel--env0-cache))
+              (puthash path (cons stamp res) lispm-desktop-kernel--env0-cache))
             res))))))
 
 (defun lispm-desktop-kernel--env0-entries-lookup (entries var &optional first-wins)
@@ -875,8 +882,10 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
              (while (and (< i len) (not kind))
                (let ((ch (aref arg i)))
                  (cond
-                  ((memq ch '(?c ?m))
+                  ((eq ch ?c)
                    (setq kind (if (= i (1- len)) 'inline 'inline-attached)))
+                  ((eq ch ?m)
+                   (setq kind (if (= i (1- len)) 'py-module 'py-module-attached)))
                   ((memq ch '(?W ?X))
                    (setq kind (if (= i (1- len)) 'value 'attached))
                    (setq i len))))
@@ -1164,7 +1173,34 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
       (when path-part
         (lispm-desktop-kernel--decode-esm-url-path path-part)))))
 
-(defun lispm-desktop-kernel--resolve-node-preload (operand dir &optional esm-p conditions)
+(defun lispm-desktop-kernel--resolve-python-module (mod dir &optional pythonpath)
+  "Resolve Python `-m' module MOD under DIR and PYTHONPATH to a source file."
+  (when (and (stringp mod) (> (length mod) 0) (not (file-remote-p mod)))
+    (let ((parts (split-string mod "\\." nil)))
+      (when (cl-every (lambda (p) (and (> (length p) 0)
+                                       (not (equal p "."))
+                                       (not (equal p ".."))
+                                       (not (string-search "/" p))))
+                      parts)
+        (let* ((rel (mapconcat #'identity parts "/"))
+               (dirs (append (and (stringp dir) (list dir))
+                             (and (stringp pythonpath) (> (length pythonpath) 0)
+                                  (lispm-desktop-kernel--resolve-exec-path
+                                   (lispm-desktop-kernel--split-literal-path pythonpath)
+                                   dir))))
+               (found nil))
+          (dolist (d dirs)
+            (when (and (null found) (stringp d) (> (length d) 0) (not (file-remote-p d)))
+              (let ((base (lispm-desktop-kernel--resolve-local-path rel d)))
+                (setq found
+                      (cl-find-if
+                       (lambda (f) (and f (file-regular-p f) (file-readable-p f)))
+                       (list (concat base ".py")
+                             (expand-file-name "__main__.py" base)
+                             (expand-file-name "__init__.py" base)))))))
+          found)))))
+
+(defun lispm-desktop-kernel--resolve-node-preload (operand dir &optional esm-p conditions node-path)
   "Resolve Node preload OPERAND under DIR using CJS or ESM (when ESM-P) rules."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
     (let* ((raw (cond
@@ -1241,6 +1277,17 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                   (let ((parent (directory-file-name (file-name-directory cur))))
                     (setq cur (unless (equal parent cur) parent)
                           depth (1+ depth))))))
+            (when (and (null found) (not esm-p) (stringp node-path) (> (length node-path) 0))
+              (dolist (np (lispm-desktop-kernel--resolve-exec-path
+                           (lispm-desktop-kernel--split-literal-path node-path) dir))
+                (when (and (null found) (stringp np) (> (length np) 0) (not (file-remote-p np)))
+                  (let* ((pkg-dir (and pkg-name (expand-file-name pkg-name np)))
+                         (exp-hit (and pkg-dir (file-directory-p pkg-dir)
+                                       (lispm-desktop-kernel--node-pkg-entry
+                                        pkg-dir esm-p t subpath conditions t)))
+                         (cand-base (expand-file-name raw np))
+                         (hit (or exp-hit (funcall pick-file cand-base t t))))
+                    (when hit (setq found hit))))))
             found))))))
 
 (defun lispm-desktop-kernel--split-node-options (str)
@@ -1272,7 +1319,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
             (push (apply #'string (nreverse buf)) tokens))))
       (nreverse tokens))))
 
-(defun lispm-desktop-kernel--fingerprint-node-options (node-options dir conditions)
+(defun lispm-desktop-kernel--fingerprint-node-options (node-options dir conditions &optional node-path)
   "Return fingerprinted preload and env-file dependencies from NODE-OPTIONS."
   (let ((rest (lispm-desktop-kernel--split-node-options node-options))
         (deps '()))
@@ -1285,7 +1332,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
             (let ((resolved (lispm-desktop-kernel--resolve-node-preload
                              operand dir
                              (member a '("--import" "--loader" "--experimental-loader"))
-                             conditions)))
+                             conditions node-path)))
               (push (if resolved
                         (lispm-desktop-kernel--fingerprint-file operand resolved)
                       operand)
@@ -1298,7 +1345,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                             (or (string-prefix-p "--import=" a)
                                 (string-prefix-p "--loader=" a)
                                 (string-prefix-p "--experimental-loader=" a))
-                            conditions)))
+                            conditions node-path)))
             (push (if resolved
                       (lispm-desktop-kernel--fingerprint-file a resolved)
                     a)
@@ -1370,6 +1417,8 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
          (node-inline-seen nil)
          (node-conditions '())
          (child-node-options (getenv "NODE_OPTIONS"))
+         (child-node-path (getenv "NODE_PATH"))
+         (child-pythonpath (getenv "PYTHONPATH"))
          (interp-opts-done nil)
          (emacs-load-path (cons '() '()))
          (child-emacs-load-path (getenv "EMACSLOADPATH"))
@@ -1392,6 +1441,8 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
               (setq child-exec-path '("/usr/bin" "/bin")
                     child-emacs-load-path nil
                     child-node-options nil
+                    child-node-path nil
+                    child-pythonpath nil
                     process-environment
                     (cl-remove-if (lambda (e) (string-prefix-p "HOME=" e))
                                   process-environment)))
@@ -1408,6 +1459,12 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                                   entries "NODE_OPTIONS" env-stage-clear)))
                   (setq child-node-options (cdr hit)))
                 (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
+                                  entries "NODE_PATH" env-stage-clear)))
+                  (setq child-node-path (cdr hit)))
+                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
+                                  entries "PYTHONPATH" env-stage-clear)))
+                  (setq child-pythonpath (cdr hit)))
+                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
                                   entries "HOME" env-stage-clear)))
                   (setq process-environment
                         (cons (concat "HOME=" (cdr hit)) process-environment)))))
@@ -1419,6 +1476,10 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                 (setq child-emacs-load-path nil))
                ((equal var "NODE_OPTIONS")
                 (setq child-node-options nil))
+               ((equal var "NODE_PATH")
+                (setq child-node-path nil))
+               ((equal var "PYTHONPATH")
+                (setq child-pythonpath nil))
                ((equal var "HOME")
                 (setq process-environment
                       (cl-remove-if (lambda (e) (string-prefix-p "HOME=" e))
@@ -1432,6 +1493,10 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                 (setq child-emacs-load-path (cdr pair)))
                ((equal (car pair) "NODE_OPTIONS")
                 (setq child-node-options (cdr pair)))
+               ((equal (car pair) "NODE_PATH")
+                (setq child-node-path (cdr pair)))
+               ((equal (car pair) "PYTHONPATH")
+                (setq child-pythonpath (cdr pair)))
                ((equal (car pair) "HOME")
                 (setq process-environment
                       (cons (concat "HOME=" (cdr pair)) process-environment)))))
@@ -1453,7 +1518,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
       (setq node-conditions
             (lispm-desktop-kernel--prescan-node-conditions rest child-node-options))
       (when-let* ((nopts (lispm-desktop-kernel--fingerprint-node-options
-                          child-node-options default-directory node-conditions)))
+                          child-node-options default-directory node-conditions child-node-path)))
         (push (cons 'node-options nopts) out)))
     (while rest
       (let ((arg (pop rest)))
@@ -1525,6 +1590,14 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                (member arg '("-uNODE_OPTIONS" "--unset=NODE_OPTIONS")))
           (push "NODE_OPTIONS" env-stage-unsets)
           (push arg out))
+         ((and env-wrapper-p (not env-opts-done)
+               (member arg '("-uNODE_PATH" "--unset=NODE_PATH")))
+          (push "NODE_PATH" env-stage-unsets)
+          (push arg out))
+         ((and env-wrapper-p (not env-opts-done)
+               (member arg '("-uPYTHONPATH" "--unset=PYTHONPATH")))
+          (push "PYTHONPATH" env-stage-unsets)
+          (push arg out))
          ((and env-wrapper-p (not env-opts-done) (equal arg "--env0-from"))
           (push arg out)
           (when rest
@@ -1564,7 +1637,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
           (let* ((eq-pos (string-search "=" arg))
                  (k (substring arg 0 eq-pos))
                  (v (substring arg (1+ eq-pos))))
-            (when (member k '("PATH" "EMACSLOADPATH" "NODE_OPTIONS" "HOME"))
+            (when (member k '("PATH" "EMACSLOADPATH" "NODE_OPTIONS" "NODE_PATH" "PYTHONPATH" "HOME"))
               (push (cons k v) env-stage-assigns)))
           (push (cons 'env-assign (secure-hash 'sha256 arg)) out))
          ;; Child command after `env' options/assignments (including after `--').
@@ -1600,7 +1673,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                         (lispm-desktop-kernel--prescan-node-conditions
                          rest child-node-options))
                   (when-let* ((nopts (lispm-desktop-kernel--fingerprint-node-options
-                                      child-node-options default-directory node-conditions)))
+                                      child-node-options default-directory node-conditions child-node-path)))
                     (push (cons 'node-options nopts) out)))))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
@@ -1648,7 +1721,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                                     (or (string-prefix-p "--import=" arg)
                                         (string-prefix-p "--loader=" arg)
                                         (string-prefix-p "--experimental-loader=" arg))
-                                    node-conditions)
+                                    node-conditions child-node-path)
                                  (let ((direct (and (stringp operand)
                                                     (> (length operand) 0)
                                                     (not (file-remote-p operand))
@@ -1689,6 +1762,16 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                           (if (file-directory-p path)
                               (file-name-as-directory path)
                             (file-name-directory path)))))))
+             ((eq kind 'py-module-attached)
+              (let* ((mpos (string-search "m" arg 1))
+                     (mod (and mpos (substring arg (1+ mpos))))
+                     (resolved (lispm-desktop-kernel--resolve-python-module
+                                mod default-directory child-pythonpath)))
+                (setq interp-script-seen t)
+                (push (if resolved
+                          (lispm-desktop-kernel--fingerprint-file arg resolved)
+                        arg)
+                      out)))
              ((eq kind 'inline-attached)
               (push arg out)
               (if (equal interp-name "node")
@@ -1737,7 +1820,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                              (lispm-desktop-kernel--resolve-node-preload
                               operand default-directory
                               (member arg '("--import" "--loader" "--experimental-loader"))
-                              node-conditions))
+                              node-conditions child-node-path))
                             (t
                              (let ((direct (and (stringp operand)
                                                 (> (length operand) 0)
@@ -1747,6 +1830,14 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                                (and direct (file-regular-p direct) (file-readable-p direct) direct))))))
                       (when (eq kind 'script)
                         (setq interp-script-seen t))
+                      (push (if resolved
+                                (lispm-desktop-kernel--fingerprint-file operand resolved)
+                              operand)
+                            out)))
+                   ((eq kind 'py-module)
+                    (let ((resolved (lispm-desktop-kernel--resolve-python-module
+                                     operand default-directory child-pythonpath)))
+                      (setq interp-script-seen t)
                       (push (if resolved
                                 (lispm-desktop-kernel--fingerprint-file operand resolved)
                               operand)
@@ -2082,8 +2173,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
 
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
-  (let* ((lispm-desktop-kernel--env0-cache (make-hash-table :test #'equal))
-         (raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
+  (let* ((raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
          (inherit-p (eq raw-pref 'inherit))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p program))
@@ -2531,8 +2621,7 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
   "Return current status of experimental Plan IR for Control Panels.
 Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
 `pending', `unconfirmed', `restart-needed', `active', or `off'."
-  (let* ((lispm-desktop-kernel--env0-cache (make-hash-table :test #'equal))
-         (raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
+  (let* ((raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
          (inherit-p (eq raw-pref 'inherit))
          (env-forced (lispm-desktop-kernel--env-experimental-plan-p))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
