@@ -583,6 +583,9 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 (defvar lispm-desktop-kernel--env0-cache (make-hash-table :test #'equal)
   "Metadata-validated cache mapping `--env0-from' paths to `(STAMP . ENTRIES)'.")
 
+(defvar lispm-desktop-kernel--env0-var-cache (make-hash-table :test #'equal)
+  "Metadata-validated cache mapping `(PATH VAR FIRST-WINS)' to `(STAMP . HIT)'.")
+
 (defun lispm-desktop-kernel--env0-file-entries (file cwd &optional all-vars)
   "Return `(KEY . VALUE)' entries from NUL-delimited FILE under CWD.
 When ALL-VARS is nil, cache only `lispm-desktop-kernel--env0-tracked-keys'."
@@ -680,17 +683,38 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                           (let* ((f (nth 1 entry))
                                  (c (nth 2 entry))
                                  (need-all (not (member var lispm-desktop-kernel--env0-tracked-keys)))
-                                 (entries
+                                 (hit
                                   (if need-all
-                                      (let* ((ck (cons f c))
-                                             (cached (gethash ck expansion-env0-cache 'miss)))
-                                        (if (not (eq cached 'miss))
-                                            cached
-                                          (puthash ck (lispm-desktop-kernel--env0-file-entries f c t)
-                                                   expansion-env0-cache)))
-                                    (lispm-desktop-kernel--env0-file-entries f c nil)))
-                                 (hit (lispm-desktop-kernel--env0-entries-lookup
-                                       entries var (nth 3 entry))))
+                                      (let* ((resolved (lispm-desktop-kernel--resolve-local-path f c))
+                                             (attrs (and resolved (file-regular-p resolved)
+                                                         (file-readable-p resolved)
+                                                         (file-attributes resolved)))
+                                             (stamp (and attrs
+                                                         (list (file-attribute-modification-time attrs)
+                                                               (file-attribute-status-change-time attrs)
+                                                               (file-attribute-size attrs)
+                                                               (file-attribute-file-identifier attrs))))
+                                             (vk (and stamp (list resolved var (nth 3 entry))))
+                                             (vcached (and vk (hash-table-p lispm-desktop-kernel--env0-var-cache)
+                                                           (gethash vk lispm-desktop-kernel--env0-var-cache))))
+                                        (if (and vcached (equal (car vcached) stamp))
+                                            (cdr vcached)
+                                          (let* ((ck (cons f c))
+                                                 (cached (gethash ck expansion-env0-cache 'miss))
+                                                 (entries (if (not (eq cached 'miss))
+                                                              cached
+                                                            (puthash ck (lispm-desktop-kernel--env0-file-entries f c t)
+                                                                     expansion-env0-cache)))
+                                                 (res (lispm-desktop-kernel--env0-entries-lookup
+                                                       entries var (nth 3 entry))))
+                                            (when (and vk (hash-table-p lispm-desktop-kernel--env0-var-cache))
+                                              (when (>= (hash-table-count lispm-desktop-kernel--env0-var-cache) 32)
+                                                (clrhash lispm-desktop-kernel--env0-var-cache))
+                                              (puthash vk (cons stamp res) lispm-desktop-kernel--env0-var-cache))
+                                            res)))
+                                    (lispm-desktop-kernel--env0-entries-lookup
+                                     (lispm-desktop-kernel--env0-file-entries f c nil)
+                                     var (nth 3 entry)))))
                             (when hit
                               (setq found t val (cdr hit))))
                         (when (equal (car entry) var)
@@ -839,45 +863,48 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
           base))
        t))
 
+(defun lispm-desktop-kernel--unwrap-env-command (raw)
+  "Unwrap leading `env'/`genv' stages from command RAW and return child argv list."
+  (when (consp raw)
+    (let* ((prog (car raw))
+           (args (cdr raw))
+           (base (and (stringp prog) (file-name-nondirectory prog))))
+      (if (lispm-desktop-kernel--env-program-p base)
+          (let ((rest (lispm-desktop-kernel--expand-env-args prog args))
+                (opts-done nil)
+                (found nil))
+            (while (and rest (not found))
+              (let ((a (car rest)))
+                (cond
+                 ((not (stringp a)) (setq found t))
+                 ((and (not opts-done) (equal a "--"))
+                  (setq opts-done t rest (cdr rest)))
+                 ((and (not opts-done)
+                       (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from" "-L" "-U")))
+                  (setq rest (cddr rest)))
+                 ((and (not opts-done) (string-prefix-p "-" a))
+                  (setq rest (cdr rest)))
+                 ((equal a "-")
+                  (setq rest (cdr rest)))
+                 ((string-match-p "=" a)
+                  (setq rest (cdr rest)))
+                 ((lispm-desktop-kernel--env-program-p a)
+                  (setq opts-done nil rest (cdr rest)))
+                 (t (setq found t)))))
+            (and found rest))
+        raw))))
+
 (defun lispm-desktop-kernel--command-forces-plan-p (&optional program)
   "Return non-nil when direct kernel command PROGRAM passes `--experimental-plan'."
-  (let ((raw (or program (bound-and-true-p lispm-kernel-desktop-program))))
-    (when (consp raw)
-      (let* ((prog (car raw))
-             (args (cdr raw))
-             (base (and (stringp prog) (file-name-nondirectory prog)))
-             (child-cmd
-              (if (lispm-desktop-kernel--env-program-p base)
-                  (let ((rest (lispm-desktop-kernel--expand-env-args prog args))
-                        (opts-done nil)
-                        (found nil))
-                    (while (and rest (not found))
-                      (let ((a (car rest)))
-                        (cond
-                         ((not (stringp a)) (setq found t))
-                         ((and (not opts-done) (equal a "--"))
-                          (setq opts-done t rest (cdr rest)))
-                         ((and (not opts-done)
-                               (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from" "-L" "-U")))
-                          (setq rest (cddr rest)))
-                         ((and (not opts-done) (string-prefix-p "-" a))
-                          (setq rest (cdr rest)))
-                         ((equal a "-")
-                          (setq rest (cdr rest)))
-                         ((string-match-p "=" a)
-                          (setq rest (cdr rest)))
-                         ((lispm-desktop-kernel--env-program-p a)
-                          (setq opts-done nil rest (cdr rest)))
-                         (t (setq found t)))))
-                    (and found rest))
-                raw))
-             (cbase (and (consp child-cmd) (stringp (car child-cmd))
-                         (file-name-nondirectory (car child-cmd))))
-             (cargs (and (consp child-cmd) (cdr child-cmd))))
-        ;; Only direct `lispm-kernel' invocations (optionally under `env') confirm flag forwarding.
-        (and (lispm-desktop-kernel--direct-kernel-basename-p cbase)
-             (member "--experimental-plan" cargs)
-             t)))))
+  (let* ((raw (or program (bound-and-true-p lispm-kernel-desktop-program)))
+         (child-cmd (lispm-desktop-kernel--unwrap-env-command raw))
+         (cbase (and (consp child-cmd) (stringp (car child-cmd))
+                     (file-name-nondirectory (car child-cmd))))
+         (cargs (and (consp child-cmd) (cdr child-cmd))))
+    ;; Only direct `lispm-kernel' invocations (optionally under `env') confirm flag forwarding.
+    (and (lispm-desktop-kernel--direct-kernel-basename-p cbase)
+         (member "--experimental-plan" cargs)
+         t)))
 
 (defconst lispm-desktop-kernel--interpreters
   '("sbcl" "emacs")
@@ -1559,6 +1586,14 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
          (not (lispm-desktop-kernel--direct-kernel-basename-p
                (file-name-nondirectory exe))))))
 
+(defun lispm-desktop-kernel--launcher-can-block-plan-p (program)
+  "Return non-nil when PROGRAM is an opaque wrapper (not a direct or `env' kernel)."
+  (and (lispm-desktop-kernel--opaque-inline-launcher-p program)
+       (let* ((child (lispm-desktop-kernel--unwrap-env-command program))
+              (cbase (and (consp child) (stringp (car child))
+                          (file-name-nondirectory (car child)))))
+         (not (lispm-desktop-kernel--direct-kernel-basename-p cbase)))))
+
 (defun lispm-desktop-kernel--cached-rejection-still-matches-p (program)
   "Return non-nil when cached rejected binary matches PROGRAM (non-destructive)."
   (let ((rej lispm-desktop-kernel--plan-rejected-program))
@@ -1800,6 +1835,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
     (lispm-desktop-kernel--set-unmanaged-stderr-mark)
     (when (hash-table-p lispm-desktop-kernel--env0-cache)
     (clrhash lispm-desktop-kernel--env0-cache))
+  (when (hash-table-p lispm-desktop-kernel--env0-var-cache)
+    (clrhash lispm-desktop-kernel--env0-var-cache))
   (setq lispm-desktop-kernel--plan-unmanaged-rt nil
           lispm-desktop-kernel--plan-unmanaged-prev-rt nil
           lispm-desktop-kernel--plan-unmanaged-pending nil
@@ -1837,6 +1874,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                  #'lispm-desktop-kernel--note-unmanaged-restart))
   (when (hash-table-p lispm-desktop-kernel--env0-cache)
     (clrhash lispm-desktop-kernel--env0-cache))
+  (when (hash-table-p lispm-desktop-kernel--env0-var-cache)
+    (clrhash lispm-desktop-kernel--env0-var-cache))
   (setq lispm-desktop-kernel--plan-unmanaged-rt nil
         lispm-desktop-kernel--plan-unmanaged-prev-rt nil
         lispm-desktop-kernel--plan-unmanaged-pending nil
@@ -1919,6 +1958,8 @@ modes off."
   (interactive)
   (when (lispm-desktop-kernel-draining-p)
     (user-error (lispm-desktop-tr "Finishing pending work…")))
+  (unless lispm-desktop-kernel
+    (user-error (lispm-desktop-tr "lispm-kernel is off")))
   ;; Preserve unretried flag rejections so Restart Now performs an unflagged fallback first.
   (unless (and (lispm-desktop-kernel--plan-rejected-p)
                (not lispm-desktop-kernel--plan-rejected-retried))
@@ -1928,9 +1969,7 @@ modes off."
           lispm-desktop-kernel--plan-launched-rejected nil
           lispm-desktop-kernel--plan-launched-rejected-at nil
           lispm-desktop-kernel--plan-launched-stderr ""))
-  (cond ((not lispm-desktop-kernel)
-         (user-error (lispm-desktop-tr "lispm-kernel is off")))
-        ((not (lispm-desktop-kernel--on-p))
+  (cond ((not (lispm-desktop-kernel--on-p))
          (lispm-desktop-kernel-apply t t))
         ((fboundp 'lispm-kernel-desktop-restart)
          (lispm-kernel-desktop-restart))
@@ -2182,7 +2221,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
         (if (lispm-desktop-kernel--identity-still-matches-p
              lispm-desktop-kernel--plan-unmanaged-id)
             (if (and (not cmd-forced)
-                     (lispm-desktop-kernel--opaque-inline-launcher-p
+                     (lispm-desktop-kernel--launcher-can-block-plan-p
                       (bound-and-true-p lispm-kernel-desktop-program)))
                 'launcher-blocked
               'unsupported-program)
@@ -2224,7 +2263,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
             lispm-desktop-kernel--plan-unmanaged-id))
       (if native-ok
           (if (and (not cmd-forced)
-                   (lispm-desktop-kernel--opaque-inline-launcher-p
+                   (lispm-desktop-kernel--launcher-can-block-plan-p
                     (bound-and-true-p lispm-kernel-desktop-program)))
               'launcher-blocked
             'unsupported-program)
@@ -2244,7 +2283,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                    (lispm-desktop-kernel--identity-still-matches-p
                     lispm-desktop-kernel--plan-unmanaged-id)))
           (if (and (not cmd-forced)
-                   (lispm-desktop-kernel--opaque-inline-launcher-p
+                   (lispm-desktop-kernel--launcher-can-block-plan-p
                     (bound-and-true-p lispm-kernel-desktop-program)))
               'launcher-blocked
             'unsupported-program)
@@ -2266,7 +2305,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
            lispm-desktop-kernel--plan-launched-inline
            (lispm-desktop-kernel--identity-still-matches-p
             lispm-desktop-kernel--plan-launched-id))
-      (if (lispm-desktop-kernel--opaque-inline-launcher-p
+      (if (lispm-desktop-kernel--launcher-can-block-plan-p
            (bound-and-true-p lispm-kernel-desktop-program))
           'launcher-blocked
         'unsupported-program))
@@ -2293,9 +2332,11 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
 (defun lispm-desktop-kernel--plan-pref-changed (symbol _value operation _where)
   "Refresh the Kernel control panel when Plan IR preferences change globally."
   (when (eq operation 'set)
-    (when (and (eq symbol 'lispm-kernel-desktop-program)
-               (hash-table-p lispm-desktop-kernel--env0-cache))
-      (clrhash lispm-desktop-kernel--env0-cache))
+    (when (eq symbol 'lispm-kernel-desktop-program)
+      (when (hash-table-p lispm-desktop-kernel--env0-cache)
+        (clrhash lispm-desktop-kernel--env0-cache))
+      (when (hash-table-p lispm-desktop-kernel--env0-var-cache)
+        (clrhash lispm-desktop-kernel--env0-var-cache)))
     (lispm-desktop-kernel--schedule-settings-refresh)))
 
 (add-variable-watcher 'lispm-desktop-kernel-experimental-plan
@@ -2304,6 +2345,18 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                       #'lispm-desktop-kernel--plan-pref-changed)
 (add-variable-watcher 'lispm-kernel-desktop-program
                       #'lispm-desktop-kernel--plan-pref-changed)
+
+(defun lispm-desktop-kernel-unload-function ()
+  "Clean up variable watchers and hooks when unloading `lispm-desktop-kernel'."
+  (remove-variable-watcher 'lispm-desktop-kernel #'lispm-desktop-kernel--changed)
+  (remove-variable-watcher 'lispm-desktop-kernel-experimental-plan
+                           #'lispm-desktop-kernel--plan-pref-changed)
+  (remove-variable-watcher 'lispm-kernel-experimental-plan
+                           #'lispm-desktop-kernel--plan-pref-changed)
+  (remove-variable-watcher 'lispm-kernel-desktop-program
+                           #'lispm-desktop-kernel--plan-pref-changed)
+  (lispm-desktop-kernel--remove-start-hook)
+  nil)
 
 (defun lispm-desktop-kernel--changed (_symbol value operation _where)
   "Apply VALUE, set to `lispm-desktop-kernel' by OPERATION.
