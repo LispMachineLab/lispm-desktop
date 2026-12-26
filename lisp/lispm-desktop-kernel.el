@@ -340,17 +340,24 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
   (lispm-desktop-frame-request 'lispm-kernel)
   t)
 
+(defun lispm-desktop-kernel--runtime-draining-p (rt)
+  "Return non-nil while exited RT still has pending RPCs or stderr to drain."
+  (and rt
+       (or (and (fboundp 'lispm-kernel-runtime-exited)
+                (lispm-kernel-runtime-exited rt))
+           (and (fboundp 'lispm-kernel-live-p)
+                (not (lispm-kernel-live-p rt))))
+       (or (and (fboundp 'lispm-kernel-pending-p)
+                (lispm-kernel-pending-p rt))
+           (and (eq rt lispm-desktop-kernel--plan-launched-rt)
+                (not (lispm-desktop-kernel--stderr-eof-p rt))))
+       t))
+
 (defun lispm-desktop-kernel-draining-p ()
   "Return non-nil while an exited local kernel still has pending work to drain."
   (when-let* ((rt (and (fboundp 'lispm-kernel-desktop-peek-runtime)
                        (lispm-kernel-desktop-peek-runtime))))
-    (and (or (and (fboundp 'lispm-kernel-runtime-exited)
-                  (lispm-kernel-runtime-exited rt))
-             (and (fboundp 'lispm-kernel-live-p)
-                  (not (lispm-kernel-live-p rt))))
-         (fboundp 'lispm-kernel-pending-p)
-         (lispm-kernel-pending-p rt)
-         t)))
+    (lispm-desktop-kernel--runtime-draining-p rt)))
 
 (defun lispm-desktop-kernel--schedule-settings-refresh ()
   "Schedule an isolated Kernel panel refresh outside kernel dispatch."
@@ -377,15 +384,9 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
                               (lispm-kernel-runtime-exited runtime))
                          (and (fboundp 'lispm-kernel-live-p)
                               (not (lispm-kernel-live-p runtime)))))
-             (stderr-pending (and exited
-                                  (eq runtime lispm-desktop-kernel--plan-launched-rt)
-                                  (not (lispm-desktop-kernel--stderr-eof-p runtime))))
-             (pending-work (or (and exited
-                                    (fboundp 'lispm-kernel-pending-p)
-                                    (lispm-kernel-pending-p runtime))
-                               stderr-pending))
+             (draining (lispm-desktop-kernel--runtime-draining-p runtime))
              (state (cond
-                     ((and exited (not pending-work)) 'exited)
+                     ((and exited (not draining)) 'exited)
                      (exited 'draining)
                      ((and (fboundp 'lispm-kernel-runtime-hello)
                            (lispm-kernel-runtime-hello runtime))
@@ -590,56 +591,6 @@ so itself."
             (push arg out)))))
       (nreverse out))))
 
-(defun lispm-desktop-kernel--env-child-args (prog args)
-  "Return child command arguments after stripping `env' options and assignments."
-  (if (not (and (stringp prog) (equal (file-name-nondirectory prog) "env")))
-      (copy-sequence args)
-    (let ((rest (lispm-desktop-kernel--expand-env-args prog args))
-          (opts-done nil)
-          (cmd-found nil))
-      (while (and rest (not cmd-found))
-        (let ((arg (pop rest)))
-          (cond
-           ((not (stringp arg))
-            (setq cmd-found t))
-           ((and (not opts-done) (equal arg "--"))
-            (setq opts-done t))
-           ((and (not opts-done)
-                 (member arg '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from" "-L" "-U")))
-            (pop rest))
-           ((and (not opts-done) (string-prefix-p "-" arg))
-            nil)
-           ((string-match-p "=" arg)
-            nil)
-           (t
-            (setq cmd-found t)))))
-      (and cmd-found rest))))
-
-(defun lispm-desktop-kernel--shell-inline-tail (args)
-  "If POSIX shell ARGS invokes `-c', return `(t . AFTER-C-ARGS)', else nil."
-  (let ((case-fold-search nil)
-        (tail args)
-        (result nil))
-    (while (and tail (not result))
-      (let ((a (pop tail)))
-        (cond
-         ((not (stringp a)) (setq tail nil))
-         ((equal a "--") (setq tail nil))
-         ((and (string-prefix-p "-" a) (not (string-prefix-p "--" a))
-               (lispm-desktop-kernel--short-opt-has-flag-p a '(?c) '(?o ?O)))
-          (setq result (cons t tail)))
-         ((member a '("-o" "+o" "-O" "+O" "--rcfile" "--init-file"))
-          (pop tail))
-         ((and (or (string-prefix-p "-" a) (string-prefix-p "+" a))
-               (not (string-prefix-p "--" a))
-               (> (length a) 1)
-               (memq (aref a (1- (length a))) '(?o ?O)))
-          (pop tail))
-         ((or (string-prefix-p "-" a) (string-prefix-p "+" a))
-          nil)
-         (t (setq tail nil)))))
-    result))
-
 (defun lispm-desktop-kernel--direct-kernel-basename-p (base)
   "Return non-nil when executable basename BASE is a direct `lispm-kernel' binary."
   (and (stringp base)
@@ -704,8 +655,19 @@ so itself."
   "Classify option ARG for INTERP as `script', `load', `value', `inline', or nil."
   (cond
    ((member interp '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish"))
-    (cond ((equal arg "-c") 'inline)
-          ((member arg '("-o" "+o" "-O" "+O" "--rcfile" "--init-file")) 'value)))
+    (cond ((or (equal arg "-c")
+               (and (string-prefix-p "-" arg)
+                    (not (string-prefix-p "--" arg))
+                    (> (length arg) 1)
+                    (let ((case-fold-search nil))
+                      (string-match-p "\\`-[^oO]*c" arg))))
+           'inline)
+          ((or (member arg '("-o" "+o" "-O" "+O" "--rcfile" "--init-file"))
+               (and (or (string-prefix-p "-" arg) (string-prefix-p "+" arg))
+                    (not (string-prefix-p "--" arg))
+                    (> (length arg) 1)
+                    (memq (aref arg (1- (length arg))) '(?o ?O))))
+           'value)))
    ((member interp '("python" "python3"))
     (cond ((member arg '("-c" "-m")) 'inline)
           ((member arg '("-W" "-X" "--check-hash-based-pycs")) 'value)))
@@ -756,17 +718,29 @@ so itself."
               (and attrs (file-attribute-size attrs))))
     arg))
 
-(defun lispm-desktop-kernel--resolve-emacs-load (operand emacs-load-path)
-  "Resolve Emacs `-l'/`--load' OPERAND via `default-directory' and load path."
+(defun lispm-desktop-kernel--add-emacs-load-dir (operand load-path-pair)
+  "Record Emacs `-L'/`--directory' OPERAND in LOAD-PATH-PAIR `(PREPEND . APPEND)'."
+  (when (and (stringp operand) (> (length operand) 0))
+    (let* ((append-p (string-prefix-p path-separator operand))
+           (raw-dir (if append-p (substring operand (length path-separator)) operand)))
+      (when (and (> (length raw-dir) 0) (not (file-remote-p raw-dir)))
+        (let ((expanded (expand-file-name raw-dir default-directory)))
+          (if append-p
+              (push expanded (cdr load-path-pair))
+            (push expanded (car load-path-pair))))))))
+
+(defun lispm-desktop-kernel--resolve-emacs-load (operand load-path-pair)
+  "Resolve Emacs `-l'/`--load' OPERAND via `default-directory' and LOAD-PATH-PAIR."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
-    (let ((direct (expand-file-name operand)))
+    (let ((direct (expand-file-name operand))
+          (dirs (append (car load-path-pair) (reverse (cdr load-path-pair)))))
       (if (or (file-name-absolute-p operand)
               (and (file-regular-p direct) (file-readable-p direct)))
           (cl-some (lambda (suffix)
                      (let ((cand (concat direct suffix)))
                        (and (file-regular-p cand) (file-readable-p cand) cand)))
                    '(".elc" ".el" ""))
-        (cl-loop for dir in (reverse emacs-load-path)
+        (cl-loop for dir in dirs
                  for hit = (cl-some
                             (lambda (suffix)
                               (let ((cand (expand-file-name (concat operand suffix) dir)))
@@ -781,7 +755,7 @@ so itself."
          (interp-name (lispm-desktop-kernel--canonical-interpreter prog-base))
          (interp-script-seen nil)
          (interp-opts-done nil)
-         (emacs-load-path '())
+         (emacs-load-path (cons '() '()))
          (env-wrapper-p (equal prog-base "env"))
          (env-opts-done nil)
          (env-cmd-seen nil)
@@ -889,9 +863,8 @@ so itself."
          ((and (equal interp-name "emacs") (not interp-script-seen) (not interp-opts-done)
                (stringp arg) (string-prefix-p "--directory=" arg))
           (push arg out)
-          (let ((dir (substring arg (length "--directory="))))
-            (when (and (> (length dir) 0) (not (file-remote-p dir)))
-              (push (expand-file-name dir default-directory) emacs-load-path))))
+          (lispm-desktop-kernel--add-emacs-load-dir
+           (substring arg (length "--directory=")) emacs-load-path))
          ;; Emacs `--load=FILE' fingerprints the loaded Lisp file.
          ((and (equal interp-name "emacs") (not interp-script-seen) (not interp-opts-done)
                (stringp arg) (string-prefix-p "--load=" arg))
@@ -917,9 +890,7 @@ so itself."
                     (setq default-directory (expand-file-name operand default-directory))))
                  ((eq kind 'load-dir)
                   (push operand out)
-                  (when (and (stringp operand) (> (length operand) 0)
-                             (not (file-remote-p operand)))
-                    (push (expand-file-name operand default-directory) emacs-load-path)))
+                  (lispm-desktop-kernel--add-emacs-load-dir operand emacs-load-path))
                  ((memq kind '(script load))
                   (let ((resolved
                          (if (and (eq kind 'load) (equal interp-name "emacs"))
@@ -1125,24 +1096,6 @@ so itself."
                          (if (> (length window) 512)
                              (substring window (- (length window) 512))
                            window))))))))))))
-
-(defun lispm-desktop-kernel--short-opt-has-flag-p (arg targets stop-chars)
-  "Return non-nil when short option ARG has TARGETS before STOP-CHARS."
-  (when (and (stringp arg)
-             (string-prefix-p "-" arg)
-             (not (string-prefix-p "--" arg))
-             (> (length arg) 1))
-    (let ((i 1)
-          (len (length arg))
-          (found nil)
-          (stopped nil))
-      (while (and (< i len) (not found) (not stopped))
-        (let ((ch (aref arg i)))
-          (cond
-           ((memq ch targets) (setq found t))
-           ((memq ch stop-chars) (setq stopped t))
-           (t (setq i (1+ i))))))
-      found)))
 
 (defun lispm-desktop-kernel--opaque-inline-launcher-p (program)
   "Return non-nil when PROGRAM is a wrapper rather than a `lispm-kernel' binary."
