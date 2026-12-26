@@ -476,9 +476,14 @@ so itself."
 
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
-  (let* ((want (lispm-desktop-kernel-experimental-plan-effective-p))
+  (let* ((inherit-p (eq (default-value 'lispm-desktop-kernel-experimental-plan) 'inherit))
+         (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (env-on (lispm-desktop-kernel--env-plan-p))
-         (effective (and want (lispm-desktop-kernel--client-plan-api-p) t))
+         (effective (and want
+                         (if inherit-p
+                             (lispm-desktop-kernel--client-native-plan-p)
+                           (lispm-desktop-kernel--client-plan-api-p))
+                         t))
          (fallback nil)
          (rt (condition-case err
                  (let ((lispm-kernel-experimental-plan effective))
@@ -559,7 +564,9 @@ Returns one of `env-forced', `unsupported', `not-activated',
                                   (`(running ,_ ,since) since)
                                   (_ nil)))))))
     (cond
-     ((and env-forced rt-has-plan) 'env-forced)
+     ((and env-forced rt-has-plan
+           (not (and (not want) managed-rt-p lispm-desktop-kernel--plan-launched-want)))
+      'env-forced)
      ((and live (null hello)
            (numberp started-at)
            (< (- (float-time) started-at) 10.0))
@@ -572,10 +579,11 @@ Returns one of `env-forced', `unsupported', `not-activated',
            (eq lispm-desktop-kernel--plan-launched-fallback 'launcher-blocked))
       'launcher-blocked)
      ((and (or want env-forced) hello (not rt-has-plan)
-           managed-rt-p
-           (if want
-               lispm-desktop-kernel--plan-launched-want
-             lispm-desktop-kernel--plan-launched-env))
+           (if managed-rt-p
+               (if want
+                   lispm-desktop-kernel--plan-launched-want
+                 lispm-desktop-kernel--plan-launched-env)
+             (not hook-ok)))
       'not-activated)
      ((and env-forced (null rt)) 'env-forced)
      ((and (not want) hello rt-has-plan (not env-forced)
@@ -583,7 +591,11 @@ Returns one of `env-forced', `unsupported', `not-activated',
            (or (not opt-out-ok)
                (and managed-rt-p (not lispm-desktop-kernel--plan-launched-want))))
       'launcher-forced)
-     ((and hello (not (eq (and (or want env-forced) t) rt-has-plan))) 'restart-needed)
+     ((and hello
+           (or (not (eq (and (or want env-forced) t) rt-has-plan))
+               (and (not want) rt-has-plan managed-rt-p
+                    lispm-desktop-kernel--plan-launched-want)))
+      'restart-needed)
      (rt-has-plan 'active)
      (t 'off))))
 
@@ -592,14 +604,15 @@ Returns one of `env-forced', `unsupported', `not-activated',
   (when (eq operation 'set)
     (lispm-desktop-kernel--schedule-settings-refresh)))
 
-(defun lispm-desktop-kernel--plan-env-changed (_symbol newval operation _where)
-  "Refresh the Kernel control panel when `LISPM_KERNEL_EXPERIMENTAL_PLAN' flips."
+(defun lispm-desktop-kernel--plan-env-changed (_symbol _newval operation _where)
+  "Refresh the Kernel panel if global `LISPM_KERNEL_EXPERIMENTAL_PLAN' flips."
   (when (eq operation 'set)
-    (let* ((process-environment newval)
-           (now (lispm-desktop-kernel--env-plan-p)))
-      (unless (eq now lispm-desktop-kernel--plan-last-env)
-        (setq lispm-desktop-kernel--plan-last-env now)
-        (lispm-desktop-kernel--schedule-settings-refresh)))))
+    (run-at-time 0 nil
+                 (lambda ()
+                   (let ((now (lispm-desktop-kernel--env-plan-p)))
+                     (unless (eq now lispm-desktop-kernel--plan-last-env)
+                       (setq lispm-desktop-kernel--plan-last-env now)
+                       (lispm-desktop-kernel--schedule-settings-refresh)))))))
 
 (setq lispm-desktop-kernel--plan-last-env (lispm-desktop-kernel--env-plan-p))
 

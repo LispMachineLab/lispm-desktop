@@ -2093,7 +2093,20 @@ drains pending responses before exit refresh, and clears state on stop."
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'off))
           (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))
             (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed)))
-          (setq lispm-desktop-kernel-experimental-plan t)
+          ;; Turning off a managed opt-in while env is also set prompts restart first.
+          (setq lispm-desktop-kernel-experimental-plan t
+                cur-rt (list 'rt-env-managed) rt-hello '(:features (:experimental-plan)))
+          (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))
+            (lispm-desktop-kernel--around-start-runtime (lambda (_p) cur-rt) "lispm-kernel")
+            (setq lispm-desktop-kernel-experimental-plan nil)
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed)))
+          ;; Unmanaged client without start hook does not loop restart-needed on failed ambient opt-in.
+          (setq lispm-desktop-kernel-experimental-plan nil
+                hook-ok nil api-ok nil
+                cur-rt (list 'rt-unmanaged) rt-hello '(:features ()))
+          (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'not-activated)))
+          (setq hook-ok t api-ok t lispm-desktop-kernel-experimental-plan t)
           ;; 5. Sync env-injection error falls back and reports launcher-blocked;
           ;; unrelated state errors still propagate.
           (let ((attempts 0))
