@@ -670,6 +670,9 @@ so itself."
            'value)))
    ((member interp '("python" "python3"))
     (cond ((member arg '("-c" "-m")) 'inline)
+          ((and (string-prefix-p "-" arg) (not (string-prefix-p "--" arg))
+                (> (length arg) 2) (memq (aref arg 1) '(?c ?m)))
+           'inline-attached)
           ((member arg '("-W" "-X" "--check-hash-based-pycs")) 'value)))
    ((equal interp "sbcl")
     (cond ((equal arg "--script") 'script)
@@ -686,6 +689,11 @@ so itself."
            'value)))
    ((equal interp "node")
     (cond ((member arg '("-e" "--eval" "-p" "--print")) 'inline)
+          ((or (string-prefix-p "--eval=" arg)
+               (string-prefix-p "--print=" arg)
+               (and (string-prefix-p "-" arg) (not (string-prefix-p "--" arg))
+                    (> (length arg) 2) (memq (aref arg 1) '(?e ?p))))
+           'inline-attached)
           ((member arg '("-r" "--require" "--import" "-C" "--conditions"
                          "--input-type" "--loader" "--experimental-loader"
                          "--env-file" "--env-file-if-exists" "--title"
@@ -700,9 +708,13 @@ so itself."
            'value)))
    ((equal interp "perl")
     (cond ((member arg '("-e" "-E")) 'inline)
+          ((and (string-prefix-p "-" arg) (not (string-prefix-p "--" arg))
+                (> (length arg) 2) (memq (aref arg 1) '(?e ?E)))
+           'inline-attached)
           ((member arg '("-I" "-r")) 'value)))
    ((equal interp "ruby")
     (cond ((equal arg "-e") 'inline)
+          ((and (string-prefix-p "-e" arg) (> (length arg) 2)) 'inline-attached)
           ((member arg '("-I" "-r" "-E" "--encoding")) 'value)))))
 
 (defun lispm-desktop-kernel--fingerprint-file (arg resolved)
@@ -733,7 +745,7 @@ so itself."
   "Resolve Emacs `-l'/`--load' OPERAND via `default-directory' and LOAD-PATH-PAIR."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
     (let ((direct (expand-file-name operand))
-          (dirs (append (car load-path-pair) (reverse (cdr load-path-pair)))))
+          (dirs (append (reverse (car load-path-pair)) (reverse (cdr load-path-pair)))))
       (if (or (file-name-absolute-p operand)
               (and (file-regular-p direct) (file-readable-p direct)))
           (cl-some (lambda (suffix)
@@ -880,37 +892,39 @@ so itself."
                (lispm-desktop-kernel--interp-option-kind interp-name arg))
           (let ((kind (lispm-desktop-kernel--interp-option-kind interp-name arg)))
             (push arg out)
-            (when rest
-              (let ((operand (pop rest)))
-                (cond
-                 ((eq kind 'chdir)
-                  (push operand out)
-                  (when (and (stringp operand) (> (length operand) 0)
-                             (not (file-remote-p operand)))
-                    (setq default-directory (expand-file-name operand default-directory))))
-                 ((eq kind 'load-dir)
-                  (push operand out)
-                  (lispm-desktop-kernel--add-emacs-load-dir operand emacs-load-path))
-                 ((memq kind '(script load))
-                  (let ((resolved
-                         (if (and (eq kind 'load) (equal interp-name "emacs"))
-                             (lispm-desktop-kernel--resolve-emacs-load operand emacs-load-path)
-                           (let ((direct (and (stringp operand)
-                                              (> (length operand) 0)
-                                              (not (file-remote-p operand))
-                                              (expand-file-name operand))))
-                             (and direct (file-regular-p direct) (file-readable-p direct) direct)))))
-                    (when (eq kind 'script)
-                      (setq interp-script-seen t))
-                    (push (if resolved
-                              (lispm-desktop-kernel--fingerprint-file operand resolved)
-                            operand)
-                          out)))
-                 ((eq kind 'inline)
-                  (setq interp-script-seen t)
-                  (push operand out))
-                 (t
-                  (push operand out)))))))
+            (if (eq kind 'inline-attached)
+                (setq interp-script-seen t)
+              (when rest
+                (let ((operand (pop rest)))
+                  (cond
+                   ((eq kind 'chdir)
+                    (push operand out)
+                    (when (and (stringp operand) (> (length operand) 0)
+                               (not (file-remote-p operand)))
+                      (setq default-directory (expand-file-name operand default-directory))))
+                   ((eq kind 'load-dir)
+                    (push operand out)
+                    (lispm-desktop-kernel--add-emacs-load-dir operand emacs-load-path))
+                   ((memq kind '(script load))
+                    (let ((resolved
+                           (if (and (eq kind 'load) (equal interp-name "emacs"))
+                               (lispm-desktop-kernel--resolve-emacs-load operand emacs-load-path)
+                             (let ((direct (and (stringp operand)
+                                                (> (length operand) 0)
+                                                (not (file-remote-p operand))
+                                                (expand-file-name operand))))
+                               (and direct (file-regular-p direct) (file-readable-p direct) direct)))))
+                      (when (eq kind 'script)
+                        (setq interp-script-seen t))
+                      (push (if resolved
+                                (lispm-desktop-kernel--fingerprint-file operand resolved)
+                              operand)
+                            out)))
+                   ((eq kind 'inline)
+                    (setq interp-script-seen t)
+                    (push operand out))
+                   (t
+                    (push operand out))))))))
          ;; Interpreter's first positional script operand.
          ((and interp-name (not interp-script-seen) (stringp arg) (> (length arg) 0)
                (or interp-opts-done (not (string-prefix-p "-" arg))))
@@ -1195,7 +1209,7 @@ so itself."
      program (and effective (not opaque-wrapper) t) cmd-forced opaque-wrapper)
     (let* ((lispm-kernel-experimental-plan (and effective t))
            (rt (funcall orig program)))
-      (when (and rejected (not effective)
+      (when (and rejected (not effective) (not cmd-forced)
                  (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt))
         (setq lispm-desktop-kernel--plan-rejected-retried t))
       (lispm-desktop-kernel--attach-launched-runtime
@@ -1289,6 +1303,8 @@ modes off."
 (defun lispm-desktop-kernel-restart ()
   "Start lispm-kernel again at once, or try again to turn it on."
   (interactive)
+  (when (lispm-desktop-kernel-draining-p)
+    (user-error (lispm-desktop-tr "Finishing pending work…")))
   ;; Preserve unretried flag rejections so Restart Now performs an unflagged fallback first.
   (unless (and (lispm-desktop-kernel--plan-rejected-p)
                (not lispm-desktop-kernel--plan-rejected-retried))
