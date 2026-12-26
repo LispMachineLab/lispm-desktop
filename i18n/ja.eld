@@ -1677,6 +1677,7 @@ Rust のパッケージマネージャ Cargo が
   ("Experimental Plan IR requires a newer lispm-kernel client." . "実験的 Plan IR を使用するには、より新しい lispm-kernel クライアントが必要です。")
   ("lispm-kernel started without Plan IR enabled (check the kernel binary or launcher)." . "lispm-kernel は Plan IR が無効のまま起動しました（カーネル実行ファイルまたはランチャーを確認してください）。")
   ("Restart lispm-kernel to apply the Experimental Plan IR change." . "実験的 Plan IR の変更を適用するには、lispm-kernel を再起動してください。")
+  ("Active in lispm-kernel." . "lispm-kernel で有効です。")
   ("LISPM_KERNEL_EXPERIMENTAL_PLAN is set in the environment and keeps Plan IR enabled." . "環境変数 LISPM_KERNEL_EXPERIMENTAL_PLAN が設定されているため、Plan IR は有効のままです。")
   ("Plan IR is enabled by the configured kernel launcher." . "Plan IR は設定されたカーネルランチャーによって有効になっています。")
   ("The configured kernel launcher did not enable Plan IR." . "設定されたカーネルランチャーは Plan IR を有効にしませんでした。")

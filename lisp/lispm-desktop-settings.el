@@ -2239,6 +2239,10 @@ LispM runs on, which LispM.app switches."
      (insert "\n")
      (lispm-desktop-settings--paragraph
       (lispm-desktop-tr "lispm-kernel started without Plan IR enabled (check the kernel binary or launcher).")))
+    ('active
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "Active in lispm-kernel.")))
     ('restart-needed
      (insert "\n")
      (lispm-desktop-settings--paragraph
