@@ -803,17 +803,19 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
              (remaining-chars 65536)
              (expand-split
               (lambda (spec)
-                (let ((toks (lispm-desktop-kernel--tokenize-env-s spec lookup remaining-chars)))
-                  (if (or oversized (eq toks 'oversized))
-                      (setq oversized t rest nil)
-                    (let ((cost 0))
-                      (dolist (tok toks)
-                        (setq cost (+ cost 1 (length tok))))
-                      (if (> cost remaining-chars)
-                          (setq oversized t rest nil)
-                        (setq remaining-chars (- remaining-chars cost)
-                              expansions (1+ expansions)
-                              rest (append toks rest)))))))))
+                (if (>= expansions 16)
+                    (setq oversized t rest nil)
+                  (let ((toks (lispm-desktop-kernel--tokenize-env-s spec lookup remaining-chars)))
+                    (if (or oversized (eq toks 'oversized))
+                        (setq oversized t rest nil)
+                      (let ((cost 0))
+                        (dolist (tok toks)
+                          (setq cost (+ cost 1 (length tok))))
+                        (if (> cost remaining-chars)
+                            (setq oversized t rest nil)
+                          (setq remaining-chars (- remaining-chars cost)
+                                expansions (1+ expansions)
+                                rest (append toks rest))))))))))
         (while (and rest (not oversized))
           (let* ((raw-arg (pop rest))
                  (long-p (and (not opts-done) (stringp raw-arg)
@@ -832,13 +834,13 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
              ((and (not opts-done) (equal arg "--"))
               (setq opts-done t)
               (push arg out))
-             ((and (not opts-done) (< expansions 16) (member arg '("-S" "--split-string")))
+             ((and (not opts-done) (member arg '("-S" "--split-string")))
               (let ((spec (pop rest)))
                 (when (stringp spec)
                   (funcall expand-split spec))))
-             ((and (not opts-done) (< expansions 16) (string-prefix-p "-S" arg) (> (length arg) 2))
+             ((and (not opts-done) (string-prefix-p "-S" arg) (> (length arg) 2))
               (funcall expand-split (substring arg 2)))
-             ((and (not opts-done) (< expansions 16) (string-prefix-p "--split-string=" arg))
+             ((and (not opts-done) (string-prefix-p "--split-string=" arg))
               (funcall expand-split (substring arg (length "--split-string="))))
              ((and (not opts-done)
                    (string-prefix-p "-" arg)
@@ -1071,16 +1073,17 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
            (local-load-path
             (cl-remove-if-not (lambda (d) (and (stringp d) (not (file-remote-p d))))
                               load-path))
-           (env-dirs (if (and (stringp env-load-path) (> (length env-load-path) 0))
-                         (cl-loop for d in (split-string env-load-path path-separator nil)
-                                  if (string-empty-p d)
-                                    append local-load-path
-                                  else unless (file-remote-p d)
-                                    collect (expand-file-name d default-directory))
-                       local-load-path))
+           (has-env-lp (and (stringp env-load-path) (> (length env-load-path) 0)))
+           (env-parts (when has-env-lp (split-string env-load-path path-separator nil)))
+           (explicit-env-dirs
+            (cl-loop for d in env-parts
+                     when (and (not (string-empty-p d)) (not (file-remote-p d)))
+                       collect (expand-file-name d default-directory)))
+           (use-default-lp (or (not has-env-lp) (member "" env-parts)))
            (dirs (append (reverse (car load-path-pair))
-                         env-dirs
-                         (reverse (cdr load-path-pair)))))
+                         explicit-env-dirs
+                         (reverse (cdr load-path-pair))
+                         (when use-default-lp local-load-path))))
       (if (or (file-name-absolute-p operand)
               (and (file-regular-p direct) (file-readable-p direct)))
           (let ((base (if (and (file-regular-p direct) (file-readable-p direct))
@@ -1158,17 +1161,21 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                                   process-environment)))
             (dolist (resolved (nreverse env-stage-env0-files))
               (let ((entries (lispm-desktop-kernel--env0-file-entries resolved default-directory)))
-                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
-                                  entries "PATH" env-stage-clear)))
-                  (setq child-exec-path
-                        (lispm-desktop-kernel--split-literal-path (cdr hit))))
-                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
-                                  entries "EMACSLOADPATH" env-stage-clear)))
-                  (setq child-emacs-load-path (cdr hit)))
-                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
-                                  entries "HOME" env-stage-clear)))
-                  (setq process-environment
-                        (cons (concat "HOME=" (cdr hit)) process-environment)))))
+                (unless (eq entries 'oversized)
+                  (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
+                                    entries "PATH" env-stage-clear)))
+                    (when (consp hit)
+                      (setq child-exec-path
+                            (lispm-desktop-kernel--split-literal-path (cdr hit)))))
+                  (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
+                                    entries "EMACSLOADPATH" env-stage-clear)))
+                    (when (consp hit)
+                      (setq child-emacs-load-path (cdr hit))))
+                  (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
+                                    entries "HOME" env-stage-clear)))
+                    (when (consp hit)
+                      (setq process-environment
+                            (cons (concat "HOME=" (cdr hit)) process-environment)))))))
             (dolist (var (nreverse env-stage-unsets))
               (cond
                ((equal var "PATH")
@@ -2155,10 +2162,13 @@ modes off."
   "Return non-nil when the installed `lispm-kernel' natively supports Plan IR."
   (if (consp lispm-desktop-kernel--native-plan-cache)
       (car lispm-desktop-kernel--native-plan-cache)
-    (and (or (featurep 'lispm-kernel-plan)
-             (locate-library "lispm-kernel-plan"))
-         (or (not (featurep 'lispm-kernel))
+    (and (or (not (featurep 'lispm-kernel))
              (custom-variable-p 'lispm-kernel-experimental-plan))
+         (or (featurep 'lispm-kernel-plan)
+             (let ((local-lp (cl-remove-if-not
+                              (lambda (d) (and (stringp d) (not (file-remote-p d))))
+                              load-path)))
+               (locate-library "lispm-kernel-plan" nil local-lp)))
          t)))
 
 (defun lispm-desktop-kernel--client-plan-api-p ()
