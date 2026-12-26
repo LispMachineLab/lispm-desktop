@@ -406,6 +406,7 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
     (when (and runtime
                (fboundp 'lispm-kernel-desktop-peek-runtime)
                (eq runtime (lispm-kernel-desktop-peek-runtime)))
+      (lispm-desktop-kernel--capture-unmanaged-runtime runtime)
       (let* ((exited (or (and (fboundp 'lispm-kernel-runtime-exited)
                               (lispm-kernel-runtime-exited runtime))
                          (and (fboundp 'lispm-kernel-live-p)
@@ -502,11 +503,12 @@ so itself."
 (defun lispm-desktop-kernel--tokenize-env-s-spans (spec &optional lookup-fn)
   "Tokenize `env -S' SPEC into `((START END . EXPANDED-TOKEN) ...)'.
 LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
-  (let ((i 0)
-        (len (length spec))
-        (stop nil)
-        (tokens '())
-        (lookup (or lookup-fn #'getenv)))
+  (save-match-data
+    (let ((i 0)
+          (len (length spec))
+          (stop nil)
+          (tokens '())
+          (lookup (or lookup-fn #'getenv)))
     (while (and (< i len) (not stop))
       (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
         (setq i (1+ i)))
@@ -565,7 +567,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                 (push ch buf) (setq i (1+ i) end i)))))
           (when (or buf quoted-seen)
             (push (cons start (cons end (apply #'string (nreverse buf)))) tokens))))))
-    (nreverse tokens)))
+      (nreverse tokens))))
 
 (defun lispm-desktop-kernel--tokenize-env-s (spec &optional lookup-fn)
   "Split `env -S' SPEC honoring quotes, comments, and `env -S' escapes."
@@ -575,7 +577,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
   "Expand `env -S' / `--split-string' operands in ARGS when PROG is `env'."
   (if (not (and (stringp prog) (equal (file-name-nondirectory prog) "env")))
       (copy-sequence args)
-    (let* ((rest (copy-sequence args))
+    (save-match-data
+      (let* ((rest (copy-sequence args))
            (opts-done nil)
            (cmd-seen nil)
            (expansions 0)
@@ -646,8 +649,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             (when rest (push (pop rest) out)))
            ((and (not opts-done) (string-prefix-p "-" arg))
             (push arg out))
-           ((and (not cmd-seen) (string-match-p "=" arg))
-            (let ((eq-pos (string-match "=" arg)))
+           ((and (not cmd-seen) (string-search "=" arg))
+            (let ((eq-pos (string-search "=" arg)))
               (push (cons (substring arg 0 eq-pos) (substring arg (1+ eq-pos)))
                     next-overrides))
             (push arg out))
@@ -660,7 +663,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             (setq opts-done t
                   cmd-seen t)
             (push arg out)))))
-      (nreverse out))))
+        (nreverse out)))))
 
 (defun lispm-desktop-kernel--direct-kernel-basename-p (base)
   "Return non-nil when executable basename BASE is a direct `lispm-kernel' binary."
@@ -1465,6 +1468,29 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                          (lispm-kernel-runtime-program rt))))
     (ignore-errors (lispm-desktop-kernel--program-identity prog))))
 
+(defun lispm-desktop-kernel--capture-unmanaged-runtime (rt)
+  "Bind pending unmanaged replacement RT and capture its launcher identity."
+  (when (and rt
+             (not (lispm-desktop-kernel--client-plan-api-p))
+             lispm-desktop-kernel--plan-unmanaged-pending
+             (not (eq rt lispm-desktop-kernel--plan-unmanaged-prev-rt)))
+    (setq lispm-desktop-kernel--plan-unmanaged-rt rt
+          lispm-desktop-kernel--plan-unmanaged-prev-rt nil
+          lispm-desktop-kernel--plan-unmanaged-pending nil
+          lispm-desktop-kernel--plan-unmanaged-id
+          (lispm-desktop-kernel--runtime-program-identity rt))))
+
+(defun lispm-desktop-kernel--schedule-unmanaged-sync ()
+  "Capture a newly started unmanaged runtime and refresh the Kernel panel."
+  (run-at-time 0 nil
+               (lambda ()
+                 (ignore-errors
+                   (let ((rt (and (fboundp 'lispm-kernel-desktop-peek-runtime)
+                                  (lispm-kernel-desktop-peek-runtime))))
+                     (lispm-desktop-kernel--capture-unmanaged-runtime rt))
+                   (when (fboundp 'lispm-desktop-settings-refresh-kernel)
+                     (lispm-desktop-settings-refresh-kernel))))))
+
 (defun lispm-desktop-kernel--note-unmanaged-start ()
   "Record initial runtime and inherited Plan IR state on unmanaged start."
   (unless (lispm-desktop-kernel--client-plan-api-p)
@@ -1480,7 +1506,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             lispm-desktop-kernel--plan-unmanaged-cmd-flag
             (lispm-desktop-kernel--command-forces-plan-p)
             lispm-desktop-kernel--plan-unmanaged-id
-            (lispm-desktop-kernel--runtime-program-identity cur)))))
+            (lispm-desktop-kernel--runtime-program-identity cur))
+      (lispm-desktop-kernel--schedule-unmanaged-sync))))
 
 (defun lispm-desktop-kernel--note-unmanaged-restart ()
   "Record inherited Plan IR state before an unmanaged replacement runtime starts."
@@ -1496,7 +1523,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             (lispm-desktop-kernel--env-experimental-plan-p)
             lispm-desktop-kernel--plan-unmanaged-cmd-flag
             (lispm-desktop-kernel--command-forces-plan-p)
-            lispm-desktop-kernel--plan-unmanaged-id nil))))
+            lispm-desktop-kernel--plan-unmanaged-id nil)
+      (lispm-desktop-kernel--schedule-unmanaged-sync))))
 
 (defun lispm-desktop-kernel--install-start-hook ()
   "Install Desktop's managed launch wrapper via public hook on capable clients."
@@ -1772,13 +1800,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                                 (pcase (lispm-kernel-desktop-status)
                                   (`(running ,_ ,since) since)
                                   (_ nil)))))))
-    (when (and rt (not api-ok) lispm-desktop-kernel--plan-unmanaged-pending
-               (not (eq rt lispm-desktop-kernel--plan-unmanaged-prev-rt)))
-      (setq lispm-desktop-kernel--plan-unmanaged-rt rt
-            lispm-desktop-kernel--plan-unmanaged-prev-rt nil
-            lispm-desktop-kernel--plan-unmanaged-pending nil
-            lispm-desktop-kernel--plan-unmanaged-id
-            (lispm-desktop-kernel--runtime-program-identity rt)))
+    (lispm-desktop-kernel--capture-unmanaged-runtime rt)
     (cond
      ((and env-forced rt-has-plan) 'env-forced)
      ((and (not want) cmd-forced rt-has-plan) 'command-forced)
