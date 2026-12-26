@@ -2010,6 +2010,7 @@ drains pending responses before exit refresh, and clears state on stop."
          (rt-exited nil)
          (rt-pending nil)
          (rt-hello nil)
+         (hook-ok t)
          (api-ok t)
          (refreshes 0)
          (seen-flags '()))
@@ -2023,6 +2024,7 @@ drains pending responses before exit refresh, and clears state on stop."
         (cl-letf (((symbol-function 'lispm-desktop-kernel--on-p) (lambda () t))
                   ((symbol-function 'lispm-desktop-kernel--schedule-settings-refresh)
                    (lambda () (setq refreshes (1+ refreshes))))
+                  ((symbol-function 'lispm-desktop-kernel--client-start-hook-p) (lambda () hook-ok))
                   ((symbol-function 'lispm-desktop-kernel--client-plan-api-p) (lambda () api-ok))
                   ((symbol-function 'lispm-desktop-kernel--client-native-plan-p) (lambda () t))
                   ((symbol-function 'featurep)
@@ -2056,12 +2058,12 @@ drains pending responses before exit refresh, and clears state on stop."
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed))
           ;; Older client without launch hook sees launcher-forced for explicit override,
           ;; but restart-needed when inheriting a native client default.
-          (setq api-ok nil)
+          (setq hook-ok nil api-ok nil)
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'launcher-forced))
           (let ((lispm-kernel-experimental-plan nil))
             (setq lispm-desktop-kernel-experimental-plan 'inherit)
             (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed)))
-          (setq api-ok t lispm-desktop-kernel-experimental-plan t)
+          (setq hook-ok t api-ok t lispm-desktop-kernel-experimental-plan t)
           ;; 3. Handshake without :experimental-plan after requesting it -> not-activated.
           (setq cur-rt (list 'rt-2) rt-live t rt-exited nil rt-hello '(:features ()))
           (lispm-desktop-kernel--around-start-runtime
@@ -2070,6 +2072,7 @@ drains pending responses before exit refresh, and clears state on stop."
           (should (equal (car seen-flags) t))
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'not-activated))
           ;; 4. Env-forced at launch -> env var removed while running -> restart-needed;
+          ;; failed ambient opt-in + new Desktop opt-in -> restart-needed;
           ;; and env var added after unflagged launch -> restart-needed.
           (setq lispm-desktop-kernel-experimental-plan nil
                 cur-rt (list 'rt-env) rt-live t rt-exited nil
@@ -2078,7 +2081,14 @@ drains pending responses before exit refresh, and clears state on stop."
             (lispm-desktop-kernel--around-start-runtime (lambda (_p) cur-rt) "lispm-kernel")
             (should (eq (lispm-desktop-kernel-experimental-plan-state) 'env-forced)))
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed))
-          (setq cur-rt (list 'rt-env-add) rt-hello '(:features ()))
+          (setq cur-rt (list 'rt-env-fail) rt-hello '(:features ()))
+          (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))
+            (lispm-desktop-kernel--around-start-runtime (lambda (_p) cur-rt) "lispm-kernel")
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'not-activated))
+            (setq lispm-desktop-kernel-experimental-plan t)
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed)))
+          (setq lispm-desktop-kernel-experimental-plan nil
+                cur-rt (list 'rt-env-add) rt-hello '(:features ()))
           (lispm-desktop-kernel--around-start-runtime (lambda (_p) cur-rt) "lispm-kernel")
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'off))
           (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))

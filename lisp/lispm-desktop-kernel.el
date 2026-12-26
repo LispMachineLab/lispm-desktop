@@ -163,6 +163,9 @@ disable it.  Takes effect when lispm-kernel starts or restarts."
 (defvar lispm-desktop-kernel--plan-observed-state nil
   "Last observed runtime state (`pending', `hello', or `exited').")
 
+(defvar lispm-desktop-kernel--plan-last-env nil
+  "Last observed boolean value of ambient `LISPM_KERNEL_EXPERIMENTAL_PLAN'.")
+
 (defun lispm-desktop-kernel--asked-p ()
   "Return non-nil when `lispm-desktop-kernel' was set with Custom or
 `setopt', rather than left as it is by default."
@@ -441,13 +444,18 @@ so itself."
                     (locate-library "lispm-kernel-plan" nil local-lp))))
          t)))
 
-(defun lispm-desktop-kernel--client-plan-api-p ()
-  "Return non-nil when `lispm-kernel' exposes safe Plan IR and Desktop start hook."
+(defun lispm-desktop-kernel--client-start-hook-p ()
+  "Return non-nil when `lispm-kernel' exposes Plan IR and Desktop start hook."
   (and (lispm-desktop-kernel--client-native-plan-p)
-       (or (not (featurep 'lispm-kernel))
-           (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe))
        (or (not (featurep 'lispm-kernel-desktop))
            (boundp 'lispm-kernel-desktop-start-function))
+       t))
+
+(defun lispm-desktop-kernel--client-plan-api-p ()
+  "Return non-nil when `lispm-kernel' exposes safe Plan IR opt-in via start hook."
+  (and (lispm-desktop-kernel--client-start-hook-p)
+       (or (not (featurep 'lispm-kernel))
+           (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe))
        t))
 
 (defun lispm-desktop-kernel--env-plan-p ()
@@ -507,7 +515,7 @@ so itself."
   "Install Desktop's managed launch wrapper via public hook on capable clients."
   (when (boundp 'lispm-kernel-desktop-stop-hook)
     (add-hook 'lispm-kernel-desktop-stop-hook #'lispm-desktop-kernel--on-stop))
-  (when (and (lispm-desktop-kernel--client-plan-api-p)
+  (when (and (lispm-desktop-kernel--client-start-hook-p)
              (boundp 'lispm-kernel-desktop-start-function))
     (add-function :around lispm-kernel-desktop-start-function
                   #'lispm-desktop-kernel--around-start-runtime)))
@@ -530,8 +538,10 @@ Returns one of `env-forced', `unsupported', `not-activated',
          (env-forced (lispm-desktop-kernel--env-plan-p))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (native-ok (lispm-desktop-kernel--client-native-plan-p))
+         (hook-ok (lispm-desktop-kernel--client-start-hook-p))
          (api-ok (lispm-desktop-kernel--client-plan-api-p))
-         (control-ok (if inherit-p native-ok api-ok))
+         (opt-in-ok (if inherit-p native-ok api-ok))
+         (opt-out-ok (if inherit-p native-ok hook-ok))
          (rt (and lispm-desktop-kernel
                   (lispm-desktop-kernel--on-p)
                   (fboundp 'lispm-kernel-desktop-peek-runtime)
@@ -555,7 +565,7 @@ Returns one of `env-forced', `unsupported', `not-activated',
            (< (- (float-time) started-at) 10.0))
       'pending)
      ((and live (null hello)) 'unconfirmed)
-     ((and (not control-ok) (not rt-has-plan) (or want env-forced))
+     ((and (not opt-in-ok) (not rt-has-plan) want)
       'unsupported)
      ((and want hello (not rt-has-plan)
            managed-rt-p
@@ -563,13 +573,14 @@ Returns one of `env-forced', `unsupported', `not-activated',
       'launcher-blocked)
      ((and (or want env-forced) hello (not rt-has-plan)
            managed-rt-p
-           (or lispm-desktop-kernel--plan-launched-want
-               lispm-desktop-kernel--plan-launched-env))
+           (if want
+               lispm-desktop-kernel--plan-launched-want
+             lispm-desktop-kernel--plan-launched-env))
       'not-activated)
      ((and env-forced (null rt)) 'env-forced)
      ((and (not want) hello rt-has-plan (not env-forced)
            (not (and managed-rt-p lispm-desktop-kernel--plan-launched-env))
-           (or (not control-ok)
+           (or (not opt-out-ok)
                (and managed-rt-p (not lispm-desktop-kernel--plan-launched-want))))
       'launcher-forced)
      ((and hello (not (eq (and (or want env-forced) t) rt-has-plan))) 'restart-needed)
@@ -581,10 +592,23 @@ Returns one of `env-forced', `unsupported', `not-activated',
   (when (eq operation 'set)
     (lispm-desktop-kernel--schedule-settings-refresh)))
 
+(defun lispm-desktop-kernel--plan-env-changed (_symbol newval operation _where)
+  "Refresh the Kernel control panel when `LISPM_KERNEL_EXPERIMENTAL_PLAN' flips."
+  (when (eq operation 'set)
+    (let* ((process-environment newval)
+           (now (lispm-desktop-kernel--env-plan-p)))
+      (unless (eq now lispm-desktop-kernel--plan-last-env)
+        (setq lispm-desktop-kernel--plan-last-env now)
+        (lispm-desktop-kernel--schedule-settings-refresh)))))
+
+(setq lispm-desktop-kernel--plan-last-env (lispm-desktop-kernel--env-plan-p))
+
 (add-variable-watcher 'lispm-desktop-kernel-experimental-plan
                       #'lispm-desktop-kernel--plan-pref-changed)
 (add-variable-watcher 'lispm-kernel-experimental-plan
                       #'lispm-desktop-kernel--plan-pref-changed)
+(add-variable-watcher 'process-environment
+                      #'lispm-desktop-kernel--plan-env-changed)
 
 (defun lispm-desktop-kernel-unload-function ()
   "Remove Plan IR watchers and launch hooks when unloading."
@@ -592,6 +616,8 @@ Returns one of `env-forced', `unsupported', `not-activated',
                            #'lispm-desktop-kernel--plan-pref-changed)
   (remove-variable-watcher 'lispm-kernel-experimental-plan
                            #'lispm-desktop-kernel--plan-pref-changed)
+  (remove-variable-watcher 'process-environment
+                           #'lispm-desktop-kernel--plan-env-changed)
   (lispm-desktop-kernel--remove-start-hook)
   nil)
 
