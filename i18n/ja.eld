@@ -1673,7 +1673,7 @@ Rust のパッケージマネージャ Cargo が
   ("Auto-approve outside root and always-ask tools" . "ルート外への書き込みと常に確認するツールを自動承認")
   ("when the tool class is set to Allow" . "ツール分類が「許可」の場合")
   ("Experimental: Algebraic Plan IR" . "実験的機能：代数的 Plan IR")
-  ("Starts lispm-kernel with --experimental-plan for algebraic Plan IR, stamp caching, and opt-in agent wave scheduling.  Takes effect when lispm-kernel starts or restarts." . "lispm-kernel を --experimental-plan 付きで起動し、代数的 Plan IR、スタンプキャッシュ、および任意のエージェント波スケジューリングを有効にします。lispm-kernel の起動または再起動時に有効になります。")
+  ("Enables algebraic Plan IR, stamp caching, and opt-in agent wave scheduling in lispm-kernel (via LISPM_KERNEL_EXPERIMENTAL_PLAN or --experimental-plan).  Takes effect when lispm-kernel starts or restarts." . "lispm-kernel で代数的 Plan IR、スタンプキャッシュ、および任意のエージェント波スケジューリングを有効にします（LISPM_KERNEL_EXPERIMENTAL_PLAN または --experimental-plan を使用）。lispm-kernel の起動または再起動時に有効になります。")
   ("Experimental Plan IR requires a newer lispm-kernel client." . "実験的 Plan IR を使用するには、より新しい lispm-kernel クライアントが必要です。")
   ("The configured lispm-kernel executable does not support --experimental-plan." . "設定されている lispm-kernel 実行ファイルは --experimental-plan をサポートしていません。")
   ("Restart lispm-kernel to apply the Experimental Plan IR change." . "実験的 Plan IR の変更を適用するには、lispm-kernel を再起動してください。")

@@ -1040,8 +1040,9 @@ Preserves JSON key declaration order for conditional export objects."
               (setq hit (lispm-desktop-kernel--node-pkg-export-target (cdr pair) esm-p (1+ d)))))
           hit))))))
 
-(defun lispm-desktop-kernel--node-pkg-entry (pkg-dir esm-p)
-  "Resolve entry point declared by `package.json' in PKG-DIR, or nil."
+(defun lispm-desktop-kernel--node-pkg-entry (pkg-dir esm-p &optional use-exports)
+  "Resolve entry point declared by `package.json' in PKG-DIR, or nil.
+Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
   (ignore-errors
     (let* ((pkg-json (expand-file-name "package.json" pkg-dir))
            (attrs (and (file-regular-p pkg-json) (file-readable-p pkg-json)
@@ -1052,8 +1053,9 @@ Preserves JSON key declaration order for conditional export objects."
         (let* ((data (with-temp-buffer
                        (insert-file-contents pkg-json)
                        (json-parse-string (buffer-string) :object-type 'alist)))
-               (exports (and (listp data) (cdr (assq 'exports data))))
-               (target (or (lispm-desktop-kernel--node-pkg-export-target exports esm-p)
+               (exports (and use-exports (listp data) (cdr (assq 'exports data))))
+               (target (or (and use-exports
+                                (lispm-desktop-kernel--node-pkg-export-target exports esm-p))
                            (and (listp data)
                                 (let ((m (cdr (assq 'main data))))
                                   (and (stringp m) m))))))
@@ -1103,9 +1105,9 @@ Preserves JSON key declaration order for conditional export objects."
                                  (equal raw ".")
                                  (equal raw ".."))))
            (pick-file
-            (lambda (base allow-ext)
+            (lambda (base allow-ext use-exports)
               (or (and (file-directory-p base)
-                       (lispm-desktop-kernel--node-pkg-entry base esm-p))
+                       (lispm-desktop-kernel--node-pkg-entry base esm-p use-exports))
                   (cl-find-if
                    (lambda (cand) (and cand (file-regular-p cand) (file-readable-p cand)))
                    (if allow-ext
@@ -1124,14 +1126,14 @@ Preserves JSON key declaration order for conditional export objects."
         (if path-spec-p
             (funcall pick-file
                      (lispm-desktop-kernel--resolve-local-path raw dir)
-                     (not esm-p))
+                     (not esm-p) nil)
           ;; Bare module specifier: search upward through `node_modules'.
           (let ((cur (and (stringp dir) (directory-file-name (expand-file-name dir))))
                 (found nil)
                 (depth 0))
             (while (and cur (not found) (< depth 32))
               (let* ((cand-base (expand-file-name raw (expand-file-name "node_modules" cur)))
-                     (hit (funcall pick-file cand-base (not esm-p))))
+                     (hit (funcall pick-file cand-base (not esm-p) t)))
                 (if hit
                     (setq found hit)
                   (let ((parent (directory-file-name (file-name-directory cur))))
@@ -1146,6 +1148,7 @@ Preserves JSON key declaration order for conditional export objects."
          (prog-base (and (stringp prog) (file-name-nondirectory prog)))
          (interp-name (lispm-desktop-kernel--canonical-interpreter prog-base))
          (interp-script-seen nil)
+         (node-inline-seen nil)
          (interp-opts-done nil)
          (emacs-load-path (cons '() '()))
          (child-emacs-load-path (getenv "EMACSLOADPATH"))
@@ -1422,7 +1425,9 @@ Preserves JSON key declaration order for conditional export objects."
                             (file-name-directory path)))))))
              ((eq kind 'inline-attached)
               (push arg out)
-              (setq interp-script-seen t))
+              (if (equal interp-name "node")
+                  (setq node-inline-seen t)
+                (setq interp-script-seen t)))
              (t
               (push arg out)
               (when rest
@@ -1466,7 +1471,9 @@ Preserves JSON key declaration order for conditional export objects."
                               operand)
                             out)))
                    ((eq kind 'inline)
-                    (setq interp-script-seen t)
+                    (if (equal interp-name "node")
+                        (setq node-inline-seen t)
+                      (setq interp-script-seen t))
                     (push operand out))
                    (t
                     (push operand out)))))))))
@@ -1485,7 +1492,7 @@ Preserves JSON key declaration order for conditional export objects."
                       (file-name-directory path))))))
          ;; Interpreter's first positional script operand (Emacs keeps scanning `-l' after positional files).
          ((and interp-name (not (equal interp-name "emacs"))
-               (not interp-script-seen) (stringp arg) (> (length arg) 0)
+               (not interp-script-seen) (not node-inline-seen) (stringp arg) (> (length arg) 0)
                (or interp-opts-done
                    (and (not (string-prefix-p "-" arg))
                         (not (and (member interp-name '("sh" "bash" "zsh" "dash" "ash" "ksh"))
@@ -2243,6 +2250,19 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
         'pending)
        ((and live (null hello)) 'unconfirmed)
        (unmanaged-override-added 'restart-needed)
+       ((and (not api-ok) want hello (not rt-has-plan)
+             (or cmd-forced env-forced)
+             (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+             (or (and cmd-forced lispm-desktop-kernel--plan-unmanaged-cmd-flag)
+                 (and env-forced lispm-desktop-kernel--plan-unmanaged-env)))
+        (if (lispm-desktop-kernel--identity-still-matches-p
+             lispm-desktop-kernel--plan-unmanaged-id)
+            (if (and (not cmd-forced)
+                     (lispm-desktop-kernel--opaque-inline-launcher-p
+                      (bound-and-true-p lispm-kernel-desktop-program)))
+                'launcher-blocked
+              'unsupported-program)
+          'restart-needed))
        ((and (not control-ok)
              (not (and cmd-forced rt-has-plan))
              (not (and inherit-p rt-has-plan))
