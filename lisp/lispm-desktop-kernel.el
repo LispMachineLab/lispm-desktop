@@ -1666,11 +1666,12 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                     (lispm-desktop-kernel--stderr-eof-p
                      (or rt lispm-desktop-kernel--plan-launched-rt)))))))
     (cond
-     ;; A live managed runtime that received CLI/wrapper Plan activation and advertised :experimental-plan proves support.
+     ;; A live managed runtime that received CLI/wrapper/env Plan activation and advertised :experimental-plan proves support.
      ((and live
            (eq rt lispm-desktop-kernel--plan-launched-rt)
            (or lispm-desktop-kernel--plan-launched-cmd-flag
-               lispm-desktop-kernel--plan-launched-inline)
+               lispm-desktop-kernel--plan-launched-inline
+               lispm-desktop-kernel--plan-launched-env)
            (lispm-desktop-kernel--hello-has-feature-p rt-hello :experimental-plan))
       (setq lispm-desktop-kernel--plan-rejected-program nil
             lispm-desktop-kernel--plan-rejected-launcher-p nil
@@ -2226,6 +2227,8 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                          (not (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                                    lispm-desktop-kernel--plan-unmanaged-cmd-flag)))
                     (and want native-ok (lispm-desktop-kernel--client-plan-value)
+                         (or (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
+                             (not (consp (bound-and-true-p lispm-kernel-desktop-program))))
                          (not (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                                    lispm-desktop-kernel--plan-unmanaged-want)))))))
       (cond

@@ -2123,7 +2123,8 @@ about it; keep drawing it while it changes by itself."
       (lispm-desktop-tr "Restart")
       (lambda () (message "%s" (lispm-desktop-tr "Finishing pending work…")))
       (lispm-desktop-tr "Finishing pending work…"))
-     (insert "\n"))
+     (insert "\n")
+     (lispm-desktop-settings--kernel-later))
     (`(installing ,fraction)
      (lispm-desktop-settings--paragraph
       (if fraction
