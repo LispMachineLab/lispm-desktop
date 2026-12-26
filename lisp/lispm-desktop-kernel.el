@@ -762,9 +762,9 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
           ((member arg '("-W" "-X" "--check-hash-based-pycs")) 'value)))
    ((equal interp "sbcl")
     (cond ((equal arg "--script") 'script)
-          ((member arg '("--load" "--core")) 'load)
+          ((member arg '("--load" "--core" "--sysinit" "--userinit")) 'load)
           ((member arg '("--eval" "--dynamic-space-size"
-                         "--control-stack-size" "--sysinit" "--userinit"))
+                         "--control-stack-size"))
            'value)))
    ((equal interp "emacs")
     (cond ((member arg '("--script" "-script" "-x")) 'script)
@@ -1189,8 +1189,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                     ((not (stringp prog)) nil)
                     ((file-remote-p prog) 'remote)
                     ((file-name-absolute-p prog) prog)
-                    ((string-match-p "/" prog) (expand-file-name prog))
-                    (t (executable-find prog)))))
+                    (t (or (executable-find prog)
+                           (and (string-match-p "/" prog) (expand-file-name prog)))))))
     (cond
      ((or (eq resolved 'remote) (and (stringp resolved) (file-remote-p resolved)))
       nil)
@@ -1470,10 +1470,10 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 
 (defun lispm-desktop-kernel--capture-unmanaged-runtime (rt)
   "Bind pending unmanaged replacement RT and capture its launcher identity."
-  (when (and rt
-             (not (lispm-desktop-kernel--client-plan-api-p))
-             lispm-desktop-kernel--plan-unmanaged-pending
-             (not (eq rt lispm-desktop-kernel--plan-unmanaged-prev-rt)))
+  (when (and lispm-desktop-kernel--plan-unmanaged-pending
+             rt
+             (not (eq rt lispm-desktop-kernel--plan-unmanaged-prev-rt))
+             (not (lispm-desktop-kernel--client-plan-api-p)))
     (setq lispm-desktop-kernel--plan-unmanaged-rt rt
           lispm-desktop-kernel--plan-unmanaged-prev-rt nil
           lispm-desktop-kernel--plan-unmanaged-pending nil
