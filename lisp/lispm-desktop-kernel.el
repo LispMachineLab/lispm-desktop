@@ -837,11 +837,13 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
               (setq dir (expand-file-name op dir))))))))
     dir))
 
-(defun lispm-desktop-kernel--split-literal-path (path-str &optional cwd)
-  "Split PATH-STR on `path-separator' literally without env expansion."
-  (mapcar (lambda (entry)
-            (if (equal entry "") (or cwd default-directory) entry))
-          (split-string path-str path-separator nil)))
+(defun lispm-desktop-kernel--split-literal-path (path-str)
+  "Split PATH-STR on `path-separator' literally, preserving empty entries."
+  (split-string path-str path-separator nil))
+
+(defun lispm-desktop-kernel--resolve-exec-path (entries cwd)
+  "Resolve empty PATH ENTRIES against final child working directory CWD."
+  (mapcar (lambda (entry) (if (equal entry "") cwd entry)) entries))
 
 (defun lispm-desktop-kernel--fingerprint-args (prog args)
   "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
@@ -858,7 +860,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
          (env-cmd-seen nil)
          (env-alt-path nil)
          (child-exec-path (if-let* ((env-path (getenv "PATH")))
-                              (lispm-desktop-kernel--split-literal-path env-path default-directory)
+                              (lispm-desktop-kernel--split-literal-path env-path)
                             exec-path))
          (rest (lispm-desktop-kernel--expand-env-args prog args))
          (out '()))
@@ -896,12 +898,12 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
               (push altpath out)
               (when (stringp altpath)
                 (setq env-alt-path
-                      (lispm-desktop-kernel--split-literal-path altpath default-directory))))))
+                      (lispm-desktop-kernel--split-literal-path altpath))))))
          ((and env-wrapper-p (not env-opts-done) (stringp arg)
                (string-prefix-p "-P" arg) (> (length arg) 2))
           (push arg out)
           (setq env-alt-path
-                (lispm-desktop-kernel--split-literal-path (substring arg 2) default-directory)))
+                (lispm-desktop-kernel--split-literal-path (substring arg 2))))
          ((and env-wrapper-p (not env-opts-done) (member arg '("-i" "-" "--ignore-environment")))
           (setq child-exec-path '("/usr/bin" "/bin")
                 child-emacs-load-path nil)
@@ -936,7 +938,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
           (cond
            ((string-prefix-p "PATH=" arg)
             (setq child-exec-path
-                  (lispm-desktop-kernel--split-literal-path (substring arg 5) default-directory)))
+                  (lispm-desktop-kernel--split-literal-path (substring arg 5))))
            ((string-prefix-p "EMACSLOADPATH=" arg)
             (setq child-emacs-load-path (substring arg (length "EMACSLOADPATH=")))))
           (push (cons 'env-assign (secure-hash 'sha256 arg)) out))
@@ -946,7 +948,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                (or env-opts-done (not (string-prefix-p "-" arg))))
           (let* ((base (file-name-nondirectory arg))
                  (nested-env (equal base "env"))
-                 (exec-path (or env-alt-path child-exec-path))
+                 (exec-path (lispm-desktop-kernel--resolve-exec-path
+                             (or env-alt-path child-exec-path) default-directory))
                  (resolved (and (not (file-remote-p arg))
                                 (cond
                                  ((file-name-absolute-p arg) arg)
@@ -1040,7 +1043,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                         (not (and (member interp-name '("sh" "bash" "zsh" "dash" "ash" "ksh"))
                                   (string-prefix-p "+" arg))))))
           (setq interp-script-seen t)
-          (let* ((exec-path child-exec-path)
+          (let* ((exec-path (lispm-desktop-kernel--resolve-exec-path
+                             child-exec-path default-directory))
                  (resolved (and (not (file-remote-p arg))
                                 (cond
                                  ((file-name-absolute-p arg) arg)
@@ -1062,7 +1066,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                (not (string-prefix-p "-" arg))
                (not (string-match-p "=" arg))
                (not (file-remote-p arg)))
-          (let* ((exec-path child-exec-path)
+          (let* ((exec-path (lispm-desktop-kernel--resolve-exec-path
+                             child-exec-path default-directory))
                  (resolved (cond
                             ((file-name-absolute-p arg) arg)
                             ((string-match-p "/" arg) (expand-file-name arg))
@@ -1376,7 +1381,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 
 (defun lispm-desktop-kernel--install-start-hook ()
   "Install Desktop's managed launch wrapper via public hook on capable clients."
-  (when (and (lispm-desktop-kernel-experimental-plan-supported-p)
+  (when (and (lispm-desktop-kernel--client-plan-api-p)
              (boundp 'lispm-kernel-desktop-start-function))
     (add-hook 'lispm-kernel-program-obtained-functions
               #'lispm-desktop-kernel--on-program-obtained)
@@ -1511,17 +1516,22 @@ modes off."
           ((lispm-desktop-kernel--getting-p) (list 'installing nil))
           (t (list 'running nil nil)))))
 
+(defun lispm-desktop-kernel--client-plan-api-p ()
+  "Return non-nil when the installed `lispm-kernel' client exposes Plan IR APIs."
+  (and (or (featurep 'lispm-kernel-plan)
+           (locate-library "lispm-kernel-plan"))
+       (or (not (featurep 'lispm-kernel))
+           (custom-variable-p 'lispm-kernel-experimental-plan))
+       (or (not (featurep 'lispm-kernel-desktop))
+           (boundp 'lispm-kernel-desktop-start-function))
+       t))
+
 (defun lispm-desktop-kernel-experimental-plan-supported-p (&optional program)
   "Return non-nil when the installed `lispm-kernel' client supports Plan IR.
 When PROGRAM (or `lispm-kernel-desktop-program') is a non-direct wrapper,
 also require `lispm-kernel-experimental-plan-wrapper-safe'."
   (let ((target (or program (bound-and-true-p lispm-kernel-desktop-program))))
-    (and (or (featurep 'lispm-kernel-plan)
-             (locate-library "lispm-kernel-plan"))
-         (or (not (featurep 'lispm-kernel))
-             (custom-variable-p 'lispm-kernel-experimental-plan))
-         (or (not (featurep 'lispm-kernel-desktop))
-             (boundp 'lispm-kernel-desktop-start-function))
+    (and (lispm-desktop-kernel--client-plan-api-p)
          (or (not (lispm-desktop-kernel--opaque-inline-launcher-p target))
              (not (featurep 'lispm-kernel))
              (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe))

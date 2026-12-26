@@ -2049,6 +2049,7 @@ and invalidates cached rejections when the executable or argv changes."
                     ((symbol-function 'lispm-kernel-desktop-peek-runtime) (lambda () cur-rt))
                     ((symbol-function 'lispm-kernel-runtime-p) (lambda (x) (eq x cur-rt)))
                     ((symbol-function 'lispm-kernel-live-p) (lambda (_rt) rt-live))
+                    ((symbol-function 'lispm-kernel-pending-p) (lambda (_rt) nil))
                     ((symbol-function 'lispm-kernel-runtime-exited) (lambda (_rt) rt-exited))
                     ((symbol-function 'lispm-kernel-runtime-hello) (lambda (_rt) rt-hello))
                     ((symbol-function 'lispm-kernel-runtime-process) (lambda (_rt) nil))
