@@ -784,7 +784,9 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
         (list arg
               real
               (and attrs (file-attribute-modification-time attrs))
-              (and attrs (file-attribute-size attrs))))
+              (and attrs (file-attribute-status-change-time attrs))
+              (and attrs (file-attribute-size attrs))
+              (and attrs (file-attribute-file-identifier attrs))))
     arg))
 
 (defun lispm-desktop-kernel--add-emacs-load-dir (operand load-path-pair)
@@ -1127,10 +1129,12 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
               resolved
               real
               (and attrs (file-attribute-modification-time attrs))
+              (and attrs (file-attribute-status-change-time attrs))
               (and attrs (file-attribute-size attrs))
+              (and attrs (file-attribute-file-identifier attrs))
               args)))
      ((stringp prog)
-      (list source prog prog nil nil args)))))
+      (list source prog prog nil nil nil nil args)))))
 
 (defun lispm-desktop-kernel--identity-still-matches-p (saved-id &optional program)
   "Return non-nil when SAVED-ID still matches PROGRAM without hashing sources."
@@ -1155,7 +1159,9 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                               raw-path
                               real
                               (file-attribute-modification-time attrs)
+                              (file-attribute-status-change-time attrs)
                               (file-attribute-size attrs)
+                              (file-attribute-file-identifier attrs)
                               nil)
                         saved-id)))))))))
 
@@ -1663,7 +1669,10 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
            lispm-desktop-kernel--plan-launched-inline
            (lispm-desktop-kernel--identity-still-matches-p
             lispm-desktop-kernel--plan-launched-id))
-      'launcher-blocked)
+      (if (lispm-desktop-kernel--opaque-inline-launcher-p
+           (bound-and-true-p lispm-kernel-desktop-program))
+          'launcher-blocked
+        'unsupported-program))
      ((and (not want) cmd-forced (or (null hello) rt-has-plan)) 'command-forced)
      ((and (not want) hello rt-has-plan
            (eq rt lispm-desktop-kernel--plan-launched-rt)
