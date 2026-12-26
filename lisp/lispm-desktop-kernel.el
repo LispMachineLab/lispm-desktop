@@ -1325,11 +1325,13 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                       (file-name-directory path))))))
          ;; For non-Lisp launchers, fingerprint only an immediate first positional local script
          ;; (stop before any `-...' option flag so option operands like `--log-file /tmp/x' are never fingerprinted).
-         ((and (not interp-name) (not interp-script-seen) (stringp arg) (> (length arg) 0)
+         ((and (or (not env-wrapper-p) env-cmd-seen)
+               (not interp-name) (not interp-script-seen) (stringp arg) (> (length arg) 0)
                (string-prefix-p "-" arg))
           (setq interp-script-seen t)
           (push arg out))
-         ((and (not interp-name) (not interp-script-seen) (stringp arg) (> (length arg) 0)
+         ((and (or (not env-wrapper-p) env-cmd-seen)
+               (not interp-name) (not interp-script-seen) (stringp arg) (> (length arg) 0)
                (not (file-remote-p arg)))
           (setq interp-script-seen t)
           (let ((resolved (lispm-desktop-kernel--resolve-local-path arg default-directory)))
@@ -1480,46 +1482,73 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
               (lispm-desktop-kernel--stderr-rejects-plan-p
                tail (lispm-desktop-kernel--stderr-eof-p rt)))))))))
 
-(defun lispm-desktop-kernel--attach-launched-runtime (capture-stderr &optional rt)
+(defun lispm-desktop-kernel--attach-launched-runtime (capture-stderr &optional rt stderr-mark)
   "Attach managed runtime tracking, exit refresh, and optional stderr capture."
-  (when-let* ((rt (or rt
-                      (and (fboundp 'lispm-kernel-desktop-peek-runtime)
-                           (lispm-kernel-desktop-peek-runtime)))))
-    (setq lispm-desktop-kernel--plan-launched-rt rt
-          lispm-desktop-kernel--plan-observed-rt rt
-          lispm-desktop-kernel--plan-observed-state 'pending)
-    (lispm-desktop-kernel--schedule-settings-refresh)
-    (when (fboundp 'lispm-kernel-runtime-process)
-      (when-let* ((proc (lispm-kernel-runtime-process rt)))
-        (when (processp proc)
-          (add-function
-           :after (process-sentinel proc)
-           (lambda (_proc _event)
-             (lispm-desktop-kernel--note-runtime-transition rt))))))
-    (when (and capture-stderr (fboundp 'lispm-kernel-runtime-stderr))
-      (when-let* ((stderr (lispm-kernel-runtime-stderr rt)))
-        (when (processp stderr)
-          (add-function
-           :after (process-sentinel stderr)
-           (lambda (_proc _event)
-             (lispm-desktop-kernel--note-runtime-transition rt)))
-          (add-function
-           :before (process-filter stderr)
-           (lambda (_proc chunk)
-             (when (and (eq rt lispm-desktop-kernel--plan-launched-rt)
-                        (not lispm-desktop-kernel--plan-launched-rejected)
-                        (not (and (fboundp 'lispm-kernel-runtime-hello)
-                                  (lispm-kernel-runtime-hello rt)))
-                        (stringp chunk))
-               (let ((window (concat lispm-desktop-kernel--plan-launched-stderr chunk)))
-                 (if (lispm-desktop-kernel--stderr-rejects-plan-p window)
-                     (setq lispm-desktop-kernel--plan-launched-rejected t
-                           lispm-desktop-kernel--plan-launched-rejected-at (float-time)
-                           lispm-desktop-kernel--plan-launched-stderr "")
-                   (setq lispm-desktop-kernel--plan-launched-stderr
-                         (if (> (length window) 512)
-                             (substring window (- (length window) 512))
-                           window))))))))))))
+  (unwind-protect
+      (when-let* ((rt (or rt
+                          (and (fboundp 'lispm-kernel-desktop-peek-runtime)
+                               (lispm-kernel-desktop-peek-runtime)))))
+        (setq lispm-desktop-kernel--plan-launched-rt rt
+              lispm-desktop-kernel--plan-observed-rt rt
+              lispm-desktop-kernel--plan-observed-state 'pending)
+        (lispm-desktop-kernel--schedule-settings-refresh)
+        (when (fboundp 'lispm-kernel-runtime-process)
+          (when-let* ((proc (lispm-kernel-runtime-process rt)))
+            (when (processp proc)
+              (add-function
+               :after (process-sentinel proc)
+               (lambda (_proc _event)
+                 (lispm-desktop-kernel--note-runtime-transition rt))))))
+        (when (and capture-stderr (fboundp 'lispm-kernel-runtime-stderr))
+          (when-let* ((stderr (lispm-kernel-runtime-stderr rt)))
+            (when (processp stderr)
+              ;; Reconcile stderr output emitted before attachment (e.g. if `orig' waited on handshake).
+              (when-let* ((buf (process-buffer stderr))
+                          ((buffer-live-p buf))
+                          ((not (and (fboundp 'lispm-kernel-runtime-hello)
+                                     (lispm-kernel-runtime-hello rt)))))
+                (with-current-buffer buf
+                  (let* ((mark-pos (and (markerp stderr-mark)
+                                        (eq (marker-buffer stderr-mark) buf)
+                                        (marker-position stderr-mark)))
+                         (start (max (or mark-pos (point-min))
+                                     (max (point-min) (- (point-max) 8192))))
+                         (tail (buffer-substring-no-properties start (point-max))))
+                    (when (> (length tail) 0)
+                      (if (lispm-desktop-kernel--stderr-rejects-plan-p
+                           tail (lispm-desktop-kernel--stderr-eof-p rt))
+                          (setq lispm-desktop-kernel--plan-launched-rejected t
+                                lispm-desktop-kernel--plan-launched-rejected-at (float-time)
+                                lispm-desktop-kernel--plan-launched-stderr "")
+                        (setq lispm-desktop-kernel--plan-launched-stderr
+                              (if (> (length tail) 512)
+                                  (substring tail (- (length tail) 512))
+                                tail)))))))
+              (add-function
+               :after (process-sentinel stderr)
+               (lambda (_proc _event)
+                 (lispm-desktop-kernel--note-runtime-transition rt)))
+              (add-function
+               :before (process-filter stderr)
+               (lambda (_proc chunk)
+                 (when (and (eq rt lispm-desktop-kernel--plan-launched-rt)
+                            (not lispm-desktop-kernel--plan-launched-rejected)
+                            (not (and (fboundp 'lispm-kernel-runtime-hello)
+                                      (lispm-kernel-runtime-hello rt)))
+                            (stringp chunk))
+                   (let ((window (concat lispm-desktop-kernel--plan-launched-stderr chunk)))
+                     (if (lispm-desktop-kernel--stderr-rejects-plan-p window)
+                         (setq lispm-desktop-kernel--plan-launched-rejected t
+                               lispm-desktop-kernel--plan-launched-rejected-at (float-time)
+                               lispm-desktop-kernel--plan-launched-stderr "")
+                       (setq lispm-desktop-kernel--plan-launched-stderr
+                             (if (> (length window) 512)
+                                 (substring window (- (length window) 512))
+                               window))))))))))
+        (when (and (fboundp 'lispm-kernel-live-p) (not (lispm-kernel-live-p rt)))
+          (lispm-desktop-kernel--note-runtime-transition rt)))
+    (when (markerp stderr-mark)
+      (set-marker stderr-mark nil))))
 
 (defun lispm-desktop-kernel--opaque-inline-launcher-p (program)
   "Return non-nil when PROGRAM is a wrapper rather than a `lispm-kernel' binary."
@@ -1631,7 +1660,10 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                             (or (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
                                 (lispm-desktop-kernel--opaque-inline-launcher-p program))
                             t))
-         (sync-rejected nil))
+         (sync-rejected nil)
+         (stderr-mark (when-let* ((buf (get-buffer " *lispm-kernel*")))
+                        (with-current-buffer buf
+                          (copy-marker (point-max) nil)))))
     (lispm-desktop-kernel--mark-launch
      program (and effective (not env-delivery) t) cmd-forced env-delivery env-forced)
     (let ((rt
@@ -1641,7 +1673,12 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
              (error
               (if (and effective (lispm-desktop-kernel--plan-injection-error-p err))
                   (progn
-                    (setq sync-rejected t
+                    (when (markerp stderr-mark)
+                      (set-marker stderr-mark nil))
+                    (setq stderr-mark (when-let* ((buf (get-buffer " *lispm-kernel*")))
+                                        (with-current-buffer buf
+                                          (copy-marker (point-max) nil)))
+                          sync-rejected t
                           lispm-desktop-kernel--plan-rejected-program
                           (or lispm-desktop-kernel--plan-launched-id
                               (ignore-errors (lispm-desktop-kernel--program-identity program)))
@@ -1654,6 +1691,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                     (lispm-desktop-kernel--mark-launch program nil cmd-forced nil env-forced)
                     (let ((lispm-kernel-experimental-plan nil))
                       (funcall orig program)))
+                (when (markerp stderr-mark)
+                  (set-marker stderr-mark nil))
                 (signal (car err) (cdr err)))))))
       (when (and (or sync-rejected (and rejected (not effective)))
                  (not cmd-forced)
@@ -1662,7 +1701,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
         (setq lispm-desktop-kernel--plan-rejected-retried t))
       (lispm-desktop-kernel--attach-launched-runtime
        (or (and effective (not sync-rejected)) cmd-forced env-forced)
-       (and (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt) rt))
+       (and (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt) rt)
+       stderr-mark)
       rt)))
 
 (defun lispm-desktop-kernel--on-program-obtained (ok)
