@@ -593,17 +593,22 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                         out))))
             (nreverse out)))))))
 
-(defun lispm-desktop-kernel--env0-file-lookup (file cwd var &optional first-wins)
-  "Return `(t . VALUE)' when NUL-delimited FILE under CWD sets VAR, else nil.
+(defun lispm-desktop-kernel--env0-entries-lookup (entries var &optional first-wins)
+  "Return `(t . VALUE)' when ENTRIES alist sets VAR, else nil.
 When FIRST-WINS is non-nil (as under `env -i'), return the first match."
-  (let ((entries (lispm-desktop-kernel--env0-file-entries file cwd))
-        (found nil))
+  (let ((found nil))
     (dolist (pair entries)
       (when (equal (car pair) var)
         (if first-wins
             (unless found (setq found (cons t (cdr pair))))
           (setq found (cons t (cdr pair))))))
     found))
+
+(defun lispm-desktop-kernel--env0-file-lookup (file cwd var &optional first-wins)
+  "Return `(t . VALUE)' when NUL-delimited FILE under CWD sets VAR, else nil.
+When FIRST-WINS is non-nil (as under `env -i'), return the first match."
+  (lispm-desktop-kernel--env0-entries-lookup
+   (lispm-desktop-kernel--env0-file-entries file cwd) var first-wins))
 
 (defun lispm-desktop-kernel--expand-env-args (prog args)
   "Expand `env -S' / `--split-string' operands in ARGS when PROG is `env'."
@@ -634,12 +639,12 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                   (setq inherited-cleared t
                         inherited-overrides nil))
                 (dolist (file (nreverse stage-env0-files))
-                  (let ((seen-in-file '()))
+                  (let ((seen-in-file (and stage-clear (make-hash-table :test #'equal))))
                     (dolist (pair (lispm-desktop-kernel--env0-file-entries file stage-cwd))
                       (let ((k (car pair))
                             (v (cdr pair)))
-                        (unless (and stage-clear (member k seen-in-file))
-                          (push k seen-in-file)
+                        (unless (and seen-in-file (gethash k seen-in-file))
+                          (when seen-in-file (puthash k t seen-in-file))
                           (push (cons k v) inherited-overrides))))))
                 (dolist (var (nreverse stage-unsets))
                   (push (cons var nil) inherited-overrides))
@@ -871,6 +876,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
           ((member arg '("-l" "--load" "-load")) 'load)
           ((member arg '("--chdir" "-chdir")) 'chdir)
           ((member arg '("-L" "--directory" "-directory")) 'load-dir)
+          ((member arg '("--file" "-file" "--find-file" "--visit")) 'visit)
           ((member arg '("--eval" "-eval" "--execute" "-execute"
                          "-f" "--funcall" "-funcall" "--init-directory"))
            'value)))
@@ -881,7 +887,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                (and (string-prefix-p "-" arg) (not (string-prefix-p "--" arg))
                     (> (length arg) 2) (memq (aref arg 1) '(?e ?p))))
            'inline-attached)
-          ((member arg '("-r" "--require" "--import" "-C" "--conditions"
+          ((member arg '("-r" "--require" "--import")) 'load)
+          ((member arg '("-C" "--conditions"
                          "--input-type" "--loader" "--experimental-loader"
                          "--env-file" "--env-file-if-exists" "--title"
                          "--redirect-warnings" "--icu-data-dir" "--openssl-config"
@@ -1024,17 +1031,18 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                     (cl-remove-if (lambda (e) (string-prefix-p "HOME=" e))
                                   process-environment)))
             (dolist (resolved (nreverse env-stage-env0-files))
-              (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup
-                                resolved default-directory "PATH" env-stage-clear)))
-                (setq child-exec-path
-                      (lispm-desktop-kernel--split-literal-path (cdr hit))))
-              (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup
-                                resolved default-directory "EMACSLOADPATH" env-stage-clear)))
-                (setq child-emacs-load-path (cdr hit)))
-              (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup
-                                resolved default-directory "HOME" env-stage-clear)))
-                (setq process-environment
-                      (cons (concat "HOME=" (cdr hit)) process-environment))))
+              (let ((entries (lispm-desktop-kernel--env0-file-entries resolved default-directory)))
+                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
+                                  entries "PATH" env-stage-clear)))
+                  (setq child-exec-path
+                        (lispm-desktop-kernel--split-literal-path (cdr hit))))
+                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
+                                  entries "EMACSLOADPATH" env-stage-clear)))
+                  (setq child-emacs-load-path (cdr hit)))
+                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
+                                  entries "HOME" env-stage-clear)))
+                  (setq process-environment
+                        (cons (concat "HOME=" (cdr hit)) process-environment)))))
             (dolist (var (nreverse env-stage-unsets))
               (cond
                ((equal var "PATH")
@@ -1246,6 +1254,16 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                   (cond
                    ((eq kind 'chdir)
                     (push operand out))
+                   ((eq kind 'visit)
+                    (push operand out)
+                    (when (and (stringp operand) (> (length operand) 0)
+                               (not (file-remote-p operand)))
+                      (let ((path (lispm-desktop-kernel--resolve-local-path
+                                   operand default-directory)))
+                        (setq default-directory
+                              (if (file-directory-p path)
+                                  (file-name-as-directory path)
+                                (file-name-directory path))))))
                    ((eq kind 'load-dir)
                     (push operand out)
                     (lispm-desktop-kernel--add-emacs-load-dir operand emacs-load-path))
@@ -1271,6 +1289,19 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                     (push operand out))
                    (t
                     (push operand out))))))))
+         ;; Emacs positional file visits change the current buffer's `default-directory' for later `-l'.
+         ((and (equal interp-name "emacs")
+               (stringp arg) (> (length arg) 0)
+               (or interp-opts-done
+                   (and (not (string-prefix-p "-" arg))
+                        (not (string-prefix-p "+" arg)))))
+          (push arg out)
+          (unless (file-remote-p arg)
+            (let ((path (lispm-desktop-kernel--resolve-local-path arg default-directory)))
+              (setq default-directory
+                    (if (file-directory-p path)
+                        (file-name-as-directory path)
+                      (file-name-directory path))))))
          ;; Interpreter's first positional script operand (Emacs keeps scanning `-l' after positional files).
          ((and interp-name (not (equal interp-name "emacs"))
                (not interp-script-seen) (stringp arg) (> (length arg) 0)
