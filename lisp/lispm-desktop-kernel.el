@@ -660,6 +660,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
              (stage-env0-files '())
              (stage-unsets '())
              (stage-assigns '())
+             (expansion-env0-cache (make-hash-table :test #'equal))
              (lookup
               (lambda (var)
                 (let ((found nil)
@@ -668,11 +669,20 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                   (while (and tail (not found))
                     (let ((entry (car tail)))
                       (if (eq (car entry) 'env0-file)
-                          (let ((hit (lispm-desktop-kernel--env0-entries-lookup
-                                      (lispm-desktop-kernel--env0-file-entries
-                                       (nth 1 entry) (nth 2 entry)
-                                       (not (member var lispm-desktop-kernel--env0-tracked-keys)))
-                                      var (nth 3 entry))))
+                          (let* ((f (nth 1 entry))
+                                 (c (nth 2 entry))
+                                 (need-all (not (member var lispm-desktop-kernel--env0-tracked-keys)))
+                                 (entries
+                                  (if need-all
+                                      (let* ((ck (cons f c))
+                                             (cached (gethash ck expansion-env0-cache 'miss)))
+                                        (if (not (eq cached 'miss))
+                                            cached
+                                          (puthash ck (lispm-desktop-kernel--env0-file-entries f c t)
+                                                   expansion-env0-cache)))
+                                    (lispm-desktop-kernel--env0-file-entries f c nil)))
+                                 (hit (lispm-desktop-kernel--env0-entries-lookup
+                                       entries var (nth 3 entry))))
                             (when hit
                               (setq found t val (cdr hit))))
                         (when (equal (car entry) var)
@@ -1212,42 +1222,63 @@ Honors `-P'/`-E'/`-I' flags, package-before-module order, and `__init__.py'."
                                        (not (equal p ".."))
                                        (not (string-search "/" p))))
                       parts)
-        (let* ((dirs (append (and (not safe-path) (stringp dir) (list dir))
-                             (and (not ignore-env)
-                                  (lispm-desktop-kernel--resolve-search-dirs pythonpath dir))))
+        (let* ((search-dirs
+                (cl-remove-if-not
+                 (lambda (d) (and (stringp d) (> (length d) 0) (not (file-remote-p d))))
+                 (append (and (not safe-path) (stringp dir) (list dir))
+                         (and (not ignore-env)
+                              (lispm-desktop-kernel--resolve-search-dirs pythonpath dir)))))
+               (inits '())
+               (parent-parts (butlast parts))
+               (leaf (car (last parts)))
                (found nil))
-          (dolist (d dirs)
-            (when (and (null found) (stringp d) (> (length d) 0) (not (file-remote-p d)))
-              (let ((inits '())
-                    (prefix-parts '())
-                    (cur-parts parts))
-                (while (cdr cur-parts)
-                  (setq prefix-parts (append prefix-parts (list (car cur-parts))))
-                  (let* ((pbase (lispm-desktop-kernel--resolve-local-path
-                                 (mapconcat #'identity prefix-parts "/") d))
-                         (pinit (expand-file-name "__init__.py" pbase)))
-                    (when (and (file-regular-p pinit) (file-readable-p pinit))
-                      (push pinit inits)))
-                  (setq cur-parts (cdr cur-parts)))
-                (let* ((rel (mapconcat #'identity parts "/"))
-                       (base (lispm-desktop-kernel--resolve-local-path rel d))
-                       (pkg-init (expand-file-name "__init__.py" base))
-                       (pkg-main (expand-file-name "__main__.py" base))
-                       (mod-py (concat base ".py"))
-                       (pkg-init-ok (and (file-regular-p pkg-init) (file-readable-p pkg-init)))
-                       (pkg-main-ok (and (file-regular-p pkg-main) (file-readable-p pkg-main)))
-                       (mod-py-ok (and (file-regular-p mod-py) (file-readable-p mod-py))))
-                  (cond
-                   ;; Regular package takes precedence over sibling `mod.py'.
-                   (pkg-init-ok
-                    (setq found (nreverse (append (and pkg-main-ok (list pkg-main))
-                                                  (list pkg-init)
-                                                  inits))))
-                   (mod-py-ok
-                    (setq found (nreverse (cons mod-py inits))))
-                   ;; Namespace package with `__main__.py'.
-                   (pkg-main-ok
-                    (setq found (nreverse (cons pkg-main inits)))))))))
+          ;; Resolve each parent package component in Python import order:
+          ;; regular package (`__init__.py') across search-dirs before namespace dirs.
+          (dolist (seg parent-parts)
+            (when search-dirs
+              (let ((reg-dir nil)
+                    (reg-init nil))
+                (dolist (d search-dirs)
+                  (when (null reg-dir)
+                    (let* ((pbase (lispm-desktop-kernel--resolve-local-path seg d))
+                           (pinit (expand-file-name "__init__.py" pbase)))
+                      (when (and (file-regular-p pinit) (file-readable-p pinit))
+                        (setq reg-dir pbase reg-init pinit)))))
+                (if reg-dir
+                    (progn
+                      (push reg-init inits)
+                      (setq search-dirs (list reg-dir)))
+                  (let ((ns-dirs '()))
+                    (dolist (d search-dirs)
+                      (let ((pbase (lispm-desktop-kernel--resolve-local-path seg d)))
+                        (when (file-directory-p pbase)
+                          (push pbase ns-dirs))))
+                    (setq search-dirs (nreverse ns-dirs)))))))
+          ;; Resolve leaf component across final search-dirs (regular pkg / .py before namespace).
+          (dolist (d search-dirs)
+            (when (null found)
+              (let* ((base (lispm-desktop-kernel--resolve-local-path leaf d))
+                     (pkg-init (expand-file-name "__init__.py" base))
+                     (pkg-main (expand-file-name "__main__.py" base))
+                     (mod-py (concat base ".py"))
+                     (pkg-init-ok (and (file-regular-p pkg-init) (file-readable-p pkg-init)))
+                     (pkg-main-ok (and (file-regular-p pkg-main) (file-readable-p pkg-main)))
+                     (mod-py-ok (and (file-regular-p mod-py) (file-readable-p mod-py))))
+                (cond
+                 (pkg-init-ok
+                  (setq found (nreverse (append (and pkg-main-ok (list pkg-main))
+                                                (list pkg-init)
+                                                inits))))
+                 (mod-py-ok
+                  (setq found (nreverse (cons mod-py inits))))))))
+          ;; Namespace leaf fallback after checking all search-dirs for regular packages/modules.
+          (unless found
+            (dolist (d search-dirs)
+              (when (null found)
+                (let* ((base (lispm-desktop-kernel--resolve-local-path leaf d))
+                       (pkg-main (expand-file-name "__main__.py" base)))
+                  (when (and (file-regular-p pkg-main) (file-readable-p pkg-main))
+                    (setq found (nreverse (cons pkg-main inits))))))))
           found)))))
 
 (defun lispm-desktop-kernel--resolve-node-preload (operand dir &optional esm-p conditions node-path)
@@ -1295,7 +1326,7 @@ Honors `-P'/`-E'/`-I' flags, package-before-module order, and `__init__.py'."
                            (expand-file-name "index.js" base)
                            (expand-file-name "index.mjs" base)
                            (expand-file-name "package.json" base))))))))
-      (when (stringp raw)
+      (when (and (stringp raw) (> (length raw) 0) (not (file-remote-p raw)))
         (if path-spec-p
             (funcall pick-file
                      (lispm-desktop-kernel--resolve-local-path raw dir)
@@ -1780,7 +1811,7 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
          ((and interp-name (not interp-script-seen) (not interp-opts-done)
                (stringp arg)
                (progn
-                 (when (and (equal interp-name "python")
+                 (when (and (member interp-name '("python" "python3"))
                             (string-prefix-p "-" arg)
                             (not (string-prefix-p "--" arg)))
                    (let ((pi 1) (plen (length arg)) (pstop nil))
@@ -2724,7 +2755,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
          (launch-ok (if inherit-p api-ok client-ok))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p))
          (rejected (and (or want env-forced cmd-forced)
-                        (or launch-ok cmd-forced)
+                        (or launch-ok cmd-forced env-forced)
                         (lispm-desktop-kernel--plan-rejected-p)))
          (rt (and lispm-desktop-kernel
                   (lispm-desktop-kernel--on-p)
