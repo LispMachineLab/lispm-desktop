@@ -474,9 +474,11 @@ so itself."
            (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe))
        t))
 
-(defun lispm-desktop-kernel--env-plan-p ()
-  "Return non-nil when ambient `LISPM_KERNEL_EXPERIMENTAL_PLAN' enables Plan IR."
-  (let ((raw (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN")))
+(defun lispm-desktop-kernel--env-plan-p (&optional env)
+  "Return non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' in ENV enables Plan IR.
+ENV defaults to `process-environment'."
+  (let ((raw (getenv-internal "LISPM_KERNEL_EXPERIMENTAL_PLAN"
+                              (or env process-environment))))
     (and (stringp raw)
          (> (length raw) 0)
          (not (member (downcase raw) '("0" "false" "no" "off")))
@@ -611,7 +613,9 @@ Returns one of `env-forced', `unsupported', `not-activated',
       'not-activated)
      ((and env-forced (null rt)) 'env-forced)
      ((and (not want) hello rt-has-plan (not env-forced)
-           (not (and managed-rt-p lispm-desktop-kernel--plan-launched-env))
+           (not (if managed-rt-p
+                    lispm-desktop-kernel--plan-launched-env
+                  lispm-desktop-kernel--plan-observed-env))
            (or (not opt-out-ok)
                (and managed-rt-p (not lispm-desktop-kernel--plan-launched-want))))
       'launcher-forced)
@@ -637,15 +641,14 @@ Returns one of `env-forced', `unsupported', `not-activated',
           (run-at-time 0 nil
                        (lambda ()
                          (setq lispm-desktop-kernel--plan-env-timer nil)
-                         (let* ((process-environment (default-value 'process-environment))
-                                (now (lispm-desktop-kernel--env-plan-p)))
+                         (let ((now (lispm-desktop-kernel--env-plan-p
+                                     (default-value 'process-environment))))
                            (unless (eq now lispm-desktop-kernel--plan-last-env)
                              (setq lispm-desktop-kernel--plan-last-env now)
                              (lispm-desktop-kernel--schedule-settings-refresh))))))))
 
 (setq lispm-desktop-kernel--plan-last-env
-      (let ((process-environment (default-value 'process-environment)))
-        (lispm-desktop-kernel--env-plan-p)))
+      (lispm-desktop-kernel--env-plan-p (default-value 'process-environment)))
 
 (add-variable-watcher 'lispm-desktop-kernel-experimental-plan
                       #'lispm-desktop-kernel--plan-pref-changed)
