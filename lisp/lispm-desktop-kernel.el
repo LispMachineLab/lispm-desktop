@@ -432,12 +432,15 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
                        (eq runtime lispm-desktop-kernel--plan-launched-rt))
               (setq lispm-desktop-kernel--plan-launched-rejected nil
                     lispm-desktop-kernel--plan-launched-stderr "")
-              (when (and lispm-desktop-kernel--plan-launched-cmd-flag
+              (when (and (or lispm-desktop-kernel--plan-launched-cmd-flag
+                             lispm-desktop-kernel--plan-launched-inline
+                             lispm-desktop-kernel--plan-launched-env)
                          (fboundp 'lispm-kernel-runtime-hello)
                          (lispm-desktop-kernel--hello-has-feature-p
                           (lispm-kernel-runtime-hello runtime)
                           :experimental-plan))
-                (setq lispm-desktop-kernel--plan-rejected-program nil)))
+                (setq lispm-desktop-kernel--plan-rejected-program nil
+                      lispm-desktop-kernel--plan-rejected-launcher-p nil)))
             (when (and (memq state '(draining exited))
                        (eq runtime lispm-desktop-kernel--plan-launched-rt)
                        (not lispm-desktop-kernel--plan-launched-rejected)
@@ -1937,7 +1940,12 @@ kernel's Lisp has them."
     (condition-case err
         (funcall (lispm-desktop-kernel--mode) 1)
       (error
+       (lispm-desktop-kernel--detach-runtime-observers)
        (lispm-desktop-kernel--remove-start-hook)
+       (setq lispm-desktop-kernel--plan-launched-rt nil
+             lispm-desktop-kernel--plan-observed-rt nil
+             lispm-desktop-kernel--plan-observed-state nil
+             lispm-desktop-kernel--plan-launched-stderr "")
        (signal (car err) (cdr err)))))
   (when (and (require 'lispm-kernel-package nil t) (not lispm-kernel-package-mode))
     (lispm-kernel-package-mode 1))
@@ -2267,9 +2275,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
              (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
              (eq want lispm-desktop-kernel--plan-unmanaged-want)
              (eq env-forced lispm-desktop-kernel--plan-unmanaged-env)
-             (eq cmd-forced lispm-desktop-kernel--plan-unmanaged-cmd-flag)
-             (lispm-desktop-kernel--identity-still-matches-p
-              lispm-desktop-kernel--plan-unmanaged-id))
+             (eq cmd-forced lispm-desktop-kernel--plan-unmanaged-cmd-flag))
         (let* ((prog (bound-and-true-p lispm-kernel-desktop-program))
                (delivered
                 (and native-ok
@@ -2277,12 +2283,15 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                          cmd-forced
                          (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
                          (not (consp prog))))))
-          (if delivered
-              (if (and (not cmd-forced)
-                       (lispm-desktop-kernel--launcher-can-block-plan-p prog))
-                  'launcher-blocked
-                'unsupported-program)
-            'unsupported)))
+          (cond
+           ((not delivered) 'unsupported)
+           ((lispm-desktop-kernel--identity-still-matches-p
+             lispm-desktop-kernel--plan-unmanaged-id)
+            (if (and (not cmd-forced)
+                     (lispm-desktop-kernel--launcher-can-block-plan-p prog))
+                'launcher-blocked
+              'unsupported-program))
+           (t 'restart-needed))))
        ((and (not control-ok)
              (not (and cmd-forced rt-has-plan))
              (not (and inherit-p rt-has-plan))
@@ -2366,7 +2375,13 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                     (lispm-desktop-kernel--identity-still-matches-p
                      lispm-desktop-kernel--plan-launched-id))))
       'launcher-forced)
-     ((and hello (not (eq (and (or want cmd-forced) t) rt-has-plan))) 'restart-needed)
+     ((and hello (not (eq (and (or want cmd-forced) t) rt-has-plan)))
+      (if (and want (not rt-has-plan) (not api-ok)
+               (not env-forced) (not cmd-forced)
+               (consp (bound-and-true-p lispm-kernel-desktop-program))
+               (not (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)))
+          'unsupported
+        'restart-needed))
      (rt-has-plan 'active)
      (t 'off)))))
 
