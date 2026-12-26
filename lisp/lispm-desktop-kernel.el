@@ -683,7 +683,7 @@ so itself."
    ((equal interp "emacs")
     (cond ((equal arg "--script") 'script)
           ((member arg '("-l" "--load")) 'load)
-          ((equal arg "--chdir") 'chdir)
+          ((member arg '("--chdir" "-chdir")) 'chdir)
           ((member arg '("-L" "--directory")) 'load-dir)
           ((member arg '("--eval" "-f" "--funcall" "--init-directory"))
            'value)))
@@ -769,6 +769,25 @@ so itself."
                             '(".elc" ".el" ""))
                  when hit return hit)))))
 
+(defun lispm-desktop-kernel--prescan-emacs-chdir (args base-dir)
+  "Apply Emacs initial `--chdir'/`-chdir' options in ARGS to BASE-DIR."
+  (let ((dir base-dir)
+        (tail args))
+    (while tail
+      (let ((a (pop tail)))
+        (cond
+         ((not (stringp a)) (setq tail nil))
+         ((equal a "--") (setq tail nil))
+         ((member a '("--chdir" "-chdir"))
+          (let ((op (pop tail)))
+            (when (and (stringp op) (> (length op) 0) (not (file-remote-p op)))
+              (setq dir (expand-file-name op dir)))))
+         ((or (string-prefix-p "--chdir=" a) (string-prefix-p "-chdir=" a))
+          (let ((op (substring a (1+ (string-search "=" a)))))
+            (when (and (> (length op) 0) (not (file-remote-p op)))
+              (setq dir (expand-file-name op dir))))))))
+    dir))
+
 (defun lispm-desktop-kernel--fingerprint-args (prog args)
   "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
   (let* ((default-directory (expand-file-name "~/"))
@@ -787,6 +806,9 @@ so itself."
                             exec-path))
          (rest (lispm-desktop-kernel--expand-env-args prog args))
          (out '()))
+    (when (equal interp-name "emacs")
+      (setq default-directory
+            (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)))
     (while rest
       (let ((arg (pop rest)))
         (cond
@@ -873,7 +895,10 @@ so itself."
                                  ((string-match-p "/" arg) (expand-file-name arg))
                                  (t (executable-find arg))))))
             (when-let* ((canon (lispm-desktop-kernel--canonical-interpreter base)))
-              (setq interp-name canon))
+              (setq interp-name canon)
+              (when (equal canon "emacs")
+                (setq default-directory
+                      (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory))))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
                            (file-regular-p resolved)
@@ -885,13 +910,10 @@ so itself."
          ((and interp-name (not interp-script-seen) (not interp-opts-done) (equal arg "--"))
           (setq interp-opts-done t)
           (push arg out))
-         ;; Emacs `--chdir=DIR' updates default-directory before resolving script operands.
+         ;; Emacs `--chdir=DIR' / `-chdir=DIR' already pre-scanned before load options.
          ((and (equal interp-name "emacs") (not interp-script-seen) (not interp-opts-done)
-               (stringp arg) (string-prefix-p "--chdir=" arg))
-          (push arg out)
-          (let ((dir (substring arg (length "--chdir="))))
-            (when (and (> (length dir) 0) (not (file-remote-p dir)))
-              (setq default-directory (expand-file-name dir default-directory)))))
+               (stringp arg) (or (string-prefix-p "--chdir=" arg) (string-prefix-p "-chdir=" arg)))
+          (push arg out))
          ;; Emacs `--directory=DIR' records a load-path directory for `-l'/`--load'.
          ((and (equal interp-name "emacs") (not interp-script-seen) (not interp-opts-done)
                (stringp arg) (string-prefix-p "--directory=" arg))
@@ -920,10 +942,7 @@ so itself."
                 (let ((operand (pop rest)))
                   (cond
                    ((eq kind 'chdir)
-                    (push operand out)
-                    (when (and (stringp operand) (> (length operand) 0)
-                               (not (file-remote-p operand)))
-                      (setq default-directory (expand-file-name operand default-directory))))
+                    (push operand out))
                    ((eq kind 'load-dir)
                     (push operand out)
                     (lispm-desktop-kernel--add-emacs-load-dir operand emacs-load-path))
@@ -1494,8 +1513,9 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                lispm-desktop-kernel--plan-launched-env
                (lispm-desktop-kernel--identity-still-matches-p
                 lispm-desktop-kernel--plan-launched-id))
-          (if (lispm-desktop-kernel--opaque-inline-launcher-p
-               (bound-and-true-p lispm-kernel-desktop-program))
+          (if (and (not cmd-forced)
+                   (lispm-desktop-kernel--opaque-inline-launcher-p
+                    (bound-and-true-p lispm-kernel-desktop-program)))
               'launcher-blocked
             'unsupported-program)
         'restart-needed))

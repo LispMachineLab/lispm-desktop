@@ -2090,14 +2090,25 @@ that a password given wrongly changes nothing."
 (defvar lispm-desktop-settings--kernel-timer nil
   "Timer drawing the Kernel panel again while it tells how far lispm-kernel is.")
 
+(defvar lispm-desktop-settings--kernel-timer-deadline nil
+  "Float-time deadline of `lispm-desktop-settings--kernel-timer'.")
+
 (defun lispm-desktop-settings--kernel-later (&optional delay)
   "Draw the Kernel panel again after DELAY seconds (default 0.5), while shown."
-  (unless (timerp lispm-desktop-settings--kernel-timer)
-    (setq lispm-desktop-settings--kernel-timer
-          (run-at-time (or delay 0.5) nil
-                       (lambda ()
-                         (setq lispm-desktop-settings--kernel-timer nil)
-                         (lispm-desktop-settings-refresh-kernel))))))
+  (let* ((secs (or delay 0.5))
+         (target (+ (float-time) secs)))
+    (when (or (not (timerp lispm-desktop-settings--kernel-timer))
+              (null lispm-desktop-settings--kernel-timer-deadline)
+              (< target lispm-desktop-settings--kernel-timer-deadline))
+      (when (timerp lispm-desktop-settings--kernel-timer)
+        (cancel-timer lispm-desktop-settings--kernel-timer))
+      (setq lispm-desktop-settings--kernel-timer-deadline target
+            lispm-desktop-settings--kernel-timer
+            (run-at-time secs nil
+                         (lambda ()
+                           (setq lispm-desktop-settings--kernel-timer nil
+                                 lispm-desktop-settings--kernel-timer-deadline nil)
+                           (lispm-desktop-settings-refresh-kernel)))))))
 
 (defun lispm-desktop-settings--kernel-status ()
   "Insert how lispm-kernel stands, and the button doing what can be done
