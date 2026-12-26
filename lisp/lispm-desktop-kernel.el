@@ -767,7 +767,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                          "--control-stack-size"))
            'value)))
    ((equal interp "emacs")
-    (cond ((member arg '("--script" "-script" "-x")) 'script)
+    (cond ((equal arg "-x") 'script)
+          ((member arg '("--script" "-script")) 'script-continue)
           ((member arg '("-l" "--load" "-load")) 'load)
           ((member arg '("--chdir" "-chdir")) 'chdir)
           ((member arg '("-L" "--directory" "-directory")) 'load-dir)
@@ -1103,7 +1104,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                    ((eq kind 'load-dir)
                     (push operand out)
                     (lispm-desktop-kernel--add-emacs-load-dir operand emacs-load-path))
-                   ((memq kind '(script load))
+                   ((memq kind '(script script-continue load))
                     (let ((resolved
                            (if (and (eq kind 'load) (equal interp-name "emacs"))
                                (lispm-desktop-kernel--resolve-emacs-load
@@ -1500,7 +1501,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             lispm-desktop-kernel--plan-unmanaged-rt cur
             lispm-desktop-kernel--plan-unmanaged-pending (null cur)
             lispm-desktop-kernel--plan-unmanaged-want
-            (lispm-desktop-kernel-experimental-plan-effective-p)
+            (and (lispm-desktop-kernel--client-native-plan-p)
+                 (lispm-desktop-kernel--client-plan-value))
             lispm-desktop-kernel--plan-unmanaged-env
             (lispm-desktop-kernel--env-experimental-plan-p)
             lispm-desktop-kernel--plan-unmanaged-cmd-flag
@@ -1518,7 +1520,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             lispm-desktop-kernel--plan-unmanaged-rt nil
             lispm-desktop-kernel--plan-unmanaged-pending t
             lispm-desktop-kernel--plan-unmanaged-want
-            (lispm-desktop-kernel-experimental-plan-effective-p)
+            (and (lispm-desktop-kernel--client-native-plan-p)
+                 (lispm-desktop-kernel--client-plan-value))
             lispm-desktop-kernel--plan-unmanaged-env
             (lispm-desktop-kernel--env-experimental-plan-p)
             lispm-desktop-kernel--plan-unmanaged-cmd-flag
@@ -1710,11 +1713,31 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
              (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe))
          t)))
 
+(defun lispm-desktop-kernel--env0-file-lookup (file cwd var)
+  "Return `(t . VALUE)' when NUL-delimited FILE under CWD sets VAR, else nil."
+  (ignore-errors
+    (when (and (stringp file) (> (length file) 0) (not (file-remote-p file)))
+      (let* ((path (lispm-desktop-kernel--resolve-local-path file cwd))
+             (attrs (and path (file-regular-p path) (file-readable-p path)
+                         (file-attributes path)))
+             (size (and attrs (file-attribute-size attrs))))
+        (when (and (integerp size) (<= size (* 1024 1024)))
+          (let ((prefix (concat var "="))
+                (found nil))
+            (with-temp-buffer
+              (set-buffer-multibyte nil)
+              (insert-file-contents-literally path)
+              (dolist (entry (split-string (buffer-string) "\0" t))
+                (when (string-prefix-p prefix entry)
+                  (setq found (cons t (substring entry (length prefix)))))))
+            found))))))
+
 (defun lispm-desktop-kernel--env-experimental-plan-p (&optional program)
   "Return non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' enables Plan IR."
   (let ((cmd (or program (bound-and-true-p lispm-kernel-desktop-program)))
         (override-seen nil)
-        (override-val nil))
+        (override-val nil)
+        (env-cwd default-directory))
     (when (and (consp cmd) (stringp (car cmd))
                (equal (file-name-nondirectory (car cmd)) "env"))
       (let ((rest (lispm-desktop-kernel--expand-env-args (car cmd) (cdr cmd)))
@@ -1733,12 +1756,28 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
               (when (equal (pop rest) "LISPM_KERNEL_EXPERIMENTAL_PLAN")
                 (setq override-seen t override-val nil)))
              ((and (not opts-done) (equal arg "--env0-from"))
-              (pop rest)
-              (setq override-seen t override-val nil))
+              (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup
+                                (pop rest) env-cwd "LISPM_KERNEL_EXPERIMENTAL_PLAN")))
+                (setq override-seen t override-val (cdr hit))))
              ((and (not opts-done) (string-prefix-p "--env0-from=" arg))
-              (setq override-seen t override-val nil))
+              (when-let* ((hit (lispm-desktop-kernel--env0-file-lookup
+                                (substring arg (length "--env0-from="))
+                                env-cwd "LISPM_KERNEL_EXPERIMENTAL_PLAN")))
+                (setq override-seen t override-val (cdr hit))))
+             ((and (not opts-done) (member arg '("-C" "--chdir")))
+              (let ((dir (pop rest)))
+                (when (and (stringp dir) (> (length dir) 0) (not (file-remote-p dir)))
+                  (setq env-cwd (lispm-desktop-kernel--resolve-local-path dir env-cwd)))))
+             ((and (not opts-done) (string-prefix-p "--chdir=" arg))
+              (let ((dir (substring arg (length "--chdir="))))
+                (when (and (> (length dir) 0) (not (file-remote-p dir)))
+                  (setq env-cwd (lispm-desktop-kernel--resolve-local-path dir env-cwd)))))
+             ((and (not opts-done) (string-prefix-p "-C" arg) (> (length arg) 2))
+              (let ((dir (substring arg 2)))
+                (when (not (file-remote-p dir))
+                  (setq env-cwd (lispm-desktop-kernel--resolve-local-path dir env-cwd)))))
              ((and (not opts-done)
-                   (member arg '("-C" "-P" "-a" "--chdir" "--argv0" "-L" "-U")))
+                   (member arg '("-P" "-a" "--argv0" "-L" "-U")))
               (pop rest))
              ((and (not opts-done)
                    (member arg '("-uLISPM_KERNEL_EXPERIMENTAL_PLAN"
