@@ -573,25 +573,35 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
   "Split `env -S' SPEC honoring quotes, comments, and `env -S' escapes."
   (mapcar #'cddr (lispm-desktop-kernel--tokenize-env-s-spans spec lookup-fn)))
 
+(defvar lispm-desktop-kernel--env0-cache nil
+  "Optional per-operation hash table caching parsed `--env0-from' entries.")
+
 (defun lispm-desktop-kernel--env0-file-entries (file cwd)
   "Return alist of `(KEY . VALUE)' entries from NUL-delimited FILE under CWD."
   (ignore-errors
     (when (and (stringp file) (> (length file) 0) (not (file-remote-p file)))
       (let* ((path (lispm-desktop-kernel--resolve-local-path file cwd))
-             (attrs (and path (file-regular-p path) (file-readable-p path)
-                         (file-attributes path)))
-             (size (and attrs (file-attribute-size attrs))))
-        (when (and (integerp size) (<= size (* 1024 1024)))
-          (let ((out '()))
-            (with-temp-buffer
-              (set-buffer-multibyte nil)
-              (insert-file-contents-literally path)
-              (dolist (entry (split-string (buffer-string) "\0" t))
-                (when-let* ((eq-pos (string-search "=" entry)))
-                  (push (cons (substring entry 0 eq-pos)
-                              (substring entry (1+ eq-pos)))
-                        out))))
-            (nreverse out)))))))
+             (cached (and lispm-desktop-kernel--env0-cache path
+                          (gethash path lispm-desktop-kernel--env0-cache 'miss))))
+        (if (and cached (not (eq cached 'miss)))
+            cached
+          (let* ((attrs (and path (file-regular-p path) (file-readable-p path)
+                             (file-attributes path)))
+                 (size (and attrs (file-attribute-size attrs)))
+                 (res (when (and (integerp size) (<= size (* 1024 1024)))
+                        (let ((out '()))
+                          (with-temp-buffer
+                            (set-buffer-multibyte nil)
+                            (insert-file-contents-literally path)
+                            (dolist (entry (split-string (buffer-string) "\0" t))
+                              (when-let* ((eq-pos (string-search "=" entry)))
+                                (push (cons (substring entry 0 eq-pos)
+                                            (substring entry (1+ eq-pos)))
+                                      out))))
+                          (nreverse out)))))
+            (when (and lispm-desktop-kernel--env0-cache path)
+              (puthash path res lispm-desktop-kernel--env0-cache))
+            res))))))
 
 (defun lispm-desktop-kernel--env0-entries-lookup (entries var &optional first-wins)
   "Return `(t . VALUE)' when ENTRIES alist sets VAR, else nil.
@@ -888,6 +898,9 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                     (> (length arg) 2) (memq (aref arg 1) '(?e ?p))))
            'inline-attached)
           ((member arg '("-r" "--require" "--import")) 'load)
+          ((or (string-prefix-p "--require=" arg)
+               (string-prefix-p "--import=" arg))
+           'load-attached)
           ((member arg '("-C" "--conditions"
                          "--input-type" "--loader" "--experimental-loader"
                          "--env-file" "--env-file-if-exists" "--title"
@@ -1071,10 +1084,12 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                   env-stage-assigns nil
                   env-stage-next-cwd nil)))
          (rest (lispm-desktop-kernel--expand-env-args prog args))
+         (emacs-cmd-dir default-directory)
          (out '()))
     (when (equal interp-name "emacs")
       (setq default-directory
-            (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)))
+            (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)
+            emacs-cmd-dir default-directory))
     (while rest
       (let ((arg (pop rest)))
         (cond
@@ -1209,7 +1224,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                 (setq interp-name canon)
                 (when (equal canon "emacs")
                   (setq default-directory
-                        (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)))))
+                        (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)
+                        emacs-cmd-dir default-directory))))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
                            (file-regular-p resolved)
@@ -1246,9 +1262,26 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                (stringp arg)
                (lispm-desktop-kernel--interp-option-kind interp-name arg))
           (let ((kind (lispm-desktop-kernel--interp-option-kind interp-name arg)))
-            (push arg out)
-            (if (eq kind 'inline-attached)
-                (setq interp-script-seen t)
+            (cond
+             ((eq kind 'load-attached)
+              (let* ((eq-pos (string-search "=" arg))
+                     (operand (and eq-pos (substring arg (1+ eq-pos))))
+                     (direct (and (stringp operand)
+                                  (> (length operand) 0)
+                                  (not (file-remote-p operand))
+                                  (lispm-desktop-kernel--resolve-local-path
+                                   operand default-directory)))
+                     (resolved (and direct (file-regular-p direct)
+                                    (file-readable-p direct) direct)))
+                (push (if resolved
+                          (lispm-desktop-kernel--fingerprint-file arg resolved)
+                        arg)
+                      out)))
+             ((eq kind 'inline-attached)
+              (push arg out)
+              (setq interp-script-seen t))
+             (t
+              (push arg out)
               (when rest
                 (let ((operand (pop rest)))
                   (cond
@@ -1259,7 +1292,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                     (when (and (stringp operand) (> (length operand) 0)
                                (not (file-remote-p operand)))
                       (let ((path (lispm-desktop-kernel--resolve-local-path
-                                   operand default-directory)))
+                                   operand emacs-cmd-dir)))
                         (setq default-directory
                               (if (file-directory-p path)
                                   (file-name-as-directory path)
@@ -1288,8 +1321,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                     (setq interp-script-seen t)
                     (push operand out))
                    (t
-                    (push operand out))))))))
-         ;; Emacs positional file visits change the current buffer's `default-directory' for later `-l'.
+                    (push operand out)))))))))
+         ;; Emacs positional file visits resolve against `emacs-cmd-dir' and set `default-directory' for later `-l'.
          ((and (equal interp-name "emacs")
                (stringp arg) (> (length arg) 0)
                (or interp-opts-done
@@ -1297,7 +1330,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                         (not (string-prefix-p "+" arg)))))
           (push arg out)
           (unless (file-remote-p arg)
-            (let ((path (lispm-desktop-kernel--resolve-local-path arg default-directory)))
+            (let ((path (lispm-desktop-kernel--resolve-local-path arg emacs-cmd-dir)))
               (setq default-directory
                     (if (file-directory-p path)
                         (file-name-as-directory path)
@@ -1414,8 +1447,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                               nil)
                         saved-id)))))))))
 
-(defun lispm-desktop-kernel--mark-launch (program flag cmd-flag &optional inline)
-  "Record launched PROGRAM identity, FLAG, CMD-FLAG, INLINE, env, and stderr."
+(defun lispm-desktop-kernel--mark-launch (program flag cmd-flag &optional inline env-forced)
+  "Record launched PROGRAM identity, FLAG, CMD-FLAG, INLINE, and ENV-FORCED."
   (setq lispm-desktop-kernel--plan-launched-rt nil
         lispm-desktop-kernel--plan-launched-id
         (ignore-errors (lispm-desktop-kernel--program-identity program))
@@ -1423,7 +1456,9 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
         lispm-desktop-kernel--plan-launched-cmd-flag (and (or flag cmd-flag) t)
         lispm-desktop-kernel--plan-launched-inline (and inline t)
         lispm-desktop-kernel--plan-launched-env
-        (lispm-desktop-kernel--env-experimental-plan-p program)
+        (if (eq env-forced 'unset)
+            (lispm-desktop-kernel--env-experimental-plan-p program)
+          (and env-forced t))
         lispm-desktop-kernel--plan-launched-at (float-time)
         lispm-desktop-kernel--plan-launched-stderr ""
         lispm-desktop-kernel--plan-launched-rejected nil
@@ -1581,7 +1616,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
 
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
-  (let* ((raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
+  (let* ((lispm-desktop-kernel--env0-cache (make-hash-table :test #'equal))
+         (raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
          (inherit-p (eq raw-pref 'inherit))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p program))
@@ -1598,7 +1634,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                             t))
          (sync-rejected nil))
     (lispm-desktop-kernel--mark-launch
-     program (and effective (not env-delivery) t) cmd-forced env-delivery)
+     program (and effective (not env-delivery) t) cmd-forced env-delivery env-forced)
     (let ((rt
            (condition-case err
                (let ((lispm-kernel-experimental-plan (and effective t)))
@@ -1616,7 +1652,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                           lispm-desktop-kernel--plan-launched-rejected nil
                           lispm-desktop-kernel--plan-launched-rejected-at nil
                           lispm-desktop-kernel--plan-launched-stderr "")
-                    (lispm-desktop-kernel--mark-launch program nil cmd-forced nil)
+                    (lispm-desktop-kernel--mark-launch program nil cmd-forced nil env-forced)
                     (let ((lispm-kernel-experimental-plan nil))
                       (funcall orig program)))
                 (signal (car err) (cdr err)))))))
@@ -2000,7 +2036,8 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
   "Return current status of experimental Plan IR for Control Panels.
 Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
 `pending', `unconfirmed', `restart-needed', `active', or `off'."
-  (let* ((raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
+  (let* ((lispm-desktop-kernel--env0-cache (make-hash-table :test #'equal))
+         (raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
          (inherit-p (eq raw-pref 'inherit))
          (env-forced (lispm-desktop-kernel--env-experimental-plan-p))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
@@ -2040,9 +2077,16 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
      ((and (not control-ok)
            (not (and cmd-forced rt-has-plan))
            (not (and inherit-p rt-has-plan))
+           (not (and native-ok rt-has-plan
+                     (eq (and want t)
+                         (and (lispm-desktop-kernel--client-plan-value) t))))
            (or want (and (not inherit-p) env-forced) rt-has-plan (lispm-desktop-kernel--client-plan-value)))
       'unsupported)
-     ((and want (not inherit-p) (not client-ok) (not (and cmd-forced rt-has-plan)))
+     ((and want (not inherit-p) (not client-ok)
+           (not (and cmd-forced rt-has-plan))
+           (not (and native-ok rt-has-plan
+                     (eq (and want t)
+                         (and (lispm-desktop-kernel--client-plan-value) t)))))
       'unsupported)
      ((and want hello (not rt-has-plan) (not api-ok)
            (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
