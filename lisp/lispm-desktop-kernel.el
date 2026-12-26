@@ -469,7 +469,7 @@ so itself."
       (and (consp sv) (eq (car sv) t))))))
 
 (defun lispm-desktop-kernel--tokenize-env-s-spans (spec)
-  "Tokenize `env -S' SPEC into `((START . EXPANDED-TOKEN) ...)'."
+  "Tokenize `env -S' SPEC into `((START END . EXPANDED-TOKEN) ...)'."
   (let ((i 0)
         (len (length spec))
         (stop nil)
@@ -483,6 +483,7 @@ so itself."
         (setq stop t))
        (t
         (let ((start i)
+              (end i)
               (buf '())
               (quote-ch nil)
               (quoted-seen nil)
@@ -493,11 +494,11 @@ so itself."
               (cond
                ((and (eq quote-ch ?') (eq ch ?\\) (< (1+ i) len)
                      (memq (aref spec (1+ i)) '(?' ?\\)))
-                (push (aref spec (1+ i)) buf) (setq i (+ i 2)))
+                (push (aref spec (1+ i)) buf) (setq i (+ i 2) end i))
                ((and (eq quote-ch ?') (eq ch ?'))
-                (setq quote-ch nil i (1+ i)))
+                (setq quote-ch nil i (1+ i) end i))
                ((eq quote-ch ?')
-                (push ch buf) (setq i (1+ i)))
+                (push ch buf) (setq i (1+ i) end i))
                ((and (not (eq quote-ch ?'))
                      (eq ch ?$)
                      (< (1+ i) len)
@@ -511,31 +512,31 @@ so itself."
                        (val (or (and var (getenv var)) "")))
                   (dotimes (j (length val))
                     (push (aref val j) buf))
-                  (setq i (+ i 1 adv))))
+                  (setq i (+ i 1 adv) end i)))
                ((and (eq ch ?\\) (< (1+ i) len))
                 (let ((next (aref spec (1+ i))))
                   (setq i (+ i 2))
                   (cond
                    ((eq next ?c) (setq stop t))
                    ((and (eq next ?_) (null quote-ch)) (setq tok-done t))
-                   ((eq next ?_) (push ?\s buf))
-                   ((eq next ?t) (push ?\t buf))
-                   ((eq next ?n) (push ?\n buf))
-                   ((eq next ?r) (push ?\r buf))
-                   (t (push next buf)))))
+                   ((eq next ?_) (push ?\s buf) (setq end i))
+                   ((eq next ?t) (push ?\t buf) (setq end i))
+                   ((eq next ?n) (push ?\n buf) (setq end i))
+                   ((eq next ?r) (push ?\r buf) (setq end i))
+                   (t (push next buf) (setq end i)))))
                ((and (eq quote-ch ?\") (eq ch ?\"))
-                (setq quote-ch nil i (1+ i)))
+                (setq quote-ch nil i (1+ i) end i))
                ((and (null quote-ch) (memq ch '(?' ?\")))
-                (setq quote-ch ch quoted-seen t i (1+ i)))
+                (setq quote-ch ch quoted-seen t i (1+ i) end i))
                (t
-                (push ch buf) (setq i (1+ i))))))
+                (push ch buf) (setq i (1+ i) end i)))))
           (when (or buf quoted-seen)
-            (push (cons start (apply #'string (nreverse buf))) tokens))))))
+            (push (cons start (cons end (apply #'string (nreverse buf)))) tokens))))))
     (nreverse tokens)))
 
 (defun lispm-desktop-kernel--tokenize-env-s (spec)
   "Split `env -S' SPEC honoring quotes, comments, and `env -S' escapes."
-  (mapcar #'cdr (lispm-desktop-kernel--tokenize-env-s-spans spec)))
+  (mapcar #'cddr (lispm-desktop-kernel--tokenize-env-s-spans spec)))
 
 (defun lispm-desktop-kernel--expand-env-args (prog args)
   "Expand `env -S' / `--split-string' operands in ARGS when PROG is `env'."
@@ -573,7 +574,8 @@ so itself."
                  (memq (aref arg 1) '(?i ?v ?0)))
             (push (substring arg 0 2) out)
             (push (concat "-" (substring arg 2)) rest))
-           ((and (not opts-done) (member arg '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
+           ((and (not opts-done)
+                 (member arg '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from")))
             (push arg out)
             (when rest (push (pop rest) out)))
            ((or (and (not opts-done) (string-prefix-p "-" arg))
@@ -599,7 +601,7 @@ so itself."
            ((and (not opts-done) (equal arg "--"))
             (setq opts-done t))
            ((and (not opts-done)
-                 (member arg '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
+                 (member arg '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from")))
             (pop rest))
            ((and (not opts-done) (string-prefix-p "-" arg))
             nil)
@@ -653,7 +655,7 @@ so itself."
                          ((and (not opts-done) (equal a "--"))
                           (setq opts-done t rest (cdr rest)))
                          ((and (not opts-done)
-                               (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0")))
+                               (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from")))
                           (setq rest (cddr rest)))
                          ((and (not opts-done) (string-prefix-p "-" a))
                           (setq rest (cdr rest)))
@@ -1128,13 +1130,15 @@ so itself."
       found)))
 
 (defun lispm-desktop-kernel--opaque-inline-launcher-p (program)
-  "Return non-nil when PROGRAM is a wrapper rather than `lispm-kernel'."
-  (let ((exe (cond
-              ((and (consp program) (stringp (car program))) (car program))
-              ((stringp program) program))))
-    (and (stringp exe)
-         (not (member (file-name-nondirectory exe)
-                      '("lispm-kernel" "lispm-kernel.exe"))))))
+  "Return non-nil when PROGRAM is a wrapper rather than a `lispm-kernel' binary."
+  (when (bound-and-true-p lispm-kernel-desktop-program)
+    (let ((exe (cond
+                ((and (consp program) (stringp (car program))) (car program))
+                ((stringp program) program))))
+      (and (stringp exe)
+           (not (string-match-p
+                 "\\`lispm-kernel\\(?:-[^/]+\\)?\\(?:\\.exe\\)?\\'"
+                 (file-name-nondirectory exe)))))))
 
 (defun lispm-desktop-kernel--cached-rejection-still-matches-p (program)
   "Return non-nil when cached rejected binary matches PROGRAM (non-destructive)."
@@ -1209,7 +1213,7 @@ so itself."
 
 (defun lispm-desktop-kernel--env-opt-takes-arg-p (tok)
   "Return non-nil when `env' option TOK consumes the following argument."
-  (or (member tok '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0"))
+  (or (member tok '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from"))
       (and (string-prefix-p "-" tok)
            (not (string-prefix-p "--" tok))
            (> (length tok) 1)
@@ -1239,6 +1243,37 @@ so itself."
                   (t (setq k n)))))
              hit))))
 
+(defun lispm-desktop-kernel--splice-nested-raw (spec raw-start raw-end opts-done depth)
+  "Splice Plan IR env into nested `-S' raw slice [RAW-START, RAW-END) of SPEC.
+Preserves `${VAR}' literally; returns `(SPLICED-SPEC STATUS OPTS-DONE NEED-OP)'."
+  (let ((raw (substring spec raw-start raw-end)))
+    (cond
+     ;; Quoted nested spec: splice inside the quotes using raw text only.
+     ((and (>= (length raw) 2)
+           (memq (aref raw 0) '(?' ?\"))
+           (eq (aref raw (1- (length raw))) (aref raw 0)))
+      (let* ((inner (substring raw 1 (1- (length raw))))
+             (sub (lispm-desktop-kernel--splice-env-s-plan inner opts-done nil (1+ depth))))
+        (if (eq (nth 1 sub) t)
+            (list (concat (substring spec 0 (1+ raw-start))
+                          (nth 0 sub)
+                          (substring spec (1- raw-end)))
+                  t (nth 2 sub) (nth 3 sub))
+          (list spec (nth 1 sub) (nth 2 sub) (nth 3 sub)))))
+     ;; Unquoted nested spec containing `${...}': never materialize env vars in argv.
+     ((string-match-p "\\${[A-Za-z_][A-Za-z0-9_]*}" raw)
+      (list spec 'nested-s opts-done nil))
+     ;; Unquoted nested spec without single quotes: splice raw text and quote it.
+     ((not (string-match-p "'" raw))
+      (let ((sub (lispm-desktop-kernel--splice-env-s-plan raw opts-done nil (1+ depth))))
+        (if (eq (nth 1 sub) t)
+            (list (concat (substring spec 0 raw-start)
+                          "'" (nth 0 sub) "'"
+                          (substring spec raw-end))
+                  t (nth 2 sub) (nth 3 sub))
+          (list spec (nth 1 sub) (nth 2 sub) (nth 3 sub)))))
+     (t (list spec 'nested-s opts-done nil)))))
+
 (defun lispm-desktop-kernel--splice-env-s-plan (spec opts-done need-operand &optional depth)
   "Splice Plan IR env into `env -S' SPEC; return (SPEC STATUS OPTS-DONE NEED-OP)."
   (let ((spans (lispm-desktop-kernel--tokenize-env-s-spans spec))
@@ -1249,52 +1284,42 @@ so itself."
     (while (and spans (null insert-pos) (null spliced-spec) (not nested-s))
       (let* ((entry (pop spans))
              (pos (car entry))
-             (tok (cdr entry)))
+             (end (cadr entry))
+             (tok (cddr entry)))
         (cond
          (need-operand
           (setq need-operand nil))
          ((and (not opts-done) (equal tok "--"))
           (setq opts-done t))
          ((and (not opts-done) (lispm-desktop-kernel--env-token-is-split-p tok))
-          ;; Handle nested `-S' in place without expanding `${VAR}' into argv.
-          (if (and (< d 8) (member tok '("-S" "--split-string")) spans)
-              (let* ((next-entry (pop spans))
-                     (npos (car next-entry))
-                     (qch (and (< npos (length spec)) (aref spec npos))))
+          (if (< d 8)
+              (let ((raw-tok (substring spec pos end)))
                 (cond
-                 ((memq qch '(?' ?\"))
-                  (let* ((close-pos (or (and spans (car (car spans))) (length spec)))
-                         (end-q (let ((k (1- close-pos)))
-                                  (while (and (> k npos) (not (eq (aref spec k) qch)))
-                                    (setq k (1- k)))
-                                  k)))
-                    (if (> end-q npos)
-                        (let* ((inner (substring spec (1+ npos) end-q))
-                               (sub (lispm-desktop-kernel--splice-env-s-plan
-                                     inner opts-done nil (1+ d))))
-                          (if (eq (nth 1 sub) t)
-                              (setq spliced-spec
-                                    (concat (substring spec 0 (1+ npos))
-                                            (nth 0 sub)
-                                            (substring spec end-q)))
-                            (setq opts-done (nth 2 sub)
-                                  need-operand (nth 3 sub))))
-                      (setq nested-s t))))
-                 ((not (string-match-p "'" (cdr next-entry)))
-                  (let* ((sub (lispm-desktop-kernel--splice-env-s-plan
-                               (cdr next-entry) opts-done nil (1+ d)))
-                         (tok-end (let ((k npos))
-                                    (while (and (< k (length spec))
-                                                (not (memq (aref spec k) '(?\s ?\t ?\n ?\r))))
-                                      (setq k (1+ k)))
-                                    k)))
-                    (if (eq (nth 1 sub) t)
-                        (setq spliced-spec
-                              (concat (substring spec 0 npos)
-                                      "'" (nth 0 sub) "'"
-                                      (substring spec tok-end)))
-                      (setq opts-done (nth 2 sub)
-                            need-operand (nth 3 sub)))))
+                 ((and (member tok '("-S" "--split-string")) spans)
+                  (let* ((nxt (pop spans))
+                         (res (lispm-desktop-kernel--splice-nested-raw
+                               spec (car nxt) (cadr nxt) opts-done d)))
+                    (pcase (nth 1 res)
+                      ('t (setq spliced-spec (nth 0 res)))
+                      ('nested-s (setq nested-s t))
+                      (_ (setq opts-done (nth 2 res) need-operand (nth 3 res))))))
+                 ((string-prefix-p "--split-string=" raw-tok)
+                  (let ((res (lispm-desktop-kernel--splice-nested-raw
+                              spec (+ pos (length "--split-string=")) end opts-done d)))
+                    (pcase (nth 1 res)
+                      ('t (setq spliced-spec (nth 0 res)))
+                      ('nested-s (setq nested-s t))
+                      (_ (setq opts-done (nth 2 res) need-operand (nth 3 res))))))
+                 ((string-match "\\`-[iv0]*S" raw-tok)
+                  (let* ((plen (match-end 0))
+                         (res (if (< (+ pos plen) end)
+                                  (lispm-desktop-kernel--splice-nested-raw
+                                   spec (+ pos plen) end opts-done d)
+                                (list spec 'nested-s opts-done nil))))
+                    (pcase (nth 1 res)
+                      ('t (setq spliced-spec (nth 0 res)))
+                      ('nested-s (setq nested-s t))
+                      (_ (setq opts-done (nth 2 res) need-operand (nth 3 res))))))
                  (t (setq nested-s t))))
             (setq nested-s t)))
          ((and (not opts-done) (lispm-desktop-kernel--env-opt-takes-arg-p tok))
