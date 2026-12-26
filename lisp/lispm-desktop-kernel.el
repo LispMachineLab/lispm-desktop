@@ -830,13 +830,13 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 (defun lispm-desktop-kernel--resolve-emacs-load (operand load-path-pair &optional env-load-path)
   "Resolve Emacs `-l'/`--load' OPERAND via `default-directory' and load paths."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
-    (let* ((direct (lispm-desktop-kernel--resolve-local-path operand default-directory))
+    (let* ((direct (expand-file-name operand))
            (env-dirs (when (and (stringp env-load-path) (> (length env-load-path) 0))
                        (delq nil
                              (mapcar (lambda (d)
                                        (and (> (length d) 0)
                                             (not (file-remote-p d))
-                                            (lispm-desktop-kernel--resolve-local-path d default-directory)))
+                                            (expand-file-name d default-directory)))
                                      (split-string env-load-path path-separator)))))
            (dirs (append (reverse (car load-path-pair))
                          env-dirs
@@ -850,8 +850,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
         (cl-loop for dir in dirs
                  for hit = (cl-some
                             (lambda (suffix)
-                              (let ((cand (lispm-desktop-kernel--resolve-local-path
-                                           (concat operand suffix) dir)))
+                              (let ((cand (expand-file-name (concat operand suffix) dir)))
                                 (and (file-regular-p cand) (file-readable-p cand) cand)))
                             '(".elc" ".el" ""))
                  when hit return hit)))))
@@ -1185,16 +1184,16 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
      ((or (eq resolved 'remote) (and (stringp resolved) (file-remote-p resolved)))
       nil)
      ((stringp resolved)
-      (let* ((real (file-truename resolved))
-             (attrs (file-attributes real)))
-        (list source
-              resolved
-              real
-              (and attrs (file-attribute-modification-time attrs))
-              (and attrs (file-attribute-status-change-time attrs))
-              (and attrs (file-attribute-size attrs))
-              (and attrs (file-attribute-file-identifier attrs))
-              args)))
+      (when-let* ((real (ignore-errors (file-truename resolved))))
+        (let ((attrs (file-attributes real)))
+          (list source
+                resolved
+                real
+                (and attrs (file-attribute-modification-time attrs))
+                (and attrs (file-attribute-status-change-time attrs))
+                (and attrs (file-attribute-size attrs))
+                (and attrs (file-attribute-file-identifier attrs))
+                args))))
      ((stringp prog)
       (list source prog prog nil nil nil nil args)))))
 
@@ -1202,19 +1201,19 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
   "Return non-nil when SAVED-ID still matches PROGRAM without hashing sources."
   (when saved-id
     (if program
-        (equal (lispm-desktop-kernel--program-identity program) saved-id)
+        (equal (ignore-errors (lispm-desktop-kernel--program-identity program)) saved-id)
       (let ((cur-source (lispm-desktop-kernel--program-source-key)))
         (cond
          ((not (equal cur-source (car saved-id))) nil)
          ((eq cur-source 'custom)
-          (equal (lispm-desktop-kernel--program-identity) saved-id))
+          (equal (ignore-errors (lispm-desktop-kernel--program-identity)) saved-id))
          (t
           (let* ((default-directory (expand-file-name "~/"))
                  (raw-path (nth 1 saved-id))
                  (real (and (stringp raw-path)
                             (not (file-remote-p raw-path))
                             (file-exists-p raw-path)
-                            (file-truename raw-path)))
+                            (ignore-errors (file-truename raw-path))))
                  (attrs (and real (file-attributes real))))
             (and attrs
                  (equal (list cur-source
@@ -1452,8 +1451,21 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
       (setq lispm-desktop-kernel--plan-launched-rejected nil
             lispm-desktop-kernel--plan-launched-stderr ""))))
 
-(defun lispm-desktop-kernel--note-unmanaged-launch ()
-  "Record inherited Plan IR preference and env on unmanaged launches/restarts."
+(defun lispm-desktop-kernel--note-unmanaged-start ()
+  "Record initial runtime and inherited Plan IR state on unmanaged start."
+  (unless (lispm-desktop-kernel--client-plan-api-p)
+    (let ((cur (and (fboundp 'lispm-kernel-desktop-peek-runtime)
+                    (lispm-kernel-desktop-peek-runtime))))
+      (setq lispm-desktop-kernel--plan-unmanaged-prev-rt nil
+            lispm-desktop-kernel--plan-unmanaged-rt cur
+            lispm-desktop-kernel--plan-unmanaged-pending (null cur)
+            lispm-desktop-kernel--plan-unmanaged-want
+            (lispm-desktop-kernel-experimental-plan-effective-p)
+            lispm-desktop-kernel--plan-unmanaged-env
+            (lispm-desktop-kernel--env-experimental-plan-p)))))
+
+(defun lispm-desktop-kernel--note-unmanaged-restart ()
+  "Record inherited Plan IR state before an unmanaged replacement runtime starts."
   (unless (lispm-desktop-kernel--client-plan-api-p)
     (let ((cur (and (fboundp 'lispm-kernel-desktop-peek-runtime)
                     (lispm-kernel-desktop-peek-runtime))))
@@ -1467,30 +1479,36 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 
 (defun lispm-desktop-kernel--install-start-hook ()
   "Install Desktop's managed launch wrapper via public hook on capable clients."
-  (add-hook 'lispm-kernel-desktop-start-hook
-            #'lispm-desktop-kernel--note-unmanaged-launch)
-  (add-hook 'lispm-kernel-desktop-local-restarted-hook
-            #'lispm-desktop-kernel--note-unmanaged-launch)
+  (when (boundp 'lispm-kernel-desktop-start-hook)
+    (add-hook 'lispm-kernel-desktop-start-hook
+              #'lispm-desktop-kernel--note-unmanaged-start))
+  (when (boundp 'lispm-kernel-desktop-local-restarted-hook)
+    (add-hook 'lispm-kernel-desktop-local-restarted-hook
+              #'lispm-desktop-kernel--note-unmanaged-restart))
   (when (and (lispm-desktop-kernel--client-plan-api-p)
              (boundp 'lispm-kernel-desktop-start-function))
-    (add-hook 'lispm-kernel-program-obtained-functions
-              #'lispm-desktop-kernel--on-program-obtained)
+    (when (boundp 'lispm-kernel-program-obtained-functions)
+      (add-hook 'lispm-kernel-program-obtained-functions
+                #'lispm-desktop-kernel--on-program-obtained))
     (add-function :around lispm-kernel-desktop-start-function
                   #'lispm-desktop-kernel--around-start-runtime)))
 
 (defun lispm-desktop-kernel--remove-start-hook ()
   "Remove Desktop's managed launch wrapper."
-  (remove-hook 'lispm-kernel-desktop-start-hook
-               #'lispm-desktop-kernel--note-unmanaged-launch)
-  (remove-hook 'lispm-kernel-desktop-local-restarted-hook
-               #'lispm-desktop-kernel--note-unmanaged-launch)
+  (when (boundp 'lispm-kernel-desktop-start-hook)
+    (remove-hook 'lispm-kernel-desktop-start-hook
+                 #'lispm-desktop-kernel--note-unmanaged-start))
+  (when (boundp 'lispm-kernel-desktop-local-restarted-hook)
+    (remove-hook 'lispm-kernel-desktop-local-restarted-hook
+                 #'lispm-desktop-kernel--note-unmanaged-restart))
   (setq lispm-desktop-kernel--plan-unmanaged-rt nil
         lispm-desktop-kernel--plan-unmanaged-prev-rt nil
         lispm-desktop-kernel--plan-unmanaged-pending nil
         lispm-desktop-kernel--plan-unmanaged-want nil
         lispm-desktop-kernel--plan-unmanaged-env nil)
-  (remove-hook 'lispm-kernel-program-obtained-functions
-               #'lispm-desktop-kernel--on-program-obtained)
+  (when (boundp 'lispm-kernel-program-obtained-functions)
+    (remove-hook 'lispm-kernel-program-obtained-functions
+                 #'lispm-desktop-kernel--on-program-obtained))
   (when (boundp 'lispm-kernel-desktop-start-function)
     (remove-function lispm-kernel-desktop-start-function
                      #'lispm-desktop-kernel--around-start-runtime)))
@@ -1794,7 +1812,8 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
            (or (not control-ok)
                (and (not api-ok)
                     (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
-                    (eq want lispm-desktop-kernel--plan-unmanaged-want))
+                    (eq want lispm-desktop-kernel--plan-unmanaged-want)
+                    (not lispm-desktop-kernel--plan-unmanaged-env))
                (and (eq rt lispm-desktop-kernel--plan-launched-rt)
                     (not lispm-desktop-kernel--plan-launched-flag)
                     (not lispm-desktop-kernel--plan-launched-env)
