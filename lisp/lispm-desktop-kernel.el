@@ -176,6 +176,9 @@ or restarts."
 (defvar lispm-desktop-kernel--plan-launched-env nil
   "Non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' was active at the last launch.")
 
+(defvar lispm-desktop-kernel--plan-launched-env-hash nil
+  "SHA-256 digest of `LISPM_KERNEL_EXPERIMENTAL_PLAN' at the latest launch.")
+
 (defvar lispm-desktop-kernel--plan-launched-at nil
   "Float timestamp of the latest managed local kernel launch.")
 
@@ -624,6 +627,18 @@ Returns `oversized' if expanded output exceeds MAX-CHARS (default 65536)."
   '("LISPM_KERNEL_EXPERIMENTAL_PLAN" "PATH" "EMACSLOADPATH" "HOME")
   "Environment variable keys retained by the persistent `--env0-from' cache.")
 
+(defvar lispm-desktop-kernel--diag-deps nil
+  "When bound to `(ENV-VARS . ENV0-STAMPS)', records panel diagnostic dependencies.")
+
+(defun lispm-desktop-kernel--getenv-tracked (var)
+  "Read environment variable VAR, recording its SHA-256 digest when tracking deps."
+  (let ((val (getenv var)))
+    (when (consp lispm-desktop-kernel--diag-deps)
+      (unless (assoc var (car lispm-desktop-kernel--diag-deps))
+        (push (cons var (and (stringp val) (secure-hash 'sha256 val)))
+              (car lispm-desktop-kernel--diag-deps))))
+    val))
+
 (defvar lispm-desktop-kernel--env0-cache (make-hash-table :test #'equal)
   "Metadata-validated cache mapping `--env0-from' paths to `(STAMP . ENTRIES)'.")
 
@@ -640,6 +655,9 @@ When ALL-VARS is nil, cache only `lispm-desktop-kernel--env0-tracked-keys'."
                                (file-attribute-status-change-time attrs)
                                (file-attribute-size attrs)
                                (file-attribute-file-identifier attrs))))
+             (_ (when (and path (consp lispm-desktop-kernel--diag-deps)
+                           (not (assoc path (cdr lispm-desktop-kernel--diag-deps))))
+                  (push (cons path stamp) (cdr lispm-desktop-kernel--diag-deps))))
              (cached (and (not all-vars) stamp lispm-desktop-kernel--env0-cache
                           (gethash path lispm-desktop-kernel--env0-cache))))
         (if (and cached (equal (car cached) stamp))
@@ -777,7 +795,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                    (found val)
                    (v-hit (cdr v-hit))
                    (inherited-cleared nil)
-                   (t (getenv var))))))
+                   (t (lispm-desktop-kernel--getenv-tracked var))))))
              (flush-stage
               (lambda ()
                 (when stage-clear
@@ -1626,6 +1644,9 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
         (if (eq env-forced 'unset)
             (lispm-desktop-kernel--env-experimental-plan-p program)
           (and env-forced t))
+        lispm-desktop-kernel--plan-launched-env-hash
+        (let ((v (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN")))
+          (and (stringp v) (secure-hash 'sha256 v)))
         lispm-desktop-kernel--plan-launched-at (float-time)
         lispm-desktop-kernel--plan-launched-stderr ""
         lispm-desktop-kernel--plan-launched-rejected nil
@@ -1993,6 +2014,9 @@ defer filesystem-dependent identity fingerprinting to a timer."
                    (lispm-desktop-kernel--client-plan-value))
               lispm-desktop-kernel--plan-unmanaged-env
               (lispm-desktop-kernel--env-experimental-plan-p)
+              lispm-desktop-kernel--plan-launched-env-hash
+              (let ((v (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN")))
+                (and (stringp v) (secure-hash 'sha256 v)))
               lispm-desktop-kernel--plan-unmanaged-cmd-flag
               (lispm-desktop-kernel--command-forces-plan-p)
               lispm-desktop-kernel--plan-unmanaged-id
@@ -2013,6 +2037,9 @@ defer filesystem-dependent identity fingerprinting to a timer."
                  (lispm-desktop-kernel--client-plan-value))
             lispm-desktop-kernel--plan-unmanaged-env
             (lispm-desktop-kernel--env-experimental-plan-p)
+            lispm-desktop-kernel--plan-launched-env-hash
+            (let ((v (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN")))
+              (and (stringp v) (secure-hash 'sha256 v)))
             lispm-desktop-kernel--plan-unmanaged-cmd-flag
             (lispm-desktop-kernel--command-forces-plan-p)
             lispm-desktop-kernel--plan-unmanaged-id nil)
@@ -2361,7 +2388,7 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
         'unknown
       (let ((raw (if override-seen
                      override-val
-                   (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN"))))
+                   (lispm-desktop-kernel--getenv-tracked "LISPM_KERNEL_EXPERIMENTAL_PLAN"))))
         (if (and (stringp raw)
                  (> (length raw) 0)
                  (not (member (downcase raw) '("0" "false" "no" "off"))))
@@ -2395,50 +2422,46 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
                   t)))))
 
 (defvar lispm-desktop-kernel--panel-env-diag-cache nil
-  "Stamp-validated cache `(KEY ENV-STATUS CMD-FORCED)' for panel redraws.")
+  "Dependency-validated cache `(PROG ENV-DEPS ENV0-DEPS ENV-STATUS CMD-FORCED)'.")
 
-(defun lispm-desktop-kernel--env0-arg-stamps (program)
-  "Return metadata stamps for `--env0-from' files in PROGRAM without reading."
-  (when (and (consp program) (lispm-desktop-kernel--env-program-p (car program)))
-    (let ((tail (cdr program))
-          (cwd (expand-file-name "~/"))
-          (stamps '()))
-      (while tail
-        (let* ((a (pop tail))
-               (long-p (and (stringp a) (string-prefix-p "--" a) (> (length a) 2)))
-               (eq-pos (and long-p (string-search "=" a)))
-               (lname (and long-p (if eq-pos (substring a 0 eq-pos) a)))
-               (lval (and eq-pos (substring a (1+ eq-pos))))
-               (canon (and lname (lispm-desktop-kernel--canonical-gnu-env-opt lname)))
-               (file (cond
-                      ((and (equal canon "--env0-from") lval) lval)
-                      ((and (equal canon "--env0-from") tail (stringp (car tail))) (pop tail)))))
-          (when (and (stringp file) (> (length file) 0) (not (file-remote-p file)))
-            (let* ((resolved (lispm-desktop-kernel--resolve-local-path file cwd))
-                   (attrs (and resolved (not (file-remote-p resolved))
-                               (file-attributes resolved))))
-              (push (and attrs
-                         (list resolved
-                               (file-attribute-modification-time attrs)
-                               (file-attribute-status-change-time attrs)
-                               (file-attribute-size attrs)
-                               (file-attribute-file-identifier attrs)))
-                    stamps)))))
-      (nreverse stamps))))
+(defun lispm-desktop-kernel--panel-env-diag-valid-p (entry prog)
+  "Return non-nil when cached diagnostic ENTRY still matches PROG and its deps."
+  (and (consp entry)
+       (equal (nth 0 entry) prog)
+       (cl-every (lambda (pair)
+                   (let ((cur (getenv (car pair))))
+                     (equal (and (stringp cur) (secure-hash 'sha256 cur))
+                            (cdr pair))))
+                 (nth 1 entry))
+       (cl-every (lambda (pair)
+                   (let* ((path (car pair))
+                          (attrs (and (stringp path) (not (file-remote-p path))
+                                      (file-regular-p path) (file-readable-p path)
+                                      (file-attributes path)))
+                          (stamp (and attrs
+                                      (list (file-attribute-modification-time attrs)
+                                            (file-attribute-status-change-time attrs)
+                                            (file-attribute-size attrs)
+                                            (file-attribute-file-identifier attrs)))))
+                     (equal stamp (cdr pair))))
+                 (nth 2 entry))))
 
 (defun lispm-desktop-kernel--panel-env-diagnostics ()
-  "Return `(ENV-STATUS CMD-FORCED)' cached by program, env, and env0 stamps."
-  (let* ((prog (bound-and-true-p lispm-kernel-desktop-program))
-         (key (list prog
-                    (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN")
-                    (lispm-desktop-kernel--env0-arg-stamps prog))))
-    (if (and (consp lispm-desktop-kernel--panel-env-diag-cache)
-             (equal (car lispm-desktop-kernel--panel-env-diag-cache) key))
-        (cdr lispm-desktop-kernel--panel-env-diag-cache)
-      (let* ((env-status (lispm-desktop-kernel--env-experimental-plan-status prog))
+  "Return `(ENV-STATUS CMD-FORCED)' cached against exact observed dependencies."
+  (let ((prog (bound-and-true-p lispm-kernel-desktop-program)))
+    (if (lispm-desktop-kernel--panel-env-diag-valid-p
+         lispm-desktop-kernel--panel-env-diag-cache prog)
+        (nthcdr 3 lispm-desktop-kernel--panel-env-diag-cache)
+      (let* ((lispm-desktop-kernel--diag-deps (cons nil nil))
+             (env-status (lispm-desktop-kernel--env-experimental-plan-status prog))
              (cmd-forced (lispm-desktop-kernel--command-forces-plan-p prog))
              (val (list env-status cmd-forced)))
-        (setq lispm-desktop-kernel--panel-env-diag-cache (cons key val))
+        (setq lispm-desktop-kernel--panel-env-diag-cache
+              (list prog
+                    (car lispm-desktop-kernel--diag-deps)
+                    (cdr lispm-desktop-kernel--diag-deps)
+                    env-status
+                    cmd-forced))
         val))))
 
 (defun lispm-desktop-kernel-experimental-plan-state ()
@@ -2610,7 +2633,10 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
         'unsupported-program))
      ((and (not want) cmd-forced (or (and (null rt) (null hello)) rt-has-plan)) 'command-forced)
      ((and (not want) hello rt-has-plan
-           (not (eq env-status 'unknown))
+           (or (not (eq env-status 'unknown))
+               (equal (let ((v (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN")))
+                        (and (stringp v) (secure-hash 'sha256 v)))
+                      lispm-desktop-kernel--plan-launched-env-hash))
            (or (and (not api-ok)
                     (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                     (eq want lispm-desktop-kernel--plan-unmanaged-want)
