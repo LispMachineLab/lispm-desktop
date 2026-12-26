@@ -692,8 +692,10 @@ so itself."
                              (lispm-desktop-kernel--short-opt-has-flag-p a '(?c) '()))
                         (and (member interp '("python" "python3"))
                              (lispm-desktop-kernel--short-opt-has-flag-p a '(?c ?m) '(?W ?X)))
-                        (and (member interp '("perl" "ruby"))
+                        (and (equal interp "perl")
                              (lispm-desktop-kernel--short-opt-has-flag-p a '(?e ?E) '(?I ?M ?m ?r)))
+                        (and (equal interp "ruby")
+                             (lispm-desktop-kernel--short-opt-has-flag-p a '(?e) '(?I ?r ?E)))
                         (and (equal interp "node")
                              (or (string-prefix-p "--eval=" a)
                                  (string-prefix-p "--print=" a)
@@ -760,9 +762,12 @@ so itself."
                          "--heap-prof-dir" "--heap-prof-interval" "--heap-prof-name"
                          "--trace-event-categories" "--trace-event-file-pattern"))
            'value)))
-   ((member interp '("perl" "ruby"))
+   ((equal interp "perl")
     (cond ((member arg '("-e" "-E")) 'inline)
-          ((member arg '("-I" "-r")) 'value)))))
+          ((member arg '("-I" "-r")) 'value)))
+   ((equal interp "ruby")
+    (cond ((equal arg "-e") 'inline)
+          ((member arg '("-I" "-r" "-E" "--encoding")) 'value)))))
 
 (defun lispm-desktop-kernel--fingerprint-file (arg resolved)
   "Return fingerprinted identity tuple for ARG at RESOLVED path, or ARG."
@@ -999,7 +1004,9 @@ so itself."
                     arg)
                   out)))
          (t (push arg out)))))
-    (secure-hash 'sha256 (prin1-to-string (nreverse out)))))
+    (let ((print-length nil)
+          (print-level nil))
+      (secure-hash 'sha256 (prin1-to-string (nreverse out))))))
 
 (defun lispm-desktop-kernel--program-source-key ()
   "Return the active program selection key without hashing kernel sources."
@@ -1284,22 +1291,37 @@ so itself."
 Preserves `${VAR}' literally; returns `(SPLICED-SPEC STATUS OPTS-DONE NEED-OP)'."
   (let ((raw (substring spec raw-start raw-end)))
     (cond
-     ;; Quoted nested spec: splice inside quotes only when free of escapes and outer `${VAR}'.
+     ;; Quoted nested spec: splice inside quotes without expanding `${VAR}' into argv.
      ((and (>= (length raw) 2)
            (memq (aref raw 0) '(?' ?\"))
            (eq (aref raw (1- (length raw))) (aref raw 0)))
       (let ((inner (substring raw 1 (1- (length raw)))))
-        (if (or (string-match-p "\\\\" inner)
-                (and (eq (aref raw 0) ?\")
-                     (string-match-p "\\${[A-Za-z_][A-Za-z0-9_]*}" inner)))
-            (list spec 'nested-s opts-done nil)
+        (cond
+         ((string-match-p "\\\\" inner)
+          (list spec 'nested-s opts-done nil))
+         ((and (eq (aref raw 0) ?\")
+               (string-match-p "\\${[A-Za-z_][A-Za-z0-9_]*}" inner))
+          ;; Inspect expanded first token without materializing it: safe to prepend only when it is a command.
+          (let* ((exp (lispm-desktop-kernel--tokenize-env-s inner))
+                 (first-tok (car exp)))
+            (if (and (stringp first-tok)
+                     (> (length first-tok) 0)
+                     (or opts-done (not (string-prefix-p "-" first-tok)))
+                     (not (string-match-p "=" first-tok)))
+                (list (concat (substring spec 0 (1+ raw-start))
+                              "LISPM_KERNEL_EXPERIMENTAL_PLAN=1 "
+                              inner
+                              (substring spec (1- raw-end)))
+                      t opts-done nil)
+              (list spec 'nested-s opts-done nil))))
+         (t
           (let ((sub (lispm-desktop-kernel--splice-env-s-plan inner opts-done nil (1+ depth))))
             (if (eq (nth 1 sub) t)
                 (list (concat (substring spec 0 (1+ raw-start))
                               (nth 0 sub)
                               (substring spec (1- raw-end)))
                       t (nth 2 sub) (nth 3 sub))
-              (list spec (nth 1 sub) (nth 2 sub) (nth 3 sub)))))))
+              (list spec (nth 1 sub) (nth 2 sub) (nth 3 sub))))))))
      ;; Unquoted nested spec containing `${...}': never materialize env vars in argv.
      ((string-match-p "\\${[A-Za-z_][A-Za-z0-9_]*}" raw)
       (list spec 'nested-s opts-done nil))
@@ -1735,7 +1757,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
            (< (- (float-time) started-at) 10.0))
       'pending)
      ((and live (null hello)) 'unconfirmed)
-     ((and (or want env-forced) (not client-ok)) 'unsupported)
+     ((and (or want env-forced rt-has-plan) (not client-ok)) 'unsupported)
      ((and (or want env-forced cmd-forced) rejected (not rt-has-plan)) 'unsupported-program)
      ((and env-forced hello (not rt-has-plan))
       (if (and (eq rt lispm-desktop-kernel--plan-launched-rt)
