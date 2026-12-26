@@ -858,7 +858,6 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
   (let* ((default-directory (expand-file-name "~/"))
          (process-environment (copy-sequence process-environment))
          (prog-base (and (stringp prog) (file-name-nondirectory prog)))
-         (direct-kernel-p (lispm-desktop-kernel--direct-kernel-basename-p prog-base))
          (interp-name (lispm-desktop-kernel--canonical-interpreter prog-base))
          (interp-script-seen nil)
          (interp-opts-done nil)
@@ -983,8 +982,6 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                       env-alt-path nil)
               (setq env-opts-done t
                     env-cmd-seen t)
-              (when (lispm-desktop-kernel--direct-kernel-basename-p base)
-                (setq direct-kernel-p t))
               (when-let* ((canon (lispm-desktop-kernel--canonical-interpreter base)))
                 (setq interp-name canon)
                 (when (equal canon "emacs")
@@ -1077,27 +1074,6 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                            (not (file-remote-p resolved))
                            (file-regular-p resolved)
                            (file-readable-p resolved))
-                      (lispm-desktop-kernel--fingerprint-file arg resolved)
-                    arg)
-                  out)))
-         ;; Non-interpreter launchers and forwarded post-script args: fingerprint executables only.
-         ((and (not direct-kernel-p)
-               (or (not env-wrapper-p) env-cmd-seen)
-               (or (not interp-name) interp-script-seen)
-               (stringp arg) (> (length arg) 0)
-               (not (string-prefix-p "-" arg))
-               (not (string-match-p "=" arg))
-               (not (file-remote-p arg)))
-          (let* ((exec-path (lispm-desktop-kernel--resolve-exec-path
-                             child-exec-path default-directory))
-                 (resolved (cond
-                            ((file-name-absolute-p arg) arg)
-                            ((string-match-p "/" arg) (expand-file-name arg))
-                            (t (executable-find arg)))))
-            (push (if (and (stringp resolved)
-                           (not (file-remote-p resolved))
-                           (file-regular-p resolved)
-                           (file-executable-p resolved))
                       (lispm-desktop-kernel--fingerprint-file arg resolved)
                     arg)
                   out)))
@@ -1360,11 +1336,13 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                            (lispm-desktop-kernel-experimental-plan-supported-p program))
                          (not rejected)))
          (effective (and want supported t))
-         (opaque-wrapper (and effective
-                              (lispm-desktop-kernel--opaque-inline-launcher-p program)))
+         (env-delivery (and effective
+                            (or (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
+                                (lispm-desktop-kernel--opaque-inline-launcher-p program))
+                            t))
          (sync-rejected nil))
     (lispm-desktop-kernel--mark-launch
-     program (and effective (not opaque-wrapper) t) cmd-forced opaque-wrapper)
+     program (and effective (not env-delivery) t) cmd-forced env-delivery)
     (let ((rt
            (condition-case err
                (let ((lispm-kernel-experimental-plan (and effective t)))
@@ -1653,6 +1631,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
       'pending)
      ((and live (null hello)) 'unconfirmed)
      ((and (not api-ok)
+           (not (and (eq raw-pref 'inherit) rt-has-plan))
            (or want env-forced rt-has-plan (lispm-desktop-kernel--client-plan-value)))
       'unsupported)
      ((and want (not (eq raw-pref 'inherit)) (not client-ok))
