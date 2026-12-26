@@ -911,9 +911,11 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                (and (string-prefix-p "-" arg) (not (string-prefix-p "--" arg))
                     (> (length arg) 2) (memq (aref arg 1) '(?e ?p))))
            'inline-attached)
-          ((member arg '("-r" "--require" "--import")) 'load)
+          ((member arg '("-r" "--require" "--import" "--loader" "--experimental-loader")) 'load)
           ((or (string-prefix-p "--require=" arg)
-               (string-prefix-p "--import=" arg))
+               (string-prefix-p "--import=" arg)
+               (string-prefix-p "--loader=" arg)
+               (string-prefix-p "--experimental-loader=" arg))
            'load-attached)
           ((member arg '("--env-file" "--env-file-if-exists")) 'env-file)
           ((or (string-prefix-p "--env-file=" arg)
@@ -921,7 +923,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
            'env-file-attached)
           ((member arg '("-C" "--conditions")) 'node-cond)
           ((string-prefix-p "--conditions=" arg) 'node-cond-attached)
-          ((member arg '("--input-type" "--loader" "--experimental-loader"
+          ((member arg '("--input-type"
                          "--title"
                          "--redirect-warnings" "--icu-data-dir" "--openssl-config"
                          "--max-http-header-size" "--diagnostic-dir"
@@ -1517,7 +1519,9 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                      (resolved (if (equal interp-name "node")
                                    (lispm-desktop-kernel--resolve-node-preload
                                     operand default-directory
-                                    (string-prefix-p "--import=" arg)
+                                    (or (string-prefix-p "--import=" arg)
+                                        (string-prefix-p "--loader=" arg)
+                                        (string-prefix-p "--experimental-loader=" arg))
                                     node-conditions)
                                  (let ((direct (and (stringp operand)
                                                     (> (length operand) 0)
@@ -1605,7 +1609,8 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                               operand emacs-load-path child-emacs-load-path))
                             ((and (eq kind 'load) (equal interp-name "node"))
                              (lispm-desktop-kernel--resolve-node-preload
-                              operand default-directory (equal arg "--import")
+                              operand default-directory
+                              (member arg '("--import" "--loader" "--experimental-loader"))
                               node-conditions))
                             (t
                              (let ((direct (and (stringp operand)
@@ -2089,11 +2094,23 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
             lispm-desktop-kernel--plan-unmanaged-id nil)
       (lispm-desktop-kernel--schedule-unmanaged-sync))))
 
+(defun lispm-desktop-kernel--note-unmanaged-stop ()
+  "Reset legacy unmanaged stderr boundary when the kernel stops."
+  (unless (lispm-desktop-kernel--client-plan-api-p)
+    (lispm-desktop-kernel--set-unmanaged-stderr-mark)
+    (setq lispm-desktop-kernel--plan-unmanaged-rt nil
+          lispm-desktop-kernel--plan-unmanaged-prev-rt nil
+          lispm-desktop-kernel--plan-unmanaged-pending nil
+          lispm-desktop-kernel--plan-unmanaged-id nil)))
+
 (defun lispm-desktop-kernel--install-start-hook ()
   "Install Desktop's managed launch wrapper via public hook on capable clients."
   (when (boundp 'lispm-kernel-desktop-start-hook)
     (add-hook 'lispm-kernel-desktop-start-hook
               #'lispm-desktop-kernel--note-unmanaged-start))
+  (when (boundp 'lispm-kernel-desktop-stop-hook)
+    (add-hook 'lispm-kernel-desktop-stop-hook
+              #'lispm-desktop-kernel--note-unmanaged-stop))
   (when (boundp 'lispm-kernel-desktop-local-restarted-hook)
     (add-hook 'lispm-kernel-desktop-local-restarted-hook
               #'lispm-desktop-kernel--note-unmanaged-restart))
@@ -2110,6 +2127,9 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
   (when (boundp 'lispm-kernel-desktop-start-hook)
     (remove-hook 'lispm-kernel-desktop-start-hook
                  #'lispm-desktop-kernel--note-unmanaged-start))
+  (when (boundp 'lispm-kernel-desktop-stop-hook)
+    (remove-hook 'lispm-kernel-desktop-stop-hook
+                 #'lispm-desktop-kernel--note-unmanaged-stop))
   (when (boundp 'lispm-kernel-desktop-local-restarted-hook)
     (remove-hook 'lispm-kernel-desktop-local-restarted-hook
                  #'lispm-desktop-kernel--note-unmanaged-restart))
@@ -2460,6 +2480,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
        ((and (not control-ok)
              (not (and cmd-forced rt-has-plan))
              (not (and inherit-p rt-has-plan))
+             (not (and want rt-has-plan))
              (not (and (not want) rt-has-plan (not env-forced) (not cmd-forced)
                        (not (and native-ok (lispm-desktop-kernel--client-plan-value)))
                        (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
@@ -2471,10 +2492,8 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
              (or want (and (not inherit-p) env-forced) rt-has-plan (lispm-desktop-kernel--client-plan-value)))
         'unsupported)
        ((and want (not inherit-p) (not client-ok)
-             (not (and cmd-forced rt-has-plan))
-             (not (and (not api-ok) native-ok rt-has-plan
-                       (eq (and want t)
-                           (and (lispm-desktop-kernel--client-plan-value) t)))))
+             (not rejected)
+             (not (and want rt-has-plan)))
         'unsupported)
      ((and want hello (not rt-has-plan) (not api-ok)
            (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
