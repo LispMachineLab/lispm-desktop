@@ -1136,6 +1136,17 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                        (expand-file-name "index.json" cand)
                        (expand-file-name "index.node" cand)))))))))))
 
+(defun lispm-desktop-kernel--decode-esm-url-path (path-part)
+  "Strip `?query' / `#fragment' and percent-decode an ESM URL PATH-PART."
+  (let* ((q (string-search "?" path-part))
+         (h (string-search "#" path-part))
+         (cut (cond ((and q h) (min q h)) (q q) (h h) (t nil)))
+         (trimmed (if cut (substring path-part 0 cut) path-part)))
+    (require 'url-util nil t)
+    (if (fboundp 'url-unhex-string)
+        (decode-coding-string (url-unhex-string trimmed) 'utf-8)
+      trimmed)))
+
 (defun lispm-desktop-kernel--decode-file-url (url)
   "Decode a local `file://' URL to an unescaped filesystem path, or nil."
   (when (and (stringp url) (string-prefix-p "file://" url))
@@ -1146,21 +1157,19 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                         (substring rest (length "localhost")))
                        (t nil))))
       (when path-part
-        (let* ((q (string-search "?" path-part))
-               (h (string-search "#" path-part))
-               (cut (cond ((and q h) (min q h)) (q q) (h h) (t nil)))
-               (trimmed (if cut (substring path-part 0 cut) path-part)))
-          (require 'url-util nil t)
-          (if (fboundp 'url-unhex-string)
-              (decode-coding-string (url-unhex-string trimmed) 'utf-8)
-            trimmed))))))
+        (lispm-desktop-kernel--decode-esm-url-path path-part)))))
 
 (defun lispm-desktop-kernel--resolve-node-preload (operand dir &optional esm-p conditions)
   "Resolve Node preload OPERAND under DIR using CJS or ESM (when ESM-P) rules."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
-    (let* ((raw (if (and esm-p (string-prefix-p "file://" operand))
-                    (lispm-desktop-kernel--decode-file-url operand)
-                  operand))
+    (let* ((raw (cond
+                 ((and esm-p (string-prefix-p "file://" operand))
+                  (lispm-desktop-kernel--decode-file-url operand))
+                 ((and esm-p (or (string-prefix-p "/" operand)
+                                 (string-prefix-p "./" operand)
+                                 (string-prefix-p "../" operand)))
+                  (lispm-desktop-kernel--decode-esm-url-path operand))
+                 (t operand)))
            (path-spec-p (and (stringp raw)
                              (or (string-prefix-p "/" raw)
                                  (string-prefix-p "./" raw)
@@ -1230,15 +1239,17 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
             found))))))
 
 (defun lispm-desktop-kernel--prescan-node-conditions (args)
-  "Return all Node `-C' / `--conditions' values declared in option prefix ARGS."
+  "Return Node export conditions from option prefix ARGS (with `node-addons')."
   (let ((rest args)
         (inline-seen nil)
+        (no-addons nil)
         (conds '()))
     (while rest
       (let ((a (pop rest)))
         (cond
          ((not (stringp a)) (setq rest nil))
          ((equal a "--") (setq rest nil))
+         ((equal a "--no-addons") (setq no-addons t))
          ((member a '("-C" "--conditions"))
           (when-let* ((v (pop rest)))
             (when (and (stringp v) (> (length v) 0)) (push v conds))))
@@ -1253,7 +1264,9 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
              ((memq k '(load env-file value)) (pop rest)))))
          (inline-seen nil)
          (t (setq rest nil)))))
-    (nreverse conds)))
+    (if no-addons
+        (nreverse conds)
+      (append (nreverse conds) (list "node-addons")))))
 
 (defun lispm-desktop-kernel--fingerprint-args (prog args)
   "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
@@ -1998,6 +2011,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                 (signal (car err) (cdr err)))))))
       (when (and (or sync-rejected (and rejected (not effective)))
                  (not cmd-forced)
+                 (not env-forced)
                  (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt))
         (setq lispm-desktop-kernel--plan-rejected-retried t))
       (lispm-desktop-kernel--attach-launched-runtime
@@ -2486,6 +2500,14 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                        (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                        (or lispm-desktop-kernel--plan-unmanaged-env
                            lispm-desktop-kernel--plan-unmanaged-cmd-flag)))
+             (not (and (not want) hello rt-has-plan (not env-forced) (not cmd-forced)
+                       (not api-ok)
+                       (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+                       (eq want lispm-desktop-kernel--plan-unmanaged-want)
+                       (not lispm-desktop-kernel--plan-unmanaged-env)
+                       (not lispm-desktop-kernel--plan-unmanaged-cmd-flag)
+                       (lispm-desktop-kernel--identity-still-matches-p
+                        lispm-desktop-kernel--plan-unmanaged-id)))
              (not (and native-ok rt-has-plan
                        (eq (and want t)
                            (and (lispm-desktop-kernel--client-plan-value) t))))
