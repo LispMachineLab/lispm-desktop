@@ -2000,7 +2000,7 @@ and invalidates cached rejections when the executable or argv changes."
          (bin-a (expand-file-name "lispm-kernel" tmp))
          (bin-b (expand-file-name "lispm-kernel-x86_64-linux" tmp))
          (lispm-desktop-kernel t)
-         (wrapper-safe t)
+         (orig-featurep (symbol-function 'featurep))
          (lispm-desktop-kernel--plan-rejected-program nil)
          (lispm-desktop-kernel--plan-rejected-at nil)
          (lispm-desktop-kernel--plan-rejected-retried nil)
@@ -2030,6 +2030,7 @@ and invalidates cached rejections when the executable or argv changes."
       (define-error 'lispm-kernel-state-error "Kernel state error"))
     (dlet ((lispm-desktop-kernel-experimental-plan 'inherit)
            (lispm-kernel-experimental-plan t)
+           (lispm-kernel-experimental-plan-wrapper-safe t)
            (lispm-kernel-desktop-program bin-a))
       (let ((process-environment
              (cl-remove-if (lambda (e) (string-prefix-p "LISPM_KERNEL_EXPERIMENTAL_PLAN=" e))
@@ -2045,11 +2046,11 @@ and invalidates cached rejections when the executable or argv changes."
           (cl-letf (((symbol-function 'lispm-desktop-kernel--on-p) (lambda () t))
                     ((symbol-function 'lispm-desktop-kernel--schedule-settings-refresh) #'ignore)
                     ((symbol-function 'lispm-desktop-kernel--client-plan-api-p) (lambda () t))
-                    ((symbol-function 'lispm-desktop-kernel-experimental-plan-supported-p)
-                     (lambda (&optional program)
-                       (or (not (lispm-desktop-kernel--opaque-inline-launcher-p
-                                 (or program lispm-kernel-desktop-program)))
-                           wrapper-safe)))
+                    ((symbol-function 'lispm-desktop-kernel--client-native-plan-p) (lambda () t))
+                    ((symbol-function 'featurep)
+                     (lambda (feature &optional subfeature)
+                       (or (eq feature 'lispm-kernel)
+                           (funcall orig-featurep feature subfeature))))
                     ((symbol-function 'lispm-kernel-desktop-peek-runtime) (lambda () cur-rt))
                     ((symbol-function 'lispm-kernel-runtime-p) (lambda (x) (eq x cur-rt)))
                     ((symbol-function 'lispm-kernel-live-p) (lambda (_rt) rt-live))
@@ -2065,15 +2066,16 @@ and invalidates cached rejections when the executable or argv changes."
             (should-not (lispm-desktop-kernel-experimental-plan-effective-p))
             (setq lispm-desktop-kernel-experimental-plan t)
             (should (eq (lispm-desktop-kernel-experimental-plan-effective-p) t))
-            ;; 2. Wrapper activation gated on wrapper-safe capability.
+            ;; 2. Production wrapper capability gate honors lispm-kernel-experimental-plan-wrapper-safe.
             (let ((wrapper (list "env" "FOO=1" bin-a)))
-              (setq wrapper-safe nil
-                    cur-rt (list 'rt-wrap) rt-live t rt-exited nil rt-hello '(:features ()))
-              (lispm-desktop-kernel--around-start-runtime
-               (lambda (_p) (push lispm-kernel-experimental-plan seen-flags) cur-rt)
-               wrapper)
-              (should (equal (car seen-flags) nil))
-              (setq wrapper-safe t))
+              (dlet ((lispm-kernel-experimental-plan-wrapper-safe nil))
+                (should-not (lispm-desktop-kernel-experimental-plan-supported-p wrapper))
+                (setq cur-rt (list 'rt-wrap) rt-live t rt-exited nil rt-hello '(:features ()))
+                (lispm-desktop-kernel--around-start-runtime
+                 (lambda (_p) (push lispm-kernel-experimental-plan seen-flags) cur-rt)
+                 wrapper)
+                (should (equal (car seen-flags) nil)))
+              (should (lispm-desktop-kernel-experimental-plan-supported-p wrapper)))
             ;; 3. Split stderr rejection across chunks + EOF -> unflagged fallback retry.
             (setq cur-rt (list 'rt-1) rt-live t rt-exited nil rt-hello nil stderr-live t)
             (lispm-desktop-kernel--around-start-runtime
