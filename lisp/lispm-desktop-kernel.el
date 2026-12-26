@@ -193,6 +193,12 @@ or restarts."
 (defvar lispm-desktop-kernel--plan-observed-state nil
   "Last observed handshake/exit state (`pending', `hello', or `exited').")
 
+(defvar lispm-desktop-kernel--plan-unmanaged-rt nil
+  "Runtime last observed when the client lacks Desktop's start hook.")
+
+(defvar lispm-desktop-kernel--plan-unmanaged-want nil
+  "Effective Plan IR preference when `--plan-unmanaged-rt' was first observed.")
+
 (defun lispm-desktop-kernel--asked-p ()
   "Return non-nil when `lispm-desktop-kernel' was set with Custom or
 `setopt', rather than left as it is by default."
@@ -599,7 +605,9 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                     next-overrides nil))
             (push (substring arg 0 2) out)
             (push (concat "-" (substring arg 2)) rest))
-           ((and (not opts-done) (member arg '("-i" "-" "--ignore-environment")))
+           ((and (not cmd-seen)
+                 (or (equal arg "-")
+                     (and (not opts-done) (member arg '("-i" "--ignore-environment")))))
             (setq next-cleared t
                   next-overrides nil)
             (push arg out))
@@ -676,6 +684,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                                (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from" "-L" "-U")))
                           (setq rest (cddr rest)))
                          ((and (not opts-done) (string-prefix-p "-" a))
+                          (setq rest (cdr rest)))
+                         ((equal a "-")
                           (setq rest (cdr rest)))
                          ((string-match-p "=" a)
                           (setq rest (cdr rest)))
@@ -790,13 +800,18 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
               (and attrs (file-attribute-file-identifier attrs))))
     arg))
 
+(defun lispm-desktop-kernel--resolve-local-path (path &optional base-dir)
+  "Resolve PATH against BASE-DIR following symlinks before collapsing `..'."
+  (let ((default-directory (or base-dir default-directory)))
+    (file-truename path)))
+
 (defun lispm-desktop-kernel--add-emacs-load-dir (operand load-path-pair)
   "Record Emacs `-L'/`--directory' OPERAND in LOAD-PATH-PAIR `(PREPEND . APPEND)'."
   (when (and (stringp operand) (> (length operand) 0))
     (let* ((append-p (string-prefix-p path-separator operand))
            (raw-dir (if append-p (substring operand (length path-separator)) operand)))
       (when (and (> (length raw-dir) 0) (not (file-remote-p raw-dir)))
-        (let ((expanded (expand-file-name raw-dir default-directory)))
+        (let ((expanded (lispm-desktop-kernel--resolve-local-path raw-dir default-directory)))
           (if append-p
               (push expanded (cdr load-path-pair))
             (push expanded (car load-path-pair))))))))
@@ -804,13 +819,13 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 (defun lispm-desktop-kernel--resolve-emacs-load (operand load-path-pair &optional env-load-path)
   "Resolve Emacs `-l'/`--load' OPERAND via `default-directory' and load paths."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
-    (let* ((direct (expand-file-name operand))
+    (let* ((direct (lispm-desktop-kernel--resolve-local-path operand default-directory))
            (env-dirs (when (and (stringp env-load-path) (> (length env-load-path) 0))
                        (delq nil
                              (mapcar (lambda (d)
                                        (and (> (length d) 0)
                                             (not (file-remote-p d))
-                                            (expand-file-name d default-directory)))
+                                            (lispm-desktop-kernel--resolve-local-path d default-directory)))
                                      (split-string env-load-path path-separator)))))
            (dirs (append (reverse (car load-path-pair))
                          env-dirs
@@ -824,7 +839,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
         (cl-loop for dir in dirs
                  for hit = (cl-some
                             (lambda (suffix)
-                              (let ((cand (expand-file-name (concat operand suffix) dir)))
+                              (let ((cand (lispm-desktop-kernel--resolve-local-path
+                                           (concat operand suffix) dir)))
                                 (and (file-regular-p cand) (file-readable-p cand) cand)))
                             '(".elc" ".el" ""))
                  when hit return hit)))))
@@ -841,11 +857,11 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
          ((member a '("--chdir" "-chdir"))
           (let ((op (pop tail)))
             (when (and (stringp op) (> (length op) 0) (not (file-remote-p op)))
-              (setq dir (expand-file-name op dir)))))
+              (setq dir (lispm-desktop-kernel--resolve-local-path op dir)))))
          ((or (string-prefix-p "--chdir=" a) (string-prefix-p "-chdir=" a))
           (let ((op (substring a (1+ (string-search "=" a)))))
             (when (and (> (length op) 0) (not (file-remote-p op)))
-              (setq dir (expand-file-name op dir))))))))
+              (setq dir (lispm-desktop-kernel--resolve-local-path op dir))))))))
     dir))
 
 (defun lispm-desktop-kernel--split-literal-path (path-str)
@@ -890,18 +906,21 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             (let ((dir (pop rest)))
               (push dir out)
               (when (and (stringp dir) (not (file-remote-p dir)))
-                (setq default-directory (expand-file-name dir default-directory))))))
+                (setq default-directory
+                      (lispm-desktop-kernel--resolve-local-path dir default-directory))))))
          ((and env-wrapper-p (not env-opts-done) (stringp arg)
                (string-prefix-p "-C" arg) (> (length arg) 2))
           (push arg out)
           (let ((dir (substring arg 2)))
             (when (not (file-remote-p dir))
-              (setq default-directory (expand-file-name dir default-directory)))))
+              (setq default-directory
+                    (lispm-desktop-kernel--resolve-local-path dir default-directory)))))
          ((and env-wrapper-p (not env-opts-done) (stringp arg) (string-prefix-p "--chdir=" arg))
           (push arg out)
           (let ((dir (substring arg (length "--chdir="))))
             (when (and (> (length dir) 0) (not (file-remote-p dir)))
-              (setq default-directory (expand-file-name dir default-directory)))))
+              (setq default-directory
+                    (lispm-desktop-kernel--resolve-local-path dir default-directory)))))
          ((and env-wrapper-p (not env-opts-done) (equal arg "-P"))
           (push arg out)
           (when rest
@@ -915,7 +934,9 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
           (push arg out)
           (setq env-alt-path
                 (lispm-desktop-kernel--split-literal-path (substring arg 2))))
-         ((and env-wrapper-p (not env-opts-done) (member arg '("-i" "-" "--ignore-environment")))
+         ((and env-wrapper-p (not env-cmd-seen)
+               (or (equal arg "-")
+                   (and (not env-opts-done) (member arg '("-i" "--ignore-environment")))))
           (setq child-exec-path '("/usr/bin" "/bin")
                 child-emacs-load-path nil
                 process-environment
@@ -955,7 +976,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                    (resolved (and (stringp file) (> (length file) 0)
                                   (not (equal file "-"))
                                   (not (file-remote-p file))
-                                  (expand-file-name file default-directory))))
+                                  (lispm-desktop-kernel--resolve-local-path file default-directory))))
               (push (if (and resolved (file-regular-p resolved))
                         (lispm-desktop-kernel--fingerprint-file file resolved)
                       file)
@@ -966,7 +987,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                  (resolved (and (> (length file) 0)
                                 (not (equal file "-"))
                                 (not (file-remote-p file))
-                                (expand-file-name file default-directory))))
+                                (lispm-desktop-kernel--resolve-local-path file default-directory))))
             (push (if (and resolved (file-regular-p resolved))
                       (lispm-desktop-kernel--fingerprint-file arg resolved)
                     arg)
@@ -999,8 +1020,10 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                              (or env-alt-path child-exec-path) default-directory))
                  (resolved (and (not (file-remote-p arg))
                                 (cond
-                                 ((file-name-absolute-p arg) arg)
-                                 ((string-match-p "/" arg) (expand-file-name arg))
+                                 ((file-name-absolute-p arg)
+                                  (lispm-desktop-kernel--resolve-local-path arg default-directory))
+                                 ((string-match-p "/" arg)
+                                  (lispm-desktop-kernel--resolve-local-path arg default-directory))
                                  (t (executable-find arg))))))
             (if nested-env
                 (setq env-opts-done nil
@@ -1068,7 +1091,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                              (let ((direct (and (stringp operand)
                                                 (> (length operand) 0)
                                                 (not (file-remote-p operand))
-                                                (expand-file-name operand))))
+                                                (lispm-desktop-kernel--resolve-local-path
+                                                 operand default-directory))))
                                (and direct (file-regular-p direct) (file-readable-p direct) direct)))))
                       (when (eq kind 'script)
                         (setq interp-script-seen t))
@@ -1092,9 +1116,12 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                              child-exec-path default-directory))
                  (resolved (and (not (file-remote-p arg))
                                 (cond
-                                 ((file-name-absolute-p arg) arg)
-                                 ((string-match-p "/" arg) (expand-file-name arg))
-                                 ((file-regular-p arg) (expand-file-name arg))
+                                 ((file-name-absolute-p arg)
+                                  (lispm-desktop-kernel--resolve-local-path arg default-directory))
+                                 ((string-match-p "/" arg)
+                                  (lispm-desktop-kernel--resolve-local-path arg default-directory))
+                                 ((file-regular-p arg)
+                                  (lispm-desktop-kernel--resolve-local-path arg default-directory))
                                  (t (executable-find arg))))))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
@@ -1592,7 +1619,8 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
              ((not (stringp arg)) (setq done t))
              ((and (not opts-done) (equal arg "--"))
               (setq opts-done t))
-             ((and (not opts-done) (member arg '("-i" "-" "--ignore-environment")))
+             ((or (equal arg "-")
+                  (and (not opts-done) (member arg '("-i" "--ignore-environment"))))
               (setq override-seen t override-val nil))
              ((and (not opts-done) (member arg '("-u" "--unset")))
               (when (equal (pop rest) "LISPM_KERNEL_EXPERIMENTAL_PLAN")
@@ -1665,6 +1693,9 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                                 (pcase (lispm-kernel-desktop-status)
                                   (`(running ,_ ,since) since)
                                   (_ nil)))))))
+    (when (and hello (not api-ok) (not (eq rt lispm-desktop-kernel--plan-unmanaged-rt)))
+      (setq lispm-desktop-kernel--plan-unmanaged-rt rt
+            lispm-desktop-kernel--plan-unmanaged-want want))
     (cond
      ((and env-forced rt-has-plan) 'env-forced)
      ((and (not want) cmd-forced rt-has-plan) 'command-forced)
@@ -1674,10 +1705,15 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
       'pending)
      ((and live (null hello)) 'unconfirmed)
      ((and (not control-ok)
+           (not (and cmd-forced rt-has-plan))
            (not (and inherit-p rt-has-plan))
            (or want env-forced rt-has-plan (lispm-desktop-kernel--client-plan-value)))
       'unsupported)
-     ((and want (not inherit-p) (not client-ok))
+     ((and want (not inherit-p) (not client-ok) (not (and cmd-forced rt-has-plan)))
+      'unsupported)
+     ((and want hello (not rt-has-plan) (not api-ok)
+           (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+           (eq want lispm-desktop-kernel--plan-unmanaged-want))
       'unsupported)
      ((and (or want env-forced cmd-forced) rejected (not rt-has-plan))
       (if lispm-desktop-kernel--plan-rejected-launcher-p
