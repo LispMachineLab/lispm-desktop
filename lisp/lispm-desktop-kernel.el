@@ -802,7 +802,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 
 (defun lispm-desktop-kernel--resolve-local-path (path &optional base-dir)
   "Resolve PATH against BASE-DIR following symlinks before collapsing `..'."
-  (let ((default-directory (or base-dir default-directory)))
+  (let ((default-directory (file-name-as-directory (or base-dir default-directory))))
     (file-truename path)))
 
 (defun lispm-desktop-kernel--add-emacs-load-dir (operand load-path-pair)
@@ -1440,8 +1440,21 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
       (setq lispm-desktop-kernel--plan-launched-rejected nil
             lispm-desktop-kernel--plan-launched-stderr ""))))
 
+(defun lispm-desktop-kernel--note-unmanaged-launch ()
+  "Record runtime and inherited Plan IR preference on unmanaged launches."
+  (unless (lispm-desktop-kernel--client-plan-api-p)
+    (setq lispm-desktop-kernel--plan-unmanaged-rt
+          (and (fboundp 'lispm-kernel-desktop-peek-runtime)
+               (lispm-kernel-desktop-peek-runtime))
+          lispm-desktop-kernel--plan-unmanaged-want
+          (lispm-desktop-kernel-experimental-plan-effective-p))))
+
 (defun lispm-desktop-kernel--install-start-hook ()
   "Install Desktop's managed launch wrapper via public hook on capable clients."
+  (add-hook 'lispm-kernel-desktop-start-hook
+            #'lispm-desktop-kernel--note-unmanaged-launch)
+  (add-hook 'lispm-kernel-desktop-local-restarted-hook
+            #'lispm-desktop-kernel--note-unmanaged-launch)
   (when (and (lispm-desktop-kernel--client-plan-api-p)
              (boundp 'lispm-kernel-desktop-start-function))
     (add-hook 'lispm-kernel-program-obtained-functions
@@ -1451,6 +1464,12 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 
 (defun lispm-desktop-kernel--remove-start-hook ()
   "Remove Desktop's managed launch wrapper."
+  (remove-hook 'lispm-kernel-desktop-start-hook
+               #'lispm-desktop-kernel--note-unmanaged-launch)
+  (remove-hook 'lispm-kernel-desktop-local-restarted-hook
+               #'lispm-desktop-kernel--note-unmanaged-launch)
+  (setq lispm-desktop-kernel--plan-unmanaged-rt nil
+        lispm-desktop-kernel--plan-unmanaged-want nil)
   (remove-hook 'lispm-kernel-program-obtained-functions
                #'lispm-desktop-kernel--on-program-obtained)
   (when (boundp 'lispm-kernel-desktop-start-function)
@@ -1693,9 +1712,6 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                                 (pcase (lispm-kernel-desktop-status)
                                   (`(running ,_ ,since) since)
                                   (_ nil)))))))
-    (when (and hello (not api-ok) (not (eq rt lispm-desktop-kernel--plan-unmanaged-rt)))
-      (setq lispm-desktop-kernel--plan-unmanaged-rt rt
-            lispm-desktop-kernel--plan-unmanaged-want want))
     (cond
      ((and env-forced rt-has-plan) 'env-forced)
      ((and (not want) cmd-forced rt-has-plan) 'command-forced)
@@ -1749,6 +1765,9 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
      ((and (not want) cmd-forced (or (null hello) rt-has-plan)) 'command-forced)
      ((and (not want) hello rt-has-plan
            (or (not control-ok)
+               (and (not api-ok)
+                    (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+                    (eq want lispm-desktop-kernel--plan-unmanaged-want))
                (and (eq rt lispm-desktop-kernel--plan-launched-rt)
                     (not lispm-desktop-kernel--plan-launched-flag)
                     (not lispm-desktop-kernel--plan-launched-env)
