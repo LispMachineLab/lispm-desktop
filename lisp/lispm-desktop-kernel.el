@@ -1024,18 +1024,21 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
   (mapcar (lambda (entry) (if (equal entry "") cwd entry)) entries))
 
 (defun lispm-desktop-kernel--node-pkg-export-target (val esm-p &optional depth)
-  "Extract string entry target from parsed package.json exports VAL."
+  "Extract string entry target from parsed package.json exports VAL.
+Preserves JSON key declaration order for conditional export objects."
   (let ((d (or depth 0)))
     (cond
      ((> d 6) nil)
      ((stringp val) val)
-     ((hash-table-p val)
-      (or (when-let* ((dot (gethash "." val)))
-            (lispm-desktop-kernel--node-pkg-export-target dot esm-p (1+ d)))
-          (cl-some (lambda (k)
-                     (when-let* ((sub (gethash k val)))
-                       (lispm-desktop-kernel--node-pkg-export-target sub esm-p (1+ d))))
-                   (if esm-p '("node" "import" "default") '("node" "require" "default"))))))))
+     ((consp val)
+      (if-let* ((dot (assoc "." val)))
+          (lispm-desktop-kernel--node-pkg-export-target (cdr dot) esm-p (1+ d))
+        (let ((allowed (if esm-p '("node" "import" "default") '("node" "require" "default")))
+              (hit nil))
+          (dolist (pair val)
+            (when (and (null hit) (consp pair) (member (car pair) allowed))
+              (setq hit (lispm-desktop-kernel--node-pkg-export-target (cdr pair) esm-p (1+ d)))))
+          hit))))))
 
 (defun lispm-desktop-kernel--node-pkg-entry (pkg-dir esm-p)
   "Resolve entry point declared by `package.json' in PKG-DIR, or nil."
@@ -1048,11 +1051,11 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                  (fboundp 'json-parse-string))
         (let* ((data (with-temp-buffer
                        (insert-file-contents pkg-json)
-                       (json-parse-string (buffer-string) :object-type 'hash-table)))
-               (exports (and (hash-table-p data) (gethash "exports" data)))
+                       (json-parse-string (buffer-string) :object-type 'alist :key-type 'string)))
+               (exports (and (listp data) (cdr (assoc "exports" data))))
                (target (or (lispm-desktop-kernel--node-pkg-export-target exports esm-p)
-                           (and (hash-table-p data)
-                                (let ((m (gethash "main" data)))
+                           (and (listp data)
+                                (let ((m (cdr (assoc "main" data))))
                                   (and (stringp m) m))))))
           (when (and (stringp target) (> (length target) 0)
                      (not (file-remote-p target)))
@@ -1471,6 +1474,16 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                              child-exec-path default-directory))
                  (resolved (and (not (file-remote-p arg))
                                 (cond
+                                 ((equal interp-name "node")
+                                  (lispm-desktop-kernel--resolve-node-preload
+                                   (if (or (file-name-absolute-p arg)
+                                           (string-prefix-p "./" arg)
+                                           (string-prefix-p "../" arg)
+                                           (equal arg ".")
+                                           (equal arg ".."))
+                                       arg
+                                     (concat "./" arg))
+                                   default-directory nil))
                                  ((file-name-absolute-p arg)
                                   (lispm-desktop-kernel--resolve-local-path arg default-directory))
                                  ((string-match-p "/" arg)
@@ -2189,33 +2202,42 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                                   (`(running ,_ ,since) since)
                                   (_ nil)))))))
     (lispm-desktop-kernel--capture-unmanaged-runtime rt)
-    (cond
-     ((and env-forced rt-has-plan) 'env-forced)
-     ((and (not want) cmd-forced rt-has-plan) 'command-forced)
-     ((and live (null hello)
-           (numberp started-at)
-           (< (- (float-time) started-at) 10.0))
-      'pending)
-     ((and live (null hello)) 'unconfirmed)
-     ((and (not control-ok)
-           (not (and cmd-forced rt-has-plan))
-           (not (and inherit-p rt-has-plan))
-           (not (and (not want) rt-has-plan (not env-forced) (not cmd-forced)
-                     (not (and native-ok (lispm-desktop-kernel--client-plan-value)))
-                     (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
-                     (or lispm-desktop-kernel--plan-unmanaged-env
-                         lispm-desktop-kernel--plan-unmanaged-cmd-flag)))
-           (not (and native-ok rt-has-plan
-                     (eq (and want t)
-                         (and (lispm-desktop-kernel--client-plan-value) t))))
-           (or want (and (not inherit-p) env-forced) rt-has-plan (lispm-desktop-kernel--client-plan-value)))
-      'unsupported)
-     ((and want (not inherit-p) (not client-ok)
-           (not (and cmd-forced rt-has-plan))
-           (not (and (not api-ok) native-ok rt-has-plan
-                     (eq (and want t)
-                         (and (lispm-desktop-kernel--client-plan-value) t)))))
-      'unsupported)
+    (let ((unmanaged-override-added
+           (and (not api-ok) want hello (not rt-has-plan)
+                (or (and env-forced
+                         (not (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+                                   lispm-desktop-kernel--plan-unmanaged-env)))
+                    (and cmd-forced
+                         (not (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+                                   lispm-desktop-kernel--plan-unmanaged-cmd-flag)))))))
+      (cond
+       ((and env-forced rt-has-plan) 'env-forced)
+       ((and (not want) cmd-forced rt-has-plan) 'command-forced)
+       ((and live (null hello)
+             (numberp started-at)
+             (< (- (float-time) started-at) 10.0))
+        'pending)
+       ((and live (null hello)) 'unconfirmed)
+       (unmanaged-override-added 'restart-needed)
+       ((and (not control-ok)
+             (not (and cmd-forced rt-has-plan))
+             (not (and inherit-p rt-has-plan))
+             (not (and (not want) rt-has-plan (not env-forced) (not cmd-forced)
+                       (not (and native-ok (lispm-desktop-kernel--client-plan-value)))
+                       (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+                       (or lispm-desktop-kernel--plan-unmanaged-env
+                           lispm-desktop-kernel--plan-unmanaged-cmd-flag)))
+             (not (and native-ok rt-has-plan
+                       (eq (and want t)
+                           (and (lispm-desktop-kernel--client-plan-value) t))))
+             (or want (and (not inherit-p) env-forced) rt-has-plan (lispm-desktop-kernel--client-plan-value)))
+        'unsupported)
+       ((and want (not inherit-p) (not client-ok)
+             (not (and cmd-forced rt-has-plan))
+             (not (and (not api-ok) native-ok rt-has-plan
+                       (eq (and want t)
+                           (and (lispm-desktop-kernel--client-plan-value) t)))))
+        'unsupported)
      ((and want hello (not rt-has-plan) (not api-ok)
            (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
            (eq want lispm-desktop-kernel--plan-unmanaged-want)
@@ -2283,7 +2305,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
       'launcher-forced)
      ((and hello (not (eq (and (or want cmd-forced) t) rt-has-plan))) 'restart-needed)
      (rt-has-plan 'active)
-     (t 'off))))
+     (t 'off)))))
 
 (defun lispm-desktop-kernel--changed (_symbol value operation _where)
   "Apply VALUE, set to `lispm-desktop-kernel' by OPERATION.
