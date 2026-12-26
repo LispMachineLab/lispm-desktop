@@ -2017,6 +2017,7 @@ and invalidates cached rejections when the executable or argv changes."
          (lispm-desktop-kernel--plan-launched-rejected-at nil)
          (lispm-desktop-kernel--plan-observed-rt nil)
          (lispm-desktop-kernel--plan-observed-state nil)
+         (lispm-desktop-kernel--runtime-observers nil)
          (cur-rt nil)
          (rt-live nil)
          (rt-exited nil)
@@ -2130,6 +2131,7 @@ and invalidates cached rejections when the executable or argv changes."
                           (list "No kernel program to run: (env LISPM_KERNEL_EXPERIMENTAL_PLAN=1)")))
                 (list "env" "FOO=1" bin-b))
                :type 'lispm-kernel-state-error))))
+      (lispm-desktop-kernel--detach-runtime-observers)
       (when (process-live-p fake-stderr) (delete-process fake-stderr))
       (delete-directory tmp t))))))
 

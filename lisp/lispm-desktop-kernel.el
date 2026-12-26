@@ -996,10 +996,13 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                          (reverse (cdr load-path-pair)))))
       (if (or (file-name-absolute-p operand)
               (and (file-regular-p direct) (file-readable-p direct)))
-          (cl-some (lambda (suffix)
-                     (let ((cand (concat direct suffix)))
-                       (and (file-regular-p cand) (file-readable-p cand) cand)))
-                   '(".elc" ".el" ""))
+          (let ((base (if (and (file-regular-p direct) (file-readable-p direct))
+                          (or (ignore-errors (file-truename direct)) direct)
+                        direct)))
+            (cl-some (lambda (suffix)
+                       (let ((cand (concat base suffix)))
+                         (and (file-regular-p cand) (file-readable-p cand) cand)))
+                     '(".elc" ".el" "")))
         (cl-loop for dir in dirs
                  for hit = (cl-some
                             (lambda (suffix)
@@ -2257,6 +2260,26 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                 'launcher-blocked
               'unsupported-program)
           'restart-needed))
+       ((and want hello (not rt-has-plan) (not api-ok)
+             (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+             (eq want lispm-desktop-kernel--plan-unmanaged-want)
+             (eq env-forced lispm-desktop-kernel--plan-unmanaged-env)
+             (eq cmd-forced lispm-desktop-kernel--plan-unmanaged-cmd-flag)
+             (lispm-desktop-kernel--identity-still-matches-p
+              lispm-desktop-kernel--plan-unmanaged-id))
+        (let* ((prog (bound-and-true-p lispm-kernel-desktop-program))
+               (delivered
+                (and native-ok
+                     (or env-forced
+                         cmd-forced
+                         (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
+                         (not (consp prog))))))
+          (if delivered
+              (if (and (not cmd-forced)
+                       (lispm-desktop-kernel--launcher-can-block-plan-p prog))
+                  'launcher-blocked
+                'unsupported-program)
+            'unsupported)))
        ((and (not control-ok)
              (not (and cmd-forced rt-has-plan))
              (not (and inherit-p rt-has-plan))
@@ -2283,26 +2306,6 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
              (not cmd-forced)
              (not (and want rt-has-plan)))
         'unsupported)
-     ((and want hello (not rt-has-plan) (not api-ok)
-           (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
-           (eq want lispm-desktop-kernel--plan-unmanaged-want)
-           (eq env-forced lispm-desktop-kernel--plan-unmanaged-env)
-           (eq cmd-forced lispm-desktop-kernel--plan-unmanaged-cmd-flag)
-           (lispm-desktop-kernel--identity-still-matches-p
-            lispm-desktop-kernel--plan-unmanaged-id))
-      (let* ((prog (bound-and-true-p lispm-kernel-desktop-program))
-             (delivered
-              (and native-ok
-                   (or env-forced
-                       cmd-forced
-                       (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
-                       (not (consp prog))))))
-        (if delivered
-            (if (and (not cmd-forced)
-                     (lispm-desktop-kernel--launcher-can-block-plan-p prog))
-                'launcher-blocked
-              'unsupported-program)
-          'unsupported)))
      ((and (or want env-forced cmd-forced) rejected (not rt-has-plan))
       (if lispm-desktop-kernel--plan-rejected-launcher-p
           'launcher-blocked
