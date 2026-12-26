@@ -1323,10 +1323,13 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                     (if (file-directory-p path)
                         (file-name-as-directory path)
                       (file-name-directory path))))))
-         ;; For non-Lisp launchers, fingerprint only the first positional local script file
-         ;; (excluding mutable later arguments such as log/output paths; no module resolution).
+         ;; For non-Lisp launchers, fingerprint only an immediate first positional local script
+         ;; (stop before any `-...' option flag so option operands like `--log-file /tmp/x' are never fingerprinted).
          ((and (not interp-name) (not interp-script-seen) (stringp arg) (> (length arg) 0)
-               (not (string-prefix-p "-" arg))
+               (string-prefix-p "-" arg))
+          (setq interp-script-seen t)
+          (push arg out))
+         ((and (not interp-name) (not interp-script-seen) (stringp arg) (> (length arg) 0)
                (not (file-remote-p arg)))
           (setq interp-script-seen t)
           (let ((resolved (lispm-desktop-kernel--resolve-local-path arg default-directory)))
@@ -1929,13 +1932,18 @@ modes off."
           ((lispm-desktop-kernel--getting-p) (list 'installing nil))
           (t (list 'running nil nil)))))
 
+(defvar lispm-desktop-kernel--native-plan-cache nil
+  "Optional per-query `(BOOL)' cache avoiding repeated `locate-library' scans.")
+
 (defun lispm-desktop-kernel--client-native-plan-p ()
   "Return non-nil when the installed `lispm-kernel' natively supports Plan IR."
-  (and (or (featurep 'lispm-kernel-plan)
-           (locate-library "lispm-kernel-plan"))
-       (or (not (featurep 'lispm-kernel))
-           (custom-variable-p 'lispm-kernel-experimental-plan))
-       t))
+  (if (consp lispm-desktop-kernel--native-plan-cache)
+      (car lispm-desktop-kernel--native-plan-cache)
+    (and (or (featurep 'lispm-kernel-plan)
+             (locate-library "lispm-kernel-plan"))
+         (or (not (featurep 'lispm-kernel))
+             (custom-variable-p 'lispm-kernel-experimental-plan))
+         t)))
 
 (defun lispm-desktop-kernel--client-plan-api-p ()
   "Return non-nil when `lispm-kernel' exposes Plan IR and Desktop start hook."
@@ -2071,16 +2079,9 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
          (env-forced (lispm-desktop-kernel--env-experimental-plan-p))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (native-ok (lispm-desktop-kernel--client-native-plan-p))
-         (api-ok (and native-ok
-                      (or (not (featurep 'lispm-kernel-desktop))
-                          (boundp 'lispm-kernel-desktop-start-function))
-                      t))
-         (client-ok (and api-ok
-                         (or (not (lispm-desktop-kernel--opaque-inline-launcher-p
-                                   (bound-and-true-p lispm-kernel-desktop-program)))
-                             (not (featurep 'lispm-kernel))
-                             (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe))
-                         t))
+         (lispm-desktop-kernel--native-plan-cache (list native-ok))
+         (api-ok (lispm-desktop-kernel--client-plan-api-p))
+         (client-ok (lispm-desktop-kernel-experimental-plan-supported-p))
          (control-ok (if inherit-p native-ok api-ok))
          (launch-ok (if inherit-p api-ok client-ok))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p))
@@ -2170,6 +2171,8 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
         'unsupported)
        ((and want (not inherit-p) (not client-ok)
              (not rejected)
+             (not env-forced)
+             (not cmd-forced)
              (not (and want rt-has-plan)))
         'unsupported)
      ((and want hello (not rt-has-plan) (not api-ok)
