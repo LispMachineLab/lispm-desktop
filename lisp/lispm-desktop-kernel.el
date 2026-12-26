@@ -1325,6 +1325,15 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                             ((and (eq kind 'load) (equal interp-name "emacs"))
                              (lispm-desktop-kernel--resolve-emacs-load
                               operand emacs-load-path child-emacs-load-path))
+                            ((and (memq kind '(script script-continue))
+                                  (equal interp-name "emacs"))
+                             (let* ((expanded (and (stringp operand) (> (length operand) 0)
+                                                   (not (file-remote-p operand))
+                                                   (expand-file-name operand default-directory)))
+                                    (direct (and expanded (not (file-remote-p expanded))
+                                                 (or (ignore-errors (file-truename expanded))
+                                                     expanded))))
+                               (and direct (file-regular-p direct) (file-readable-p direct) direct)))
                             (t
                              (let ((direct (and (stringp operand)
                                                 (> (length operand) 0)
@@ -1966,6 +1975,7 @@ modes off."
       (lispm-kernel-package-mode -1))
     (when (lispm-desktop-kernel--on-p)
       (funcall (lispm-desktop-kernel--mode) -1))
+    (lispm-desktop-kernel--detach-runtime-observers)
     (lispm-desktop-kernel--remove-start-hook)
     (lispm-desktop-kernel--clock-off)
     ;; Release stopped runtime references while preserving any cached rejection identity.
@@ -2261,9 +2271,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                        (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                        (eq want lispm-desktop-kernel--plan-unmanaged-want)
                        (not lispm-desktop-kernel--plan-unmanaged-env)
-                       (not lispm-desktop-kernel--plan-unmanaged-cmd-flag)
-                       (lispm-desktop-kernel--identity-still-matches-p
-                        lispm-desktop-kernel--plan-unmanaged-id)))
+                       (not lispm-desktop-kernel--plan-unmanaged-cmd-flag)))
              (not (and native-ok rt-has-plan
                        (eq (and want t)
                            (and (lispm-desktop-kernel--client-plan-value) t))))
