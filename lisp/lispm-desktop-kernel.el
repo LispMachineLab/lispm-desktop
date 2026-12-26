@@ -1675,12 +1675,13 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
         'unsupported-program))
      ((and (not want) cmd-forced (or (null hello) rt-has-plan)) 'command-forced)
      ((and (not want) hello rt-has-plan
-           (eq rt lispm-desktop-kernel--plan-launched-rt)
-           (not lispm-desktop-kernel--plan-launched-flag)
-           (not lispm-desktop-kernel--plan-launched-env)
-           (not lispm-desktop-kernel--plan-launched-inline)
-           (lispm-desktop-kernel--identity-still-matches-p
-            lispm-desktop-kernel--plan-launched-id))
+           (or (not api-ok)
+               (and (eq rt lispm-desktop-kernel--plan-launched-rt)
+                    (not lispm-desktop-kernel--plan-launched-flag)
+                    (not lispm-desktop-kernel--plan-launched-env)
+                    (not lispm-desktop-kernel--plan-launched-inline)
+                    (lispm-desktop-kernel--identity-still-matches-p
+                     lispm-desktop-kernel--plan-launched-id))))
       'launcher-forced)
      ((and hello (not (eq (and (or want cmd-forced) t) rt-has-plan))) 'restart-needed)
      (rt-has-plan 'active)
