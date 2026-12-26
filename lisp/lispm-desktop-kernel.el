@@ -620,9 +620,14 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
   (lispm-desktop-kernel--env0-entries-lookup
    (lispm-desktop-kernel--env0-file-entries file cwd) var first-wins))
 
+(defun lispm-desktop-kernel--env-program-p (arg)
+  "Return non-nil when ARG invokes `env' or GNU `genv'."
+  (and (stringp arg)
+       (member (file-name-nondirectory arg) '("env" "genv"))))
+
 (defun lispm-desktop-kernel--expand-env-args (prog args)
-  "Expand `env -S' / `--split-string' operands in ARGS when PROG is `env'."
-  (if (not (and (stringp prog) (equal (file-name-nondirectory prog) "env")))
+  "Expand `env -S' / `--split-string' operands in ARGS when PROG is `env'/`genv'."
+  (if (not (lispm-desktop-kernel--env-program-p prog))
       (copy-sequence args)
     (save-match-data
       (let* ((rest (copy-sequence args))
@@ -758,7 +763,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                 (push (cons (substring arg 0 eq-pos) (substring arg (1+ eq-pos)))
                       stage-assigns))
               (push arg out))
-             ((and (not cmd-seen) (equal (file-name-nondirectory arg) "env"))
+             ((and (not cmd-seen) (lispm-desktop-kernel--env-program-p arg))
               (funcall flush-stage)
               (setq opts-done nil)
               (push arg out))
@@ -792,7 +797,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
              (args (cdr raw))
              (base (and (stringp prog) (file-name-nondirectory prog)))
              (child-cmd
-              (if (equal base "env")
+              (if (lispm-desktop-kernel--env-program-p base)
                   (let ((rest (lispm-desktop-kernel--expand-env-args prog args))
                         (opts-done nil)
                         (found nil))
@@ -811,7 +816,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                           (setq rest (cdr rest)))
                          ((string-match-p "=" a)
                           (setq rest (cdr rest)))
-                         ((equal (file-name-nondirectory a) "env")
+                         ((lispm-desktop-kernel--env-program-p a)
                           (setq opts-done nil rest (cdr rest)))
                          (t (setq found t)))))
                     (and found rest))
@@ -1017,19 +1022,50 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
   "Resolve empty PATH ENTRIES against final child working directory CWD."
   (mapcar (lambda (entry) (if (equal entry "") cwd entry)) entries))
 
-(defun lispm-desktop-kernel--resolve-node-preload (operand dir)
-  "Resolve Node preload OPERAND under DIR, checking standard JS extensions."
+(defun lispm-desktop-kernel--resolve-node-preload (operand dir &optional esm-p)
+  "Resolve Node preload OPERAND under DIR using CJS or ESM (when ESM-P) rules."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
-    (let ((base (lispm-desktop-kernel--resolve-local-path operand dir)))
-      (cl-find-if
-       (lambda (cand) (and cand (file-regular-p cand) (file-readable-p cand)))
-       (list base
-             (concat base ".js")
-             (concat base ".cjs")
-             (concat base ".mjs")
-             (concat base ".json")
-             (expand-file-name "index.js" base)
-             (expand-file-name "index.cjs" base))))))
+    (let* ((raw (if (and esm-p (string-prefix-p "file://" operand))
+                    (substring operand (length "file://"))
+                  operand))
+           (path-spec-p (or (string-prefix-p "/" raw)
+                            (string-prefix-p "./" raw)
+                            (string-prefix-p "../" raw)
+                            (equal raw ".")
+                            (equal raw "..")))
+           (pick-file
+            (lambda (base allow-ext)
+              (cl-find-if
+               (lambda (cand) (and cand (file-regular-p cand) (file-readable-p cand)))
+               (if allow-ext
+                   (list base
+                         (concat base ".js")
+                         (concat base ".cjs")
+                         (concat base ".json")
+                         (expand-file-name "index.js" base)
+                         (expand-file-name "index.cjs" base)
+                         (expand-file-name "package.json" base))
+                 (list base
+                       (expand-file-name "package.json" base)
+                       (expand-file-name "index.js" base)
+                       (expand-file-name "index.mjs" base)))))))
+      (if path-spec-p
+          (funcall pick-file
+                   (lispm-desktop-kernel--resolve-local-path raw dir)
+                   (not esm-p))
+        ;; Bare module specifier: search upward through `node_modules'.
+        (let ((cur (and (stringp dir) (directory-file-name (expand-file-name dir))))
+              (found nil)
+              (depth 0))
+          (while (and cur (not found) (< depth 32))
+            (let* ((cand-base (expand-file-name raw (expand-file-name "node_modules" cur)))
+                   (hit (funcall pick-file cand-base (not esm-p))))
+              (if hit
+                  (setq found hit)
+                (let ((parent (directory-file-name (file-name-directory cur))))
+                  (setq cur (unless (equal parent cur) parent)
+                        depth (1+ depth))))))
+          found)))))
 
 (defun lispm-desktop-kernel--fingerprint-args (prog args)
   "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
@@ -1041,7 +1077,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
          (interp-opts-done nil)
          (emacs-load-path (cons '() '()))
          (child-emacs-load-path (getenv "EMACSLOADPATH"))
-         (env-wrapper-p (equal prog-base "env"))
+         (env-wrapper-p (lispm-desktop-kernel--env-program-p prog-base))
          (env-opts-done nil)
          (env-cmd-seen nil)
          (env-alt-path nil)
@@ -1223,7 +1259,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                (or env-opts-done (not (string-prefix-p "-" arg))))
           (funcall flush-env-stage)
           (let* ((base (file-name-nondirectory arg))
-                 (nested-env (equal base "env"))
+                 (nested-env (lispm-desktop-kernel--env-program-p base))
                  (exec-path (lispm-desktop-kernel--resolve-exec-path
                              (or env-alt-path child-exec-path) default-directory))
                  (resolved (and (not (file-remote-p arg))
@@ -1287,7 +1323,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                      (operand (and eq-pos (substring arg (1+ eq-pos))))
                      (resolved (if (equal interp-name "node")
                                    (lispm-desktop-kernel--resolve-node-preload
-                                    operand default-directory)
+                                    operand default-directory
+                                    (string-prefix-p "--import=" arg))
                                  (let ((direct (and (stringp operand)
                                                     (> (length operand) 0)
                                                     (not (file-remote-p operand))
@@ -1342,7 +1379,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                               operand emacs-load-path child-emacs-load-path))
                             ((and (eq kind 'load) (equal interp-name "node"))
                              (lispm-desktop-kernel--resolve-node-preload
-                              operand default-directory))
+                              operand default-directory (equal arg "--import")))
                             (t
                              (let ((direct (and (stringp operand)
                                                 (> (length operand) 0)
@@ -1970,8 +2007,7 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
         (override-seen nil)
         (override-val nil)
         (stage-cwd (expand-file-name "~/")))
-    (when (and (consp cmd) (stringp (car cmd))
-               (equal (file-name-nondirectory (car cmd)) "env"))
+    (when (and (consp cmd) (lispm-desktop-kernel--env-program-p (car cmd)))
       (let* ((rest (lispm-desktop-kernel--expand-env-args (car cmd) (cdr cmd)))
              (opts-done nil)
              (done nil)
@@ -2050,7 +2086,7 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
                     stage-assign-val (substring arg (length "LISPM_KERNEL_EXPERIMENTAL_PLAN="))))
              ((string-match-p "=" arg) nil)
              ((and (not opts-done) (string-prefix-p "-" arg)) nil)
-             ((equal (file-name-nondirectory arg) "env")
+             ((lispm-desktop-kernel--env-program-p arg)
               (funcall flush-stage)
               (setq opts-done nil))
              (t (setq done t)))))
@@ -2134,6 +2170,8 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
      ((and want hello (not rt-has-plan) (not api-ok)
            (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
            (eq want lispm-desktop-kernel--plan-unmanaged-want)
+           (eq env-forced lispm-desktop-kernel--plan-unmanaged-env)
+           (eq cmd-forced lispm-desktop-kernel--plan-unmanaged-cmd-flag)
            (lispm-desktop-kernel--identity-still-matches-p
             lispm-desktop-kernel--plan-unmanaged-id))
       'unsupported)
