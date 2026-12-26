@@ -2090,11 +2090,11 @@ that a password given wrongly changes nothing."
 (defvar lispm-desktop-settings--kernel-timer nil
   "Timer drawing the Kernel panel again while it tells how far lispm-kernel is.")
 
-(defun lispm-desktop-settings--kernel-later ()
-  "Draw the Kernel panel again in a moment, while it is shown."
+(defun lispm-desktop-settings--kernel-later (&optional delay)
+  "Draw the Kernel panel again after DELAY seconds (default 0.5), while shown."
   (unless (timerp lispm-desktop-settings--kernel-timer)
     (setq lispm-desktop-settings--kernel-timer
-          (run-at-time 0.5 nil
+          (run-at-time (or delay 0.5) nil
                        (lambda ()
                          (setq lispm-desktop-settings--kernel-timer nil)
                          (lispm-desktop-settings-refresh-kernel))))))
@@ -2215,7 +2215,7 @@ LispM runs on, which LispM.app switches."
     ('unsupported-program
      (when-let* ((secs (and (fboundp 'lispm-desktop-kernel-plan-rejection-expiry-seconds)
                             (lispm-desktop-kernel-plan-rejection-expiry-seconds))))
-       (run-at-time (+ secs 0.2) nil #'lispm-desktop-settings-refresh-kernel))
+       (lispm-desktop-settings--kernel-later (+ secs 0.2)))
      (insert "\n")
      (lispm-desktop-settings--paragraph
       (lispm-desktop-tr "The configured lispm-kernel executable does not support --experimental-plan.")))
