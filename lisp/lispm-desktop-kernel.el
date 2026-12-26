@@ -410,7 +410,7 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
     (when (and runtime
                (fboundp 'lispm-kernel-desktop-peek-runtime)
                (eq runtime (lispm-kernel-desktop-peek-runtime)))
-      (lispm-desktop-kernel--capture-unmanaged-runtime runtime)
+      (lispm-desktop-kernel--capture-unmanaged-runtime runtime t)
       (let* ((exited (or (and (fboundp 'lispm-kernel-runtime-exited)
                               (lispm-kernel-runtime-exited runtime))
                          (and (fboundp 'lispm-kernel-live-p)
@@ -1933,17 +1933,28 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                          (lispm-kernel-runtime-program rt))))
     (ignore-errors (lispm-desktop-kernel--program-identity prog))))
 
-(defun lispm-desktop-kernel--capture-unmanaged-runtime (rt)
-  "Bind pending unmanaged replacement RT and capture its launcher identity."
-  (when (and lispm-desktop-kernel--plan-unmanaged-pending
-             rt
-             (not (eq rt lispm-desktop-kernel--plan-unmanaged-prev-rt))
+(defun lispm-desktop-kernel--capture-unmanaged-runtime (rt &optional defer-id)
+  "Bind pending unmanaged replacement RT and capture its launcher identity.
+When DEFER-ID is non-nil (e.g. on the frame clock), bind RT immediately and
+defer filesystem-dependent identity fingerprinting to a timer."
+  (when (and rt
              (not (lispm-desktop-kernel--client-plan-api-p)))
-    (setq lispm-desktop-kernel--plan-unmanaged-rt rt
-          lispm-desktop-kernel--plan-unmanaged-prev-rt nil
-          lispm-desktop-kernel--plan-unmanaged-pending nil
-          lispm-desktop-kernel--plan-unmanaged-id
-          (lispm-desktop-kernel--runtime-program-identity rt))))
+    (cond
+     ((and lispm-desktop-kernel--plan-unmanaged-pending
+           (not (eq rt lispm-desktop-kernel--plan-unmanaged-prev-rt)))
+      (setq lispm-desktop-kernel--plan-unmanaged-rt rt
+            lispm-desktop-kernel--plan-unmanaged-prev-rt nil
+            lispm-desktop-kernel--plan-unmanaged-pending nil
+            lispm-desktop-kernel--plan-unmanaged-id
+            (unless defer-id
+              (lispm-desktop-kernel--runtime-program-identity rt)))
+      (when defer-id
+        (lispm-desktop-kernel--schedule-unmanaged-sync)))
+     ((and (not defer-id)
+           (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+           (null lispm-desktop-kernel--plan-unmanaged-id))
+      (setq lispm-desktop-kernel--plan-unmanaged-id
+            (lispm-desktop-kernel--runtime-program-identity rt))))))
 
 (defun lispm-desktop-kernel--schedule-unmanaged-sync ()
   "Capture a newly started unmanaged runtime and refresh the Kernel panel."
@@ -2210,7 +2221,8 @@ modes off."
                (let ((local-lp (cl-remove-if-not
                                 (lambda (d) (and (stringp d) (not (file-remote-p d))))
                                 load-path)))
-                 (locate-library "lispm-kernel-plan" nil local-lp)))
+                 (and local-lp
+                      (locate-library "lispm-kernel-plan" nil local-lp))))
            t))))
 
 (defun lispm-desktop-kernel--client-plan-api-p ()
@@ -2231,11 +2243,12 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
              (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe))
          t)))
 
-(defun lispm-desktop-kernel--env-experimental-plan-p (&optional program)
-  "Return non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' enables Plan IR."
+(defun lispm-desktop-kernel--env-experimental-plan-status (&optional program)
+  "Return `yes', `no', or `unknown' for `LISPM_KERNEL_EXPERIMENTAL_PLAN'."
   (let ((cmd (or program (bound-and-true-p lispm-kernel-desktop-program)))
         (override-seen nil)
         (override-val nil)
+        (unknown nil)
         (stage-cwd (expand-file-name "~/")))
     (when (and (consp cmd) (lispm-desktop-kernel--env-program-p (car cmd)))
       (let* ((rest (lispm-desktop-kernel--expand-env-args (car cmd) (cdr cmd)))
@@ -2340,17 +2353,24 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
                 (setq opts-done nil))
                (t (setq done t)))))
           (if (or oversized inconclusive)
-              (setq override-seen t override-val nil)
+              (setq unknown t)
             (funcall flush-stage)
             (when env0-inconclusive
-              (setq override-seen t override-val nil))))))
-    (let ((raw (if override-seen
-                   override-val
-                 (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN"))))
-      (and (stringp raw)
-           (> (length raw) 0)
-           (not (member (downcase raw) '("0" "false" "no" "off")))
-           t))))
+              (setq unknown t))))))
+    (if unknown
+        'unknown
+      (let ((raw (if override-seen
+                     override-val
+                   (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN"))))
+        (if (and (stringp raw)
+                 (> (length raw) 0)
+                 (not (member (downcase raw) '("0" "false" "no" "off"))))
+            'yes
+          'no)))))
+
+(defun lispm-desktop-kernel--env-experimental-plan-p (&optional program)
+  "Return non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' enables Plan IR."
+  (eq (lispm-desktop-kernel--env-experimental-plan-status program) 'yes))
 
 (defun lispm-desktop-kernel-plan-rejection-expiry-seconds ()
   "Return seconds until a retried custom-launcher rejection expires, or nil."
@@ -2374,6 +2394,53 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
                            (equal (car (last pcmd)) "--experimental-plan")))
                   t)))))
 
+(defvar lispm-desktop-kernel--panel-env-diag-cache nil
+  "Stamp-validated cache `(KEY ENV-STATUS CMD-FORCED)' for panel redraws.")
+
+(defun lispm-desktop-kernel--env0-arg-stamps (program)
+  "Return metadata stamps for `--env0-from' files in PROGRAM without reading."
+  (when (and (consp program) (lispm-desktop-kernel--env-program-p (car program)))
+    (let ((tail (cdr program))
+          (cwd (expand-file-name "~/"))
+          (stamps '()))
+      (while tail
+        (let* ((a (pop tail))
+               (long-p (and (stringp a) (string-prefix-p "--" a) (> (length a) 2)))
+               (eq-pos (and long-p (string-search "=" a)))
+               (lname (and long-p (if eq-pos (substring a 0 eq-pos) a)))
+               (lval (and eq-pos (substring a (1+ eq-pos))))
+               (canon (and lname (lispm-desktop-kernel--canonical-gnu-env-opt lname)))
+               (file (cond
+                      ((and (equal canon "--env0-from") lval) lval)
+                      ((and (equal canon "--env0-from") tail (stringp (car tail))) (pop tail)))))
+          (when (and (stringp file) (> (length file) 0) (not (file-remote-p file)))
+            (let* ((resolved (lispm-desktop-kernel--resolve-local-path file cwd))
+                   (attrs (and resolved (not (file-remote-p resolved))
+                               (file-attributes resolved))))
+              (push (and attrs
+                         (list resolved
+                               (file-attribute-modification-time attrs)
+                               (file-attribute-status-change-time attrs)
+                               (file-attribute-size attrs)
+                               (file-attribute-file-identifier attrs)))
+                    stamps)))))
+      (nreverse stamps))))
+
+(defun lispm-desktop-kernel--panel-env-diagnostics ()
+  "Return `(ENV-STATUS CMD-FORCED)' cached by program, env, and env0 stamps."
+  (let* ((prog (bound-and-true-p lispm-kernel-desktop-program))
+         (key (list prog
+                    (getenv "LISPM_KERNEL_EXPERIMENTAL_PLAN")
+                    (lispm-desktop-kernel--env0-arg-stamps prog))))
+    (if (and (consp lispm-desktop-kernel--panel-env-diag-cache)
+             (equal (car lispm-desktop-kernel--panel-env-diag-cache) key))
+        (cdr lispm-desktop-kernel--panel-env-diag-cache)
+      (let* ((env-status (lispm-desktop-kernel--env-experimental-plan-status prog))
+             (cmd-forced (lispm-desktop-kernel--command-forces-plan-p prog))
+             (val (list env-status cmd-forced)))
+        (setq lispm-desktop-kernel--panel-env-diag-cache (cons key val))
+        val))))
+
 (defun lispm-desktop-kernel-experimental-plan-state ()
   "Return current status of experimental Plan IR for Control Panels.
 Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
@@ -2381,7 +2448,9 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
   (let* ((lispm-desktop-kernel--expand-env-cache (make-hash-table :test #'equal))
          (raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
          (inherit-p (eq raw-pref 'inherit))
-         (env-forced (lispm-desktop-kernel--env-experimental-plan-p))
+         (diag (lispm-desktop-kernel--panel-env-diagnostics))
+         (env-status (nth 0 diag))
+         (env-forced (eq env-status 'yes))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (native-ok (lispm-desktop-kernel--client-native-plan-p))
          (lispm-desktop-kernel--native-plan-cache (list native-ok))
@@ -2389,7 +2458,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
          (client-ok (lispm-desktop-kernel-experimental-plan-supported-p))
          (control-ok (if inherit-p native-ok api-ok))
          (launch-ok (if inherit-p api-ok client-ok))
-         (cmd-forced (lispm-desktop-kernel--command-forces-plan-p))
+         (cmd-forced (nth 1 diag))
          (rejected (and (or want env-forced cmd-forced)
                         (or launch-ok cmd-forced env-forced)
                         (lispm-desktop-kernel--plan-rejected-p)))
@@ -2541,6 +2610,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
         'unsupported-program))
      ((and (not want) cmd-forced (or (and (null rt) (null hello)) rt-has-plan)) 'command-forced)
      ((and (not want) hello rt-has-plan
+           (not (eq env-status 'unknown))
            (or (and (not api-ok)
                     (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                     (eq want lispm-desktop-kernel--plan-unmanaged-want)
