@@ -476,12 +476,14 @@ so itself."
     (let ((sv (get 'lispm-kernel-experimental-plan 'saved-value)))
       (and (consp sv) (eq (car sv) t))))))
 
-(defun lispm-desktop-kernel--tokenize-env-s-spans (spec)
-  "Tokenize `env -S' SPEC into `((START END . EXPANDED-TOKEN) ...)'."
+(defun lispm-desktop-kernel--tokenize-env-s-spans (spec &optional lookup-fn)
+  "Tokenize `env -S' SPEC into `((START END . EXPANDED-TOKEN) ...)'.
+LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
   (let ((i 0)
         (len (length spec))
         (stop nil)
-        (tokens '()))
+        (tokens '())
+        (lookup (or lookup-fn #'getenv)))
     (while (and (< i len) (not stop))
       (while (and (< i len) (memq (aref spec i) '(?\s ?\t ?\n ?\r)))
         (setq i (1+ i)))
@@ -517,7 +519,7 @@ so itself."
                        (var (and (string-match "\\`{\\([A-Za-z_][A-Za-z0-9_]*\\)}" sub)
                                  (match-string 1 sub)))
                        (adv (match-end 0))
-                       (val (or (and var (getenv var)) "")))
+                       (val (or (and var (funcall lookup var)) "")))
                   (dotimes (j (length val))
                     (push (aref val j) buf))
                   (setq i (+ i 1 adv) end i)))
@@ -542,19 +544,29 @@ so itself."
             (push (cons start (cons end (apply #'string (nreverse buf)))) tokens))))))
     (nreverse tokens)))
 
-(defun lispm-desktop-kernel--tokenize-env-s (spec)
+(defun lispm-desktop-kernel--tokenize-env-s (spec &optional lookup-fn)
   "Split `env -S' SPEC honoring quotes, comments, and `env -S' escapes."
-  (mapcar #'cddr (lispm-desktop-kernel--tokenize-env-s-spans spec)))
+  (mapcar #'cddr (lispm-desktop-kernel--tokenize-env-s-spans spec lookup-fn)))
 
 (defun lispm-desktop-kernel--expand-env-args (prog args)
   "Expand `env -S' / `--split-string' operands in ARGS when PROG is `env'."
   (if (not (and (stringp prog) (equal (file-name-nondirectory prog) "env")))
       (copy-sequence args)
-    (let ((rest (copy-sequence args))
-          (opts-done nil)
-          (cmd-seen nil)
-          (expansions 0)
-          (out '()))
+    (let* ((rest (copy-sequence args))
+           (opts-done nil)
+           (cmd-seen nil)
+           (expansions 0)
+           (inherited-cleared nil)
+           (inherited-overrides nil)
+           (next-cleared nil)
+           (next-overrides nil)
+           (lookup (lambda (var)
+                     (let ((entry (assoc var inherited-overrides)))
+                       (cond
+                        (entry (cdr entry))
+                        (inherited-cleared nil)
+                        (t (getenv var))))))
+           (out '()))
       (while rest
         (let ((arg (pop rest)))
           (cond
@@ -567,31 +579,57 @@ so itself."
             (let ((spec (pop rest)))
               (when (stringp spec)
                 (setq expansions (1+ expansions)
-                      rest (append (lispm-desktop-kernel--tokenize-env-s spec) rest)))))
+                      rest (append (lispm-desktop-kernel--tokenize-env-s spec lookup) rest)))))
            ((and (not opts-done) (< expansions 16) (string-prefix-p "-S" arg) (> (length arg) 2))
             (let ((spec (substring arg 2)))
               (setq expansions (1+ expansions)
-                    rest (append (lispm-desktop-kernel--tokenize-env-s spec) rest))))
+                    rest (append (lispm-desktop-kernel--tokenize-env-s spec lookup) rest))))
            ((and (not opts-done) (< expansions 16) (string-prefix-p "--split-string=" arg))
             (let ((spec (substring arg (length "--split-string="))))
               (setq expansions (1+ expansions)
-                    rest (append (lispm-desktop-kernel--tokenize-env-s spec) rest))))
+                    rest (append (lispm-desktop-kernel--tokenize-env-s spec lookup) rest))))
            ((and (not opts-done)
                  (string-prefix-p "-" arg)
                  (not (string-prefix-p "--" arg))
                  (> (length arg) 2)
                  (memq (aref arg 1) '(?i ?v ?0)))
+            (when (eq (aref arg 1) ?i)
+              (setq next-cleared t
+                    next-overrides nil))
             (push (substring arg 0 2) out)
             (push (concat "-" (substring arg 2)) rest))
+           ((and (not opts-done) (member arg '("-i" "-" "--ignore-environment")))
+            (setq next-cleared t
+                  next-overrides nil)
+            (push arg out))
+           ((and (not opts-done) (member arg '("-u" "--unset")))
+            (push arg out)
+            (when rest
+              (let ((var (pop rest)))
+                (when (stringp var)
+                  (push (cons var nil) next-overrides))
+                (push var out))))
+           ((and (not opts-done) (string-prefix-p "-u" arg) (> (length arg) 2))
+            (push (cons (substring arg 2) nil) next-overrides)
+            (push arg out))
+           ((and (not opts-done) (string-prefix-p "--unset=" arg))
+            (push (cons (substring arg (length "--unset=")) nil) next-overrides)
+            (push arg out))
            ((and (not opts-done)
-                 (member arg '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from" "-L" "-U")))
+                 (member arg '("-C" "--chdir" "-P" "-a" "--argv0" "--env0-from" "-L" "-U")))
             (push arg out)
             (when rest (push (pop rest) out)))
-           ((or (and (not opts-done) (string-prefix-p "-" arg))
-                (string-match-p "=" arg))
+           ((and (not opts-done) (string-prefix-p "-" arg))
+            (push arg out))
+           ((and (not cmd-seen) (string-match-p "=" arg))
+            (let ((eq-pos (string-match "=" arg)))
+              (push (cons (substring arg 0 eq-pos) (substring arg (1+ eq-pos)))
+                    next-overrides))
             (push arg out))
            ((and (not cmd-seen) (equal (file-name-nondirectory arg) "env"))
-            (setq opts-done nil)
+            (setq opts-done nil
+                  inherited-cleared next-cleared
+                  inherited-overrides (copy-alist next-overrides))
             (push arg out))
            (t
             (setq opts-done t
@@ -1025,7 +1063,10 @@ so itself."
          (t (push arg out)))))
     (let ((print-length nil)
           (print-level nil))
-      (secure-hash 'sha256 (prin1-to-string (nreverse out))))))
+      (secure-hash 'sha256
+                   (prin1-to-string
+                    (cons (secure-hash 'sha256 (prin1-to-string args))
+                          (nreverse out)))))))
 
 (defun lispm-desktop-kernel--program-source-key ()
   "Return the active program selection key without hashing kernel sources."
@@ -1264,7 +1305,7 @@ so itself."
        (eq (car err) 'lispm-kernel-state-error)
        (let ((msg (cadr err)))
          (and (stringp msg)
-              (string-match-p "LISPM_KERNEL_EXPERIMENTAL_PLAN" msg)))))
+              (string-prefix-p "Cannot inject LISPM_KERNEL_EXPERIMENTAL_PLAN " msg)))))
 
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."

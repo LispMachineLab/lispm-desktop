@@ -2216,6 +2216,9 @@ LispM runs on, which LispM.app switches."
      (lispm-desktop-settings--paragraph
       (lispm-desktop-tr "Plan IR is enabled by the configured kernel launcher.")))
     ('launcher-blocked
+     (when-let* ((secs (and (fboundp 'lispm-desktop-kernel-plan-rejection-expiry-seconds)
+                            (lispm-desktop-kernel-plan-rejection-expiry-seconds))))
+       (lispm-desktop-settings--kernel-later (+ secs 0.2)))
      (insert "\n")
      (lispm-desktop-settings--paragraph
       (lispm-desktop-tr "The configured kernel launcher did not enable Plan IR.")))
