@@ -577,8 +577,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
   (mapcar #'cddr (lispm-desktop-kernel--tokenize-env-s-spans spec lookup-fn)))
 
 (defconst lispm-desktop-kernel--env0-tracked-keys
-  '("LISPM_KERNEL_EXPERIMENTAL_PLAN" "PATH" "EMACSLOADPATH"
-    "NODE_OPTIONS" "NODE_PATH" "PYTHONPATH" "PYTHONSAFEPATH" "HOME")
+  '("LISPM_KERNEL_EXPERIMENTAL_PLAN" "PATH" "EMACSLOADPATH" "HOME")
   "Environment variable keys retained by the persistent `--env0-from' cache.")
 
 (defvar lispm-desktop-kernel--env0-cache (make-hash-table :test #'equal)
@@ -881,57 +880,20 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
              t)))))
 
 (defconst lispm-desktop-kernel--interpreters
-  '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish" "python" "python3" "sbcl" "emacs" "perl" "ruby" "node")
-  "Interpreter basenames whose single script operand is fingerprinted.")
+  '("sbcl" "emacs")
+  "Lisp/Elisp interpreter basenames whose script and load files are fingerprinted.")
 
 (defun lispm-desktop-kernel--canonical-interpreter (name)
-  "Normalize interpreter basename NAME (including versioned names), or return nil."
+  "Normalize Lisp/Elisp interpreter basename NAME (e.g. versioned Emacs), or nil."
   (when (stringp name)
     (let ((case-fold-search nil))
       (cond
        ((member name lispm-desktop-kernel--interpreters) name)
-       ((string-match-p "\\`python[0-9]+\\(?:\\.[0-9]+\\)*\\'" name) "python3")
-       ((string-match-p "\\`ruby[0-9]+\\(?:\\.[0-9]+\\)*\\'" name) "ruby")
-       ((string-match-p "\\`perl[0-9]+\\(?:\\.[0-9]+\\)*\\'" name) "perl")
-       ((string-match-p "\\`node[0-9]+\\(?:\\.[0-9]+\\)*\\'" name) "node")
        ((string-match-p "\\`emacs-[0-9]+\\(?:\\.[0-9]+\\)*\\'" name) "emacs")))))
 
 (defun lispm-desktop-kernel--interp-option-kind (interp arg)
-  "Classify option ARG for INTERP as `script', `load', `value', `inline', or nil."
+  "Classify option ARG for Lisp/Elisp INTERP as `script', `load', or `value'."
   (cond
-   ((member interp '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish"))
-    (cond ((or (equal arg "-c")
-               (and (string-prefix-p "-" arg)
-                    (not (string-prefix-p "--" arg))
-                    (> (length arg) 1)
-                    (let ((case-fold-search nil))
-                      (string-match-p "\\`-[^oO]*c" arg))))
-           'inline)
-          ((or (member arg '("-o" "+o" "-O" "+O" "--rcfile" "--init-file"))
-               (and (or (string-prefix-p "-" arg) (string-prefix-p "+" arg))
-                    (not (string-prefix-p "--" arg))
-                    (> (length arg) 1)
-                    (memq (aref arg (1- (length arg))) '(?o ?O))))
-           'value)))
-   ((member interp '("python" "python3"))
-    (cond ((equal arg "--check-hash-based-pycs") 'value)
-          ((and (string-prefix-p "-" arg) (not (string-prefix-p "--" arg))
-                (> (length arg) 1))
-           (let ((i 1)
-                 (len (length arg))
-                 (kind nil))
-             (while (and (< i len) (not kind))
-               (let ((ch (aref arg i)))
-                 (cond
-                  ((eq ch ?c)
-                   (setq kind (if (= i (1- len)) 'inline 'inline-attached)))
-                  ((eq ch ?m)
-                   (setq kind (if (= i (1- len)) 'py-module 'py-module-attached)))
-                  ((memq ch '(?W ?X))
-                   (setq kind (if (= i (1- len)) 'value 'attached))
-                   (setq i len))))
-               (setq i (1+ i)))
-             (unless (eq kind 'attached) kind)))))
    ((equal interp "sbcl")
     (cond ((equal arg "--script") 'script)
           ((member arg '("--load" "--core" "--sysinit" "--userinit")) 'load)
@@ -953,47 +915,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
           ((member arg '("--eval" "-eval" "--execute" "-execute"
                          "-f" "--funcall" "-funcall" "--init-directory"
                          "--insert" "-insert"))
-           'value)))
-   ((equal interp "node")
-    (cond ((member arg '("-e" "--eval" "-p" "--print")) 'inline)
-          ((or (string-prefix-p "--eval=" arg)
-               (string-prefix-p "--print=" arg)
-               (and (string-prefix-p "-" arg) (not (string-prefix-p "--" arg))
-                    (> (length arg) 2) (memq (aref arg 1) '(?e ?p))))
-           'inline-attached)
-          ((member arg '("-r" "--require" "--import" "--loader" "--experimental-loader")) 'load)
-          ((or (string-prefix-p "--require=" arg)
-               (string-prefix-p "--import=" arg)
-               (string-prefix-p "--loader=" arg)
-               (string-prefix-p "--experimental-loader=" arg))
-           'load-attached)
-          ((member arg '("--env-file" "--env-file-if-exists")) 'env-file)
-          ((or (string-prefix-p "--env-file=" arg)
-               (string-prefix-p "--env-file-if-exists=" arg))
-           'env-file-attached)
-          ((member arg '("-C" "--conditions")) 'node-cond)
-          ((string-prefix-p "--conditions=" arg) 'node-cond-attached)
-          ((member arg '("--input-type"
-                         "--title"
-                         "--redirect-warnings" "--icu-data-dir" "--openssl-config"
-                         "--max-http-header-size" "--diagnostic-dir"
-                         "--report-dir" "--report-directory" "--report-filename"
-                         "--heapsnapshot-signal" "--dns-result-order"
-                         "--use-largepages" "--v8-pool-size"
-                         "--cpu-prof-dir" "--cpu-prof-interval" "--cpu-prof-name"
-                         "--heap-prof-dir" "--heap-prof-interval" "--heap-prof-name"
-                         "--trace-event-categories" "--trace-event-file-pattern"))
-           'value)))
-   ((equal interp "perl")
-    (cond ((member arg '("-e" "-E")) 'inline)
-          ((and (string-prefix-p "-" arg) (not (string-prefix-p "--" arg))
-                (> (length arg) 2) (memq (aref arg 1) '(?e ?E)))
-           'inline-attached)
-          ((member arg '("-I" "-r")) 'value)))
-   ((equal interp "ruby")
-    (cond ((equal arg "-e") 'inline)
-          ((and (string-prefix-p "-e" arg) (> (length arg) 2)) 'inline-attached)
-          ((member arg '("-I" "-r" "-E" "--encoding")) 'value)))))
+           'value)))))
 
 (defun lispm-desktop-kernel--fingerprint-file (arg resolved)
   "Return fingerprinted identity tuple for ARG at RESOLVED path, or ARG."
@@ -1083,528 +1005,13 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
   "Resolve empty PATH ENTRIES against final child working directory CWD."
   (mapcar (lambda (entry) (if (equal entry "") cwd entry)) entries))
 
-(defun lispm-desktop-kernel--node-pkg-export-target (val esm-p &optional depth subpath conditions)
-  "Extract string entry target from parsed package.json exports VAL.
-Preserves JSON key declaration order, array fallbacks, and `*` specificity."
-  (let ((d (or depth 0))
-        (sub (or subpath ".")))
-    (cond
-     ((> d 6) nil)
-     ((stringp val)
-      (and (equal sub ".")
-           (string-prefix-p "./" val)
-           (not (string-match-p "/\\.\\.\\(?:/\\|\\'\\)" val))
-           val))
-     ((vectorp val)
-      (let ((i 0) (n (length val)) (hit nil))
-        (while (and (< i n) (null hit))
-          (setq hit (lispm-desktop-kernel--node-pkg-export-target
-                     (aref val i) esm-p (1+ d) sub conditions)
-                i (1+ i)))
-        hit))
-     ((consp val)
-      (let* ((sub-sym (intern sub))
-             (sub-entry (and (zerop d) (assq sub-sym val))))
-        (cond
-         (sub-entry
-          (lispm-desktop-kernel--node-pkg-export-target
-           (cdr sub-entry) esm-p (1+ d) "." conditions))
-         ((and (zerop d) (not (equal sub ".")))
-          ;; Rank matching `*` subpath patterns by Node specificity:
-          ;; longest prefix before `*`, then longest suffix after `*`.
-          (let ((matches nil)
-                (hit nil))
-            (dolist (pair val)
-              (when (and (consp pair) (symbolp (car pair)))
-                (let* ((k (symbol-name (car pair)))
-                       (star (string-search "*" k)))
-                  (when star
-                    (let ((pre (substring k 0 star))
-                          (post (substring k (1+ star))))
-                      (when (and (not (string-search "*" post))
-                                 (>= (length sub) (+ (length pre) (length post)))
-                                 (string-prefix-p pre sub)
-                                 (string-suffix-p post sub))
-                        (let ((mid (substring sub (length pre)
-                                              (- (length sub) (length post)))))
-                          (push (list (length pre) (length post) mid (cdr pair))
-                                matches))))))))
-            (setq matches
-                  (sort (nreverse matches)
-                        (lambda (a b)
-                          (or (> (car a) (car b))
-                              (and (= (car a) (car b))
-                                   (> (cadr a) (cadr b)))))))
-            (dolist (m matches)
-              (when (null hit)
-                (let ((raw-target (lispm-desktop-kernel--node-pkg-export-target
-                                   (nth 3 m) esm-p (1+ d) "." conditions)))
-                  (when (stringp raw-target)
-                    (setq hit (string-replace "*" (nth 2 m) raw-target))))))
-            hit))
-         (t
-          (let ((allowed (append (mapcar #'intern conditions)
-                                 (if esm-p '(node import default) '(node require default))))
-                (hit nil))
-            (dolist (pair val)
-              (when (and (null hit) (consp pair) (memq (car pair) allowed))
-                (setq hit (lispm-desktop-kernel--node-pkg-export-target
-                           (cdr pair) esm-p (1+ d) "." conditions))))
-            hit))))))))
-
-(defun lispm-desktop-kernel--node-pkg-entry (pkg-dir esm-p &optional use-exports subpath conditions exports-only)
-  "Resolve entry point declared by `package.json' in PKG-DIR, or nil.
-Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
-  (ignore-errors
-    (let* ((pkg-json (expand-file-name "package.json" pkg-dir))
-           (attrs (and (file-regular-p pkg-json) (file-readable-p pkg-json)
-                       (file-attributes pkg-json)))
-           (size (and attrs (file-attribute-size attrs)))
-           (sub (or subpath ".")))
-      (when (and (integerp size) (<= size (* 256 1024))
-                 (fboundp 'json-parse-string))
-        (let* ((data (with-temp-buffer
-                       (insert-file-contents pkg-json)
-                       (json-parse-string (buffer-string) :object-type 'alist)))
-               (exports (and use-exports (listp data) (cdr (assq 'exports data))))
-               (export-target (and use-exports
-                                   (lispm-desktop-kernel--node-pkg-export-target
-                                    exports esm-p 0 sub conditions)))
-               (target (or export-target
-                           (and (not exports-only)
-                                (equal sub ".")
-                                (listp data)
-                                (let ((m (cdr (assq 'main data))))
-                                  (and (stringp m) m))))))
-          (when (and (stringp target) (> (length target) 0)
-                     (not (file-remote-p target)))
-            (let ((cand (lispm-desktop-kernel--resolve-local-path target pkg-dir)))
-              (cl-find-if
-               (lambda (f) (and f (file-regular-p f) (file-readable-p f)))
-               (if (and esm-p export-target)
-                   (list cand)
-                 (list cand
-                       (concat cand ".js")
-                       (concat cand ".json")
-                       (concat cand ".node")
-                       (expand-file-name "index.js" cand)
-                       (expand-file-name "index.json" cand)
-                       (expand-file-name "index.node" cand)))))))))))
-
-(defun lispm-desktop-kernel--decode-esm-url-path (path-part)
-  "Strip `?query' / `#fragment' and percent-decode an ESM URL PATH-PART."
-  (let* ((q (string-search "?" path-part))
-         (h (string-search "#" path-part))
-         (cut (cond ((and q h) (min q h)) (q q) (h h) (t nil)))
-         (trimmed (if cut (substring path-part 0 cut) path-part)))
-    (require 'url-util nil t)
-    (if (fboundp 'url-unhex-string)
-        (decode-coding-string (url-unhex-string trimmed) 'utf-8)
-      trimmed)))
-
-(defun lispm-desktop-kernel--decode-file-url (url)
-  "Decode a local `file://' URL to an unescaped filesystem path, or nil."
-  (when (and (stringp url) (string-prefix-p "file://" url))
-    (let* ((rest (substring url (length "file://")))
-           (path-part (cond
-                       ((string-prefix-p "/" rest) rest)
-                       ((string-prefix-p "localhost/" rest)
-                        (substring rest (length "localhost")))
-                       (t nil))))
-      (when path-part
-        (lispm-desktop-kernel--decode-esm-url-path path-part)))))
-
-(defun lispm-desktop-kernel--resolve-search-dirs (path-str dir)
-  "Split PATH-STR and resolve empty or relative entries against DIR."
-  (when (and (stringp path-str) (> (length path-str) 0))
-    (mapcar (lambda (entry)
-              (cond
-               ((equal entry "") dir)
-               ((file-name-absolute-p entry) entry)
-               (t (lispm-desktop-kernel--resolve-local-path entry dir))))
-            (lispm-desktop-kernel--split-literal-path path-str))))
-
-(defun lispm-desktop-kernel--resolve-python-module (mod dir &optional pythonpath safe-path ignore-env)
-  "Resolve Python `-m' MOD under DIR and PYTHONPATH to executed source files.
-Honors `-P'/`-E'/`-I' flags, package-before-module order, and `__init__.py'."
-  (when (and (stringp mod) (> (length mod) 0) (not (file-remote-p mod)))
-    (let ((parts (split-string mod "\\." nil)))
-      (when (cl-every (lambda (p) (and (> (length p) 0)
-                                       (not (equal p "."))
-                                       (not (equal p ".."))
-                                       (not (string-search "/" p))))
-                      parts)
-        (let* ((search-dirs
-                (cl-remove-if-not
-                 (lambda (d) (and (stringp d) (> (length d) 0) (not (file-remote-p d))))
-                 (append (and (not safe-path) (stringp dir) (list dir))
-                         (and (not ignore-env)
-                              (lispm-desktop-kernel--resolve-search-dirs pythonpath dir)))))
-               (inits '())
-               (parent-parts (butlast parts))
-               (leaf (car (last parts)))
-               (found nil))
-          ;; Resolve each parent package component in Python import order:
-          ;; regular package (`__init__.py') across search-dirs before namespace dirs.
-          (dolist (seg parent-parts)
-            (when search-dirs
-              (let ((reg-dir nil)
-                    (reg-init nil))
-                (dolist (d search-dirs)
-                  (when (null reg-dir)
-                    (let* ((pbase (lispm-desktop-kernel--resolve-local-path seg d))
-                           (pinit (expand-file-name "__init__.py" pbase)))
-                      (when (and (file-regular-p pinit) (file-readable-p pinit))
-                        (setq reg-dir pbase reg-init pinit)))))
-                (if reg-dir
-                    (progn
-                      (push reg-init inits)
-                      (setq search-dirs (list reg-dir)))
-                  (let ((ns-dirs '()))
-                    (dolist (d search-dirs)
-                      (let ((pbase (lispm-desktop-kernel--resolve-local-path seg d)))
-                        (when (file-directory-p pbase)
-                          (push pbase ns-dirs))))
-                    (setq search-dirs (nreverse ns-dirs)))))))
-          ;; Resolve leaf component across final search-dirs (regular pkg / .py before namespace).
-          (dolist (d search-dirs)
-            (when (null found)
-              (let* ((base (lispm-desktop-kernel--resolve-local-path leaf d))
-                     (pkg-init (expand-file-name "__init__.py" base))
-                     (pkg-main (expand-file-name "__main__.py" base))
-                     (mod-py (concat base ".py"))
-                     (pkg-init-ok (and (file-regular-p pkg-init) (file-readable-p pkg-init)))
-                     (pkg-main-ok (and (file-regular-p pkg-main) (file-readable-p pkg-main)))
-                     (mod-py-ok (and (file-regular-p mod-py) (file-readable-p mod-py))))
-                (cond
-                 (pkg-init-ok
-                  (setq found (nreverse (append (and pkg-main-ok (list pkg-main))
-                                                (list pkg-init)
-                                                inits))))
-                 (mod-py-ok
-                  (setq found (nreverse (cons mod-py inits))))))))
-          ;; Namespace leaf fallback after checking all search-dirs for regular packages/modules.
-          (unless found
-            (dolist (d search-dirs)
-              (when (null found)
-                (let* ((base (lispm-desktop-kernel--resolve-local-path leaf d))
-                       (pkg-main (expand-file-name "__main__.py" base)))
-                  (when (and (file-regular-p pkg-main) (file-readable-p pkg-main))
-                    (setq found (nreverse (cons pkg-main inits))))))))
-          found)))))
-
-(defun lispm-desktop-kernel--resolve-node-preload (operand dir &optional esm-p conditions node-path)
-  "Resolve Node preload OPERAND under DIR using CJS or ESM (when ESM-P) rules."
-  (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
-    (let* ((raw (cond
-                 ((and esm-p (string-prefix-p "file://" operand))
-                  (lispm-desktop-kernel--decode-file-url operand))
-                 ((and esm-p (or (string-prefix-p "/" operand)
-                                 (string-prefix-p "./" operand)
-                                 (string-prefix-p "../" operand)))
-                  (lispm-desktop-kernel--decode-esm-url-path operand))
-                 (t operand)))
-           (path-spec-p (and (stringp raw)
-                             (or (string-prefix-p "/" raw)
-                                 (string-prefix-p "./" raw)
-                                 (string-prefix-p "../" raw)
-                                 (equal raw ".")
-                                 (equal raw ".."))))
-           (pick-file
-            (lambda (base allow-ext use-exports)
-              (if allow-ext
-                  ;; CommonJS resolves files before directories, using .js/.json/.node order.
-                  (or (cl-find-if
-                       (lambda (cand) (and cand (file-regular-p cand) (file-readable-p cand)))
-                       (list base
-                             (concat base ".js")
-                             (concat base ".json")
-                             (concat base ".node")))
-                      (and (file-directory-p base)
-                           (lispm-desktop-kernel--node-pkg-entry
-                            base esm-p use-exports "." conditions))
-                      (cl-find-if
-                       (lambda (cand) (and cand (file-regular-p cand) (file-readable-p cand)))
-                       (list (expand-file-name "index.js" base)
-                             (expand-file-name "index.json" base)
-                             (expand-file-name "index.node" base)
-                             (expand-file-name "package.json" base))))
-                (or (and (file-directory-p base)
-                         (lispm-desktop-kernel--node-pkg-entry
-                          base esm-p use-exports "." conditions))
-                    (cl-find-if
-                     (lambda (cand) (and cand (file-regular-p cand) (file-readable-p cand)))
-                     (list base
-                           (expand-file-name "index.js" base)
-                           (expand-file-name "index.mjs" base)
-                           (expand-file-name "package.json" base))))))))
-      (when (and (stringp raw) (> (length raw) 0) (not (file-remote-p raw)))
-        (if path-spec-p
-            (funcall pick-file
-                     (lispm-desktop-kernel--resolve-local-path raw dir)
-                     (not esm-p) nil)
-          ;; Bare module specifier: check `exports' first, then CJS files before `main'.
-          (let* ((parts (split-string raw "/" t))
-                 (pkg-name (if (and (string-prefix-p "@" raw) (>= (length parts) 2))
-                               (concat (nth 0 parts) "/" (nth 1 parts))
-                             (car parts)))
-                 (sub-parts (if (and (string-prefix-p "@" raw) (>= (length parts) 2))
-                                (nthcdr 2 parts)
-                              (cdr parts)))
-                 (subpath (if sub-parts
-                              (concat "./" (mapconcat #'identity sub-parts "/"))
-                            "."))
-                 (cur (and (stringp dir) (directory-file-name (expand-file-name dir))))
-                 (found nil)
-                 (depth 0))
-            (while (and cur (not found) (< depth 32))
-              (let* ((nm (expand-file-name "node_modules" cur))
-                     (pkg-dir (and pkg-name (expand-file-name pkg-name nm)))
-                     (exp-hit (and pkg-dir (file-directory-p pkg-dir)
-                                   (lispm-desktop-kernel--node-pkg-entry
-                                    pkg-dir esm-p t subpath conditions t)))
-                     (cand-base (expand-file-name raw nm))
-                     (hit (or exp-hit (funcall pick-file cand-base (not esm-p) t))))
-                (if hit
-                    (setq found hit)
-                  (let ((parent (directory-file-name (file-name-directory cur))))
-                    (setq cur (unless (equal parent cur) parent)
-                          depth (1+ depth))))))
-            (when (and (null found) (not esm-p) (stringp node-path) (> (length node-path) 0))
-              (dolist (np (lispm-desktop-kernel--resolve-search-dirs node-path dir))
-                (when (and (null found) (stringp np) (> (length np) 0) (not (file-remote-p np)))
-                  (let* ((pkg-dir (and pkg-name (expand-file-name pkg-name np)))
-                         (exp-hit (and pkg-dir (file-directory-p pkg-dir)
-                                       (lispm-desktop-kernel--node-pkg-entry
-                                        pkg-dir esm-p t subpath conditions t)))
-                         (cand-base (expand-file-name raw np))
-                         (hit (or exp-hit (funcall pick-file cand-base t t))))
-                    (when hit (setq found hit))))))
-            found))))))
-
-(defun lispm-desktop-kernel--fingerprint-node-preload (label operand dir &optional esm-p conditions node-path)
-  "Fingerprint Node preload OPERAND (labeled LABEL) under DIR.
-Conservatively fingerprints both with and without `module-sync' when eligible."
-  (let* ((has-no-ms (member "!module-sync" conditions))
-         (base-conds (if has-no-ms
-                         (remove "!module-sync" conditions)
-                       conditions))
-         (r1 (lispm-desktop-kernel--resolve-node-preload
-              operand dir esm-p base-conds node-path))
-         (r2 (when (and (not has-no-ms) (not (member "module-sync" base-conds)))
-               (lispm-desktop-kernel--resolve-node-preload
-                operand dir esm-p (cons "module-sync" base-conds) node-path))))
-    (cond
-     ((and r1 r2 (not (equal r1 r2)))
-      (list label
-            (lispm-desktop-kernel--fingerprint-file label r1)
-            (lispm-desktop-kernel--fingerprint-file label r2)))
-     ((or r1 r2)
-      (lispm-desktop-kernel--fingerprint-file label (or r1 r2)))
-     (t label))))
-
-(defun lispm-desktop-kernel--split-node-options (str)
-  "Tokenize a `NODE_OPTIONS' string STR into option tokens."
-  (when (and (stringp str) (> (length str) 0))
-    (let ((i 0)
-          (len (length str))
-          (tokens '()))
-      (while (< i len)
-        (while (and (< i len) (memq (aref str i) '(?\s ?\t ?\n ?\r)))
-          (setq i (1+ i)))
-        (when (< i len)
-          (let ((buf '())
-                (quote-ch nil))
-            (while (and (< i len)
-                        (or quote-ch (not (memq (aref str i) '(?\s ?\t ?\n ?\r)))))
-              (let ((ch (aref str i)))
-                (cond
-                 ((and (eq ch ?\\) (< (1+ i) len) (not (eq quote-ch ?')))
-                  (push (aref str (1+ i)) buf)
-                  (setq i (+ i 2)))
-                 ((and quote-ch (eq ch quote-ch))
-                  (setq quote-ch nil i (1+ i)))
-                 ((and (null quote-ch) (memq ch '(?' ?\")))
-                  (setq quote-ch ch i (1+ i)))
-                 (t
-                  (push ch buf)
-                  (setq i (1+ i))))))
-            (push (apply #'string (nreverse buf)) tokens))))
-      (nreverse tokens))))
-
-(defun lispm-desktop-kernel--fingerprint-node-options (node-options dir conditions &optional node-path)
-  "Return hashed NODE-OPTIONS digest plus fingerprinted preload/env-file deps."
-  (when (and (stringp node-options) (> (length node-options) 0))
-    (let ((rest (lispm-desktop-kernel--split-node-options node-options))
-          (deps '()))
-      (while rest
-        (let* ((a (pop rest))
-               (k (and (stringp a) (lispm-desktop-kernel--interp-option-kind "node" a))))
-          (cond
-           ((eq k 'load)
-            (when-let* ((operand (pop rest)))
-              (push (list a (lispm-desktop-kernel--fingerprint-node-preload
-                             operand operand dir
-                             (member a '("--import" "--loader" "--experimental-loader"))
-                             conditions node-path))
-                    deps)))
-           ((eq k 'load-attached)
-            (let* ((eq-pos (string-search "=" a))
-                   (operand (and eq-pos (substring a (1+ eq-pos)))))
-              (push (lispm-desktop-kernel--fingerprint-node-preload
-                     a operand dir
-                     (or (string-prefix-p "--import=" a)
-                         (string-prefix-p "--loader=" a)
-                         (string-prefix-p "--experimental-loader=" a))
-                     conditions node-path)
-                    deps)))
-           ((eq k 'env-file)
-            (when-let* ((operand (pop rest)))
-              (let ((direct (and (stringp operand) (> (length operand) 0)
-                                 (not (file-remote-p operand))
-                                 (lispm-desktop-kernel--resolve-local-path operand dir))))
-                (push (list a (if (and direct (file-regular-p direct) (file-readable-p direct))
-                                  (lispm-desktop-kernel--fingerprint-file operand direct)
-                                (list 'missing-file operand direct)))
-                      deps))))
-           ((eq k 'env-file-attached)
-            (let* ((eq-pos (string-search "=" a))
-                   (operand (and eq-pos (substring a (1+ eq-pos))))
-                   (direct (and (stringp operand) (> (length operand) 0)
-                                (not (file-remote-p operand))
-                                (lispm-desktop-kernel--resolve-local-path operand dir))))
-              (push (if (and direct (file-regular-p direct) (file-readable-p direct))
-                        (lispm-desktop-kernel--fingerprint-file a direct)
-                      (list 'missing-file a direct))
-                    deps)))
-           ((memq k '(inline node-cond value))
-            (pop rest)))))
-      (cons (secure-hash 'sha256 node-options) (nreverse deps)))))
-
-(defun lispm-desktop-kernel--parse-dotenv-vars (file)
-  "Extract `NODE_OPTIONS' and `NODE_PATH' from a Node `--env-file' FILE."
-  (ignore-errors
-    (let* ((attrs (and (stringp file) (not (file-remote-p file))
-                       (file-regular-p file) (file-readable-p file)
-                       (file-attributes file)))
-           (size (and attrs (file-attribute-size attrs))))
-      (when (and (integerp size) (<= size (* 256 1024)))
-        (let ((vars '()))
-          (with-temp-buffer
-            (insert-file-contents file)
-            (goto-char (point-min))
-            (while (not (eobp))
-              (let ((line (string-trim (buffer-substring-no-properties
-                                        (line-beginning-position) (line-end-position)))))
-                (when (string-prefix-p "export " line)
-                  (setq line (string-trim-left (substring line 7))))
-                (when (and (> (length line) 0)
-                           (not (string-prefix-p "#" line))
-                           (string-match "\\`\\(NODE_OPTIONS\\|NODE_PATH\\)[ \t]*=[ \t]*\\(.*\\)\\'" line))
-                  (let ((k (match-string 1 line))
-                        (v (match-string 2 line)))
-                    (cond
-                     ((and (>= (length v) 2)
-                           (or (and (string-prefix-p "\"" v) (string-suffix-p "\"" v))
-                               (and (string-prefix-p "'" v) (string-suffix-p "'" v))))
-                      (setq v (substring v 1 -1)))
-                     (t
-                      (when-let* ((h (string-search " #" v)))
-                        (setq v (string-trim-right (substring v 0 h))))))
-                    (setq vars (cons (cons k v) vars)))))
-              (forward-line 1)))
-          (nreverse vars))))))
-
-(defun lispm-desktop-kernel--prescan-node-env-files (args dir child-node-options child-node-path)
-  "Return `(EFF-NODE-OPTIONS . EFF-NODE-PATH)' honoring Node `--env-file*'."
-  (let ((rest args)
-        (inline-seen nil)
-        (file-opts nil)
-        (file-path nil))
-    (while rest
-      (let ((a (pop rest)))
-        (cond
-         ((not (stringp a)) (setq rest nil))
-         ((equal a "--") (setq rest nil))
-         ((member a '("--env-file" "--env-file-if-exists"))
-          (when-let* ((operand (pop rest)))
-            (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
-              (let ((resolved (lispm-desktop-kernel--resolve-local-path operand dir)))
-                (dolist (pair (lispm-desktop-kernel--parse-dotenv-vars resolved))
-                  (cond ((equal (car pair) "NODE_OPTIONS") (setq file-opts (cdr pair)))
-                        ((equal (car pair) "NODE_PATH") (setq file-path (cdr pair)))))))))
-         ((or (string-prefix-p "--env-file=" a)
-              (string-prefix-p "--env-file-if-exists=" a))
-          (let* ((eq-pos (string-search "=" a))
-                 (operand (and eq-pos (substring a (1+ eq-pos)))))
-            (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
-              (let ((resolved (lispm-desktop-kernel--resolve-local-path operand dir)))
-                (dolist (pair (lispm-desktop-kernel--parse-dotenv-vars resolved))
-                  (cond ((equal (car pair) "NODE_OPTIONS") (setq file-opts (cdr pair)))
-                        ((equal (car pair) "NODE_PATH") (setq file-path (cdr pair)))))))))
-         ((string-prefix-p "-" a)
-          (let ((k (lispm-desktop-kernel--interp-option-kind "node" a)))
-            (cond
-             ((eq k 'inline) (setq inline-seen t) (pop rest))
-             ((eq k 'inline-attached) (setq inline-seen t))
-             ((memq k '(load node-cond value)) (pop rest)))))
-         (inline-seen nil)
-         (t (setq rest nil)))))
-    (cons (or child-node-options file-opts)
-          (or child-node-path file-path))))
-
-(defun lispm-desktop-kernel--prescan-node-conditions (args &optional node-options)
-  "Return Node export conditions from NODE-OPTIONS and ARGS."
-  (let ((no-addons nil)
-        (no-module-sync nil)
-        (conds '()))
-    (let ((scan
-           (lambda (tokens stop-on-positional)
-             (let ((rest tokens)
-                   (inline-seen nil))
-               (while rest
-                 (let ((a (pop rest)))
-                   (cond
-                    ((not (stringp a)) (setq rest nil))
-                    ((equal a "--") (setq rest nil))
-                    ((equal a "--no-addons") (setq no-addons t))
-                    ((equal a "--no-experimental-require-module")
-                     (setq no-module-sync t))
-                    ((member a '("-C" "--conditions"))
-                     (when-let* ((v (pop rest)))
-                       (when (and (stringp v) (> (length v) 0)) (push v conds))))
-                    ((string-prefix-p "--conditions=" a)
-                     (let ((v (substring a (length "--conditions="))))
-                       (when (> (length v) 0) (push v conds))))
-                    ((string-prefix-p "-" a)
-                     (let ((k (lispm-desktop-kernel--interp-option-kind "node" a)))
-                       (cond
-                        ((eq k 'inline) (setq inline-seen t) (pop rest))
-                        ((eq k 'inline-attached) (setq inline-seen t))
-                        ((memq k '(load env-file value)) (pop rest)))))
-                    (inline-seen nil)
-                    (stop-on-positional (setq rest nil)))))))))
-      (funcall scan (lispm-desktop-kernel--split-node-options node-options) nil)
-      (funcall scan args t))
-    (append (nreverse conds)
-            (unless no-addons (list "node-addons"))
-            (when no-module-sync (list "!module-sync")))))
-
 (defun lispm-desktop-kernel--fingerprint-args (prog args)
-  "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
+  "Return fingerprinted copies of command ARGS for PROG (Elisp/Lisp and env)."
   (let* ((default-directory (expand-file-name "~/"))
          (process-environment (copy-sequence process-environment))
          (prog-base (and (stringp prog) (file-name-nondirectory prog)))
          (interp-name (lispm-desktop-kernel--canonical-interpreter prog-base))
          (interp-script-seen nil)
-         (node-inline-seen nil)
-         (node-conditions '())
-         (child-node-options (getenv "NODE_OPTIONS"))
-         (child-node-path (getenv "NODE_PATH"))
-         (child-pythonpath (getenv "PYTHONPATH"))
-         (child-py-safe-path (getenv "PYTHONSAFEPATH"))
-         (py-safe-path nil)
-         (py-ignore-env nil)
          (interp-opts-done nil)
          (emacs-load-path (cons '() '()))
          (child-emacs-load-path (getenv "EMACSLOADPATH"))
@@ -1626,10 +1033,6 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
             (when env-stage-clear
               (setq child-exec-path '("/usr/bin" "/bin")
                     child-emacs-load-path nil
-                    child-node-options nil
-                    child-node-path nil
-                    child-pythonpath nil
-                    child-py-safe-path nil
                     process-environment
                     (cl-remove-if (lambda (e) (string-prefix-p "HOME=" e))
                                   process-environment)))
@@ -1643,18 +1046,6 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                                   entries "EMACSLOADPATH" env-stage-clear)))
                   (setq child-emacs-load-path (cdr hit)))
                 (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
-                                  entries "NODE_OPTIONS" env-stage-clear)))
-                  (setq child-node-options (cdr hit)))
-                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
-                                  entries "NODE_PATH" env-stage-clear)))
-                  (setq child-node-path (cdr hit)))
-                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
-                                  entries "PYTHONPATH" env-stage-clear)))
-                  (setq child-pythonpath (cdr hit)))
-                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
-                                  entries "PYTHONSAFEPATH" env-stage-clear)))
-                  (setq child-py-safe-path (cdr hit)))
-                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
                                   entries "HOME" env-stage-clear)))
                   (setq process-environment
                         (cons (concat "HOME=" (cdr hit)) process-environment)))))
@@ -1664,14 +1055,6 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                 (setq child-exec-path '("/usr/bin" "/bin")))
                ((equal var "EMACSLOADPATH")
                 (setq child-emacs-load-path nil))
-               ((equal var "NODE_OPTIONS")
-                (setq child-node-options nil))
-               ((equal var "NODE_PATH")
-                (setq child-node-path nil))
-               ((equal var "PYTHONPATH")
-                (setq child-pythonpath nil))
-               ((equal var "PYTHONSAFEPATH")
-                (setq child-py-safe-path nil))
                ((equal var "HOME")
                 (setq process-environment
                       (cl-remove-if (lambda (e) (string-prefix-p "HOME=" e))
@@ -1683,14 +1066,6 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                       (lispm-desktop-kernel--split-literal-path (cdr pair))))
                ((equal (car pair) "EMACSLOADPATH")
                 (setq child-emacs-load-path (cdr pair)))
-               ((equal (car pair) "NODE_OPTIONS")
-                (setq child-node-options (cdr pair)))
-               ((equal (car pair) "NODE_PATH")
-                (setq child-node-path (cdr pair)))
-               ((equal (car pair) "PYTHONPATH")
-                (setq child-pythonpath (cdr pair)))
-               ((equal (car pair) "PYTHONSAFEPATH")
-                (setq child-py-safe-path (cdr pair)))
                ((equal (car pair) "HOME")
                 (setq process-environment
                       (cons (concat "HOME=" (cdr pair)) process-environment)))))
@@ -1708,16 +1083,6 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
       (setq default-directory
             (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)
             emacs-cmd-dir default-directory))
-    (when (equal interp-name "node")
-      (let ((eff (lispm-desktop-kernel--prescan-node-env-files
-                  rest default-directory child-node-options child-node-path)))
-        (setq child-node-options (car eff)
-              child-node-path (cdr eff)))
-      (setq node-conditions
-            (lispm-desktop-kernel--prescan-node-conditions rest child-node-options))
-      (when-let* ((nopts (lispm-desktop-kernel--fingerprint-node-options
-                          child-node-options default-directory node-conditions child-node-path)))
-        (push (cons 'node-options nopts) out)))
     (while rest
       (let ((arg (pop rest)))
         (cond
@@ -1741,7 +1106,8 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
               (setq env-stage-next-cwd
                     (lispm-desktop-kernel--resolve-local-path
                      dir (or env-stage-next-cwd default-directory))))))
-         ((and env-wrapper-p (not env-opts-done) (stringp arg) (string-prefix-p "--chdir=" arg))
+         ((and env-wrapper-p (not env-opts-done) (stringp arg)
+               (string-prefix-p "--chdir=" arg))
           (push arg out)
           (let ((dir (substring arg (length "--chdir="))))
             (when (and (> (length dir) 0) (not (file-remote-p dir)))
@@ -1784,22 +1150,6 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                (member arg '("-uHOME" "--unset=HOME")))
           (push "HOME" env-stage-unsets)
           (push arg out))
-         ((and env-wrapper-p (not env-opts-done)
-               (member arg '("-uNODE_OPTIONS" "--unset=NODE_OPTIONS")))
-          (push "NODE_OPTIONS" env-stage-unsets)
-          (push arg out))
-         ((and env-wrapper-p (not env-opts-done)
-               (member arg '("-uNODE_PATH" "--unset=NODE_PATH")))
-          (push "NODE_PATH" env-stage-unsets)
-          (push arg out))
-         ((and env-wrapper-p (not env-opts-done)
-               (member arg '("-uPYTHONPATH" "--unset=PYTHONPATH")))
-          (push "PYTHONPATH" env-stage-unsets)
-          (push arg out))
-         ((and env-wrapper-p (not env-opts-done)
-               (member arg '("-uPYTHONSAFEPATH" "--unset=PYTHONSAFEPATH")))
-          (push "PYTHONSAFEPATH" env-stage-unsets)
-          (push arg out))
          ((and env-wrapper-p (not env-opts-done) (equal arg "--env0-from"))
           (push arg out)
           (when rest
@@ -1839,8 +1189,7 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
           (let* ((eq-pos (string-search "=" arg))
                  (k (substring arg 0 eq-pos))
                  (v (substring arg (1+ eq-pos))))
-            (when (member k '("PATH" "EMACSLOADPATH" "NODE_OPTIONS" "NODE_PATH"
-                              "PYTHONPATH" "PYTHONSAFEPATH" "HOME"))
+            (when (member k '("PATH" "EMACSLOADPATH" "HOME"))
               (push (cons k v) env-stage-assigns)))
           (push (cons 'env-assign (secure-hash 'sha256 arg)) out))
          ;; Child command after `env' options/assignments (including after `--').
@@ -1870,18 +1219,7 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                 (when (equal canon "emacs")
                   (setq default-directory
                         (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)
-                        emacs-cmd-dir default-directory))
-                (when (equal canon "node")
-                  (let ((eff (lispm-desktop-kernel--prescan-node-env-files
-                              rest default-directory child-node-options child-node-path)))
-                    (setq child-node-options (car eff)
-                          child-node-path (cdr eff)))
-                  (setq node-conditions
-                        (lispm-desktop-kernel--prescan-node-conditions
-                         rest child-node-options))
-                  (when-let* ((nopts (lispm-desktop-kernel--fingerprint-node-options
-                                      child-node-options default-directory node-conditions child-node-path)))
-                    (push (cons 'node-options nopts) out)))))
+                        emacs-cmd-dir default-directory))))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
                            (file-regular-p resolved)
@@ -1913,61 +1251,12 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                       (lispm-desktop-kernel--fingerprint-file arg resolved)
                     arg)
                   out)))
-         ;; Per-interpreter options before the script operand.
+         ;; Lisp/Elisp interpreter options before the script operand.
          ((and interp-name (not interp-script-seen) (not interp-opts-done)
                (stringp arg)
-               (progn
-                 (when (and (member interp-name '("python" "python3"))
-                            (string-prefix-p "-" arg)
-                            (not (string-prefix-p "--" arg)))
-                   (let ((pi 1) (plen (length arg)) (pstop nil))
-                     (while (and (< pi plen) (not pstop))
-                       (let ((pch (aref arg pi)))
-                         (cond
-                          ((eq pch ?P) (setq py-safe-path t))
-                          ((eq pch ?E) (setq py-ignore-env t))
-                          ((eq pch ?I) (setq py-safe-path t py-ignore-env t))
-                          ((memq pch '(?c ?m ?W ?X)) (setq pstop t))))
-                       (setq pi (1+ pi)))))
-                 (lispm-desktop-kernel--interp-option-kind interp-name arg)))
+               (lispm-desktop-kernel--interp-option-kind interp-name arg))
           (let ((kind (lispm-desktop-kernel--interp-option-kind interp-name arg)))
             (cond
-             ((eq kind 'load-attached)
-              (let* ((eq-pos (string-search "=" arg))
-                     (operand (and eq-pos (substring arg (1+ eq-pos)))))
-                (push (if (equal interp-name "node")
-                          (lispm-desktop-kernel--fingerprint-node-preload
-                           arg operand default-directory
-                           (or (string-prefix-p "--import=" arg)
-                               (string-prefix-p "--loader=" arg)
-                               (string-prefix-p "--experimental-loader=" arg))
-                           node-conditions child-node-path)
-                        (let ((direct (and (stringp operand)
-                                           (> (length operand) 0)
-                                           (not (file-remote-p operand))
-                                           (lispm-desktop-kernel--resolve-local-path
-                                            operand default-directory))))
-                          (if (and direct (file-regular-p direct) (file-readable-p direct))
-                              (lispm-desktop-kernel--fingerprint-file arg direct)
-                            arg)))
-                      out)))
-             ((eq kind 'node-cond-attached)
-              (let* ((eq-pos (string-search "=" arg))
-                     (cond-name (and eq-pos (substring arg (1+ eq-pos)))))
-                (when (and (stringp cond-name) (> (length cond-name) 0))
-                  (push cond-name node-conditions)))
-              (push arg out))
-             ((eq kind 'env-file-attached)
-              (let* ((eq-pos (string-search "=" arg))
-                     (operand (and eq-pos (substring arg (1+ eq-pos))))
-                     (direct (and (stringp operand) (> (length operand) 0)
-                                  (not (file-remote-p operand))
-                                  (lispm-desktop-kernel--resolve-local-path
-                                   operand default-directory))))
-                (push (if (and direct (file-regular-p direct) (file-readable-p direct))
-                          (lispm-desktop-kernel--fingerprint-file arg direct)
-                        (list 'missing-file arg direct))
-                      out)))
              ((eq kind 'visit-attached)
               (push arg out)
               (let* ((eq-pos (string-search "=" arg))
@@ -1980,28 +1269,6 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                           (if (file-directory-p path)
                               (file-name-as-directory path)
                             (file-name-directory path)))))))
-             ((eq kind 'py-module-attached)
-              (let* ((mpos (string-search "m" arg 1))
-                     (mod (and mpos (substring arg (1+ mpos))))
-                     (files (lispm-desktop-kernel--resolve-python-module
-                             mod default-directory child-pythonpath
-                             (or py-safe-path
-                                 (and (not py-ignore-env)
-                                      (stringp child-py-safe-path)
-                                      (> (length child-py-safe-path) 0)))
-                             py-ignore-env)))
-                (setq interp-script-seen t)
-                (push (if files
-                          (cons arg (mapcar (lambda (f)
-                                              (lispm-desktop-kernel--fingerprint-file f f))
-                                            files))
-                        arg)
-                      out)))
-             ((eq kind 'inline-attached)
-              (push arg out)
-              (if (equal interp-name "node")
-                  (setq node-inline-seen t)
-                (setq interp-script-seen t)))
              (t
               (push arg out)
               (when rest
@@ -2009,19 +1276,6 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                   (cond
                    ((eq kind 'chdir)
                     (push operand out))
-                   ((eq kind 'node-cond)
-                    (when (and (stringp operand) (> (length operand) 0))
-                      (push operand node-conditions))
-                    (push operand out))
-                   ((eq kind 'env-file)
-                    (let ((direct (and (stringp operand) (> (length operand) 0)
-                                       (not (file-remote-p operand))
-                                       (lispm-desktop-kernel--resolve-local-path
-                                        operand default-directory))))
-                      (push (if (and direct (file-regular-p direct) (file-readable-p direct))
-                                (lispm-desktop-kernel--fingerprint-file operand direct)
-                              (list 'missing-file operand direct))
-                            out)))
                    ((eq kind 'visit)
                     (push operand out)
                     (when (and (stringp operand) (> (length operand) 0)
@@ -2035,12 +1289,6 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                    ((eq kind 'load-dir)
                     (push operand out)
                     (lispm-desktop-kernel--add-emacs-load-dir operand emacs-load-path))
-                   ((and (eq kind 'load) (equal interp-name "node"))
-                    (push (lispm-desktop-kernel--fingerprint-node-preload
-                           operand operand default-directory
-                           (member arg '("--import" "--loader" "--experimental-loader"))
-                           node-conditions child-node-path)
-                          out))
                    ((memq kind '(script script-continue load))
                     (let ((resolved
                            (cond
@@ -2060,26 +1308,6 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                                 (lispm-desktop-kernel--fingerprint-file operand resolved)
                               operand)
                             out)))
-                   ((eq kind 'py-module)
-                    (let ((files (lispm-desktop-kernel--resolve-python-module
-                                  operand default-directory child-pythonpath
-                                  (or py-safe-path
-                                      (and (not py-ignore-env)
-                                           (stringp child-py-safe-path)
-                                           (> (length child-py-safe-path) 0)))
-                                  py-ignore-env)))
-                      (setq interp-script-seen t)
-                      (push (if files
-                                (cons operand (mapcar (lambda (f)
-                                                        (lispm-desktop-kernel--fingerprint-file f f))
-                                                      files))
-                              operand)
-                            out)))
-                   ((eq kind 'inline)
-                    (if (equal interp-name "node")
-                        (setq node-inline-seen t)
-                      (setq interp-script-seen t))
-                    (push operand out))
                    (t
                     (push operand out)))))))))
          ;; Emacs positional file visits resolve against `emacs-cmd-dir' and set `default-directory' for later `-l'.
@@ -2095,43 +1323,12 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                     (if (file-directory-p path)
                         (file-name-as-directory path)
                       (file-name-directory path))))))
-         ;; Interpreter's first positional script operand (Emacs keeps scanning `-l' after positional files).
-         ((and interp-name (not (equal interp-name "emacs"))
-               (not interp-script-seen) (not node-inline-seen) (stringp arg) (> (length arg) 0)
-               (or interp-opts-done
-                   (and (not (string-prefix-p "-" arg))
-                        (not (and (member interp-name '("sh" "bash" "zsh" "dash" "ash" "ksh"))
-                                  (string-prefix-p "+" arg))))))
-          (setq interp-script-seen t)
-          (let* ((exec-path (lispm-desktop-kernel--resolve-exec-path
-                             child-exec-path default-directory))
-                 (resolved (and (not (file-remote-p arg))
-                                (cond
-                                 ((equal interp-name "node")
-                                  (lispm-desktop-kernel--resolve-node-preload
-                                   (if (or (file-name-absolute-p arg)
-                                           (string-prefix-p "./" arg)
-                                           (string-prefix-p "../" arg)
-                                           (equal arg ".")
-                                           (equal arg ".."))
-                                       arg
-                                     (concat "./" arg))
-                                   default-directory nil node-conditions))
-                                 ((file-name-absolute-p arg)
-                                  (lispm-desktop-kernel--resolve-local-path arg default-directory))
-                                 ((string-match-p "/" arg)
-                                  (lispm-desktop-kernel--resolve-local-path arg default-directory))
-                                 ((or (file-regular-p arg)
-                                      (and (member interp-name '("python" "python3"))
-                                           (file-directory-p arg)))
-                                  (lispm-desktop-kernel--resolve-local-path arg default-directory))
-                                 (t (executable-find arg)))))
-                 (resolved (if (and (member interp-name '("python" "python3"))
-                                    (stringp resolved)
-                                    (not (file-remote-p resolved))
-                                    (file-directory-p resolved))
-                               (expand-file-name "__main__.py" resolved)
-                             resolved)))
+         ;; For non-Lisp launchers, fingerprint direct local regular file paths only (no module resolution).
+         ((and (not interp-name) (stringp arg) (> (length arg) 0)
+               (not (string-prefix-p "-" arg))
+               (not (file-remote-p arg))
+               (or (file-name-absolute-p arg) (string-match-p "/" arg)))
+          (let ((resolved (lispm-desktop-kernel--resolve-local-path arg default-directory)))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
                            (file-regular-p resolved)
