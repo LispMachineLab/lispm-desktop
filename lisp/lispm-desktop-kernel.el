@@ -887,6 +887,11 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
           ((member arg '("--chdir" "-chdir")) 'chdir)
           ((member arg '("-L" "--directory" "-directory")) 'load-dir)
           ((member arg '("--file" "-file" "--find-file" "--visit")) 'visit)
+          ((or (string-prefix-p "--file=" arg)
+               (string-prefix-p "-file=" arg)
+               (string-prefix-p "--find-file=" arg)
+               (string-prefix-p "--visit=" arg))
+           'visit-attached)
           ((member arg '("--eval" "-eval" "--execute" "-execute"
                          "-f" "--funcall" "-funcall" "--init-directory"))
            'value)))
@@ -1011,6 +1016,20 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
 (defun lispm-desktop-kernel--resolve-exec-path (entries cwd)
   "Resolve empty PATH ENTRIES against final child working directory CWD."
   (mapcar (lambda (entry) (if (equal entry "") cwd entry)) entries))
+
+(defun lispm-desktop-kernel--resolve-node-preload (operand dir)
+  "Resolve Node preload OPERAND under DIR, checking standard JS extensions."
+  (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
+    (let ((base (lispm-desktop-kernel--resolve-local-path operand dir)))
+      (cl-find-if
+       (lambda (cand) (and cand (file-regular-p cand) (file-readable-p cand)))
+       (list base
+             (concat base ".js")
+             (concat base ".cjs")
+             (concat base ".mjs")
+             (concat base ".json")
+             (expand-file-name "index.js" base)
+             (expand-file-name "index.cjs" base))))))
 
 (defun lispm-desktop-kernel--fingerprint-args (prog args)
   "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
@@ -1266,17 +1285,32 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
              ((eq kind 'load-attached)
               (let* ((eq-pos (string-search "=" arg))
                      (operand (and eq-pos (substring arg (1+ eq-pos))))
-                     (direct (and (stringp operand)
-                                  (> (length operand) 0)
-                                  (not (file-remote-p operand))
-                                  (lispm-desktop-kernel--resolve-local-path
-                                   operand default-directory)))
-                     (resolved (and direct (file-regular-p direct)
-                                    (file-readable-p direct) direct)))
+                     (resolved (if (equal interp-name "node")
+                                   (lispm-desktop-kernel--resolve-node-preload
+                                    operand default-directory)
+                                 (let ((direct (and (stringp operand)
+                                                    (> (length operand) 0)
+                                                    (not (file-remote-p operand))
+                                                    (lispm-desktop-kernel--resolve-local-path
+                                                     operand default-directory))))
+                                   (and direct (file-regular-p direct)
+                                        (file-readable-p direct) direct)))))
                 (push (if resolved
                           (lispm-desktop-kernel--fingerprint-file arg resolved)
                         arg)
                       out)))
+             ((eq kind 'visit-attached)
+              (push arg out)
+              (let* ((eq-pos (string-search "=" arg))
+                     (operand (and eq-pos (substring arg (1+ eq-pos)))))
+                (when (and (stringp operand) (> (length operand) 0)
+                           (not (file-remote-p operand)))
+                  (let ((path (lispm-desktop-kernel--resolve-local-path
+                               operand emacs-cmd-dir)))
+                    (setq default-directory
+                          (if (file-directory-p path)
+                              (file-name-as-directory path)
+                            (file-name-directory path)))))))
              ((eq kind 'inline-attached)
               (push arg out)
               (setq interp-script-seen t))
@@ -1302,15 +1336,20 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                     (lispm-desktop-kernel--add-emacs-load-dir operand emacs-load-path))
                    ((memq kind '(script script-continue load))
                     (let ((resolved
-                           (if (and (eq kind 'load) (equal interp-name "emacs"))
-                               (lispm-desktop-kernel--resolve-emacs-load
-                                operand emacs-load-path child-emacs-load-path)
+                           (cond
+                            ((and (eq kind 'load) (equal interp-name "emacs"))
+                             (lispm-desktop-kernel--resolve-emacs-load
+                              operand emacs-load-path child-emacs-load-path))
+                            ((and (eq kind 'load) (equal interp-name "node"))
+                             (lispm-desktop-kernel--resolve-node-preload
+                              operand default-directory))
+                            (t
                              (let ((direct (and (stringp operand)
                                                 (> (length operand) 0)
                                                 (not (file-remote-p operand))
                                                 (lispm-desktop-kernel--resolve-local-path
                                                  operand default-directory))))
-                               (and direct (file-regular-p direct) (file-readable-p direct) direct)))))
+                               (and direct (file-regular-p direct) (file-readable-p direct) direct))))))
                       (when (eq kind 'script)
                         (setq interp-script-seen t))
                       (push (if resolved
@@ -2077,6 +2116,10 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
      ((and (not control-ok)
            (not (and cmd-forced rt-has-plan))
            (not (and inherit-p rt-has-plan))
+           (not (and (not want) rt-has-plan (not env-forced) (not cmd-forced)
+                     (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+                     (or lispm-desktop-kernel--plan-unmanaged-env
+                         lispm-desktop-kernel--plan-unmanaged-cmd-flag)))
            (not (and native-ok rt-has-plan
                      (eq (and want t)
                          (and (lispm-desktop-kernel--client-plan-value) t))))
@@ -2084,7 +2127,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
       'unsupported)
      ((and want (not inherit-p) (not client-ok)
            (not (and cmd-forced rt-has-plan))
-           (not (and native-ok rt-has-plan
+           (not (and (not api-ok) native-ok rt-has-plan
                      (eq (and want t)
                          (and (lispm-desktop-kernel--client-plan-value) t)))))
       'unsupported)
