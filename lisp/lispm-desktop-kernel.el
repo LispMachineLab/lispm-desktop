@@ -667,13 +667,35 @@ so itself."
              (cbase (and (consp child-cmd) (stringp (car child-cmd))
                          (file-name-nondirectory (car child-cmd))))
              (cargs (and (consp child-cmd) (cdr child-cmd))))
-        (if (member cbase '("sh" "bash" "zsh" "dash" "ash" "ksh"))
+        (let ((interp (lispm-desktop-kernel--canonical-interpreter cbase)))
+          (cond
+           ((member interp '("sh" "bash" "zsh" "dash" "ash" "ksh"))
             ;; For POSIX shell `-c CODE ARG0 ...', ARG0 is `$0' rather than a forwarded kernel arg.
             (let ((inline (lispm-desktop-kernel--shell-inline-tail cargs)))
               (and (member "--experimental-plan"
                            (if inline (cddr (cdr inline)) cargs))
-                   t))
-          (and (member "--experimental-plan" cargs) t))))))
+                   t)))
+           (interp
+            ;; Skip interpreter options and their value operands before inspecting forwarded args.
+            (let ((tail cargs)
+                  (forwarded nil))
+              (while (and tail (null forwarded))
+                (let* ((a (pop tail))
+                       (kind (and (stringp a)
+                                  (lispm-desktop-kernel--interp-option-kind interp a))))
+                  (cond
+                   ((not (stringp a)) (setq tail nil))
+                   ((equal a "--") (setq forwarded tail))
+                   ((or (eq kind 'inline) (eq kind 'script))
+                    (pop tail)
+                    (setq forwarded tail))
+                   ((memq kind '(value load chdir load-dir))
+                    (pop tail))
+                   ((string-prefix-p "-" a) nil)
+                   (t (setq forwarded tail)))))
+              (and (member "--experimental-plan" forwarded) t)))
+           (t
+            (and (member "--experimental-plan" cargs) t))))))))
 
 (defconst lispm-desktop-kernel--interpreters
   '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish" "python" "python3" "sbcl" "emacs" "perl" "ruby" "node")
@@ -1137,7 +1159,7 @@ so itself."
                 ((stringp program) program))))
       (and (stringp exe)
            (not (string-match-p
-                 "\\`lispm-kernel\\(?:-\\(?:arm64\\|aarch64\\|x86_64\\|amd64\\)-\\(?:darwin\\|linux\\|windows\\)\\(?:-[a-z0-9_]+\\)?\\)?\\(?:\\.exe\\)?\\'"
+                 "\\`lispm-kernel\\(?:-\\(?:arm64\\|aarch64\\|x86_64\\|amd64\\)-\\(?:[a-z0-9_]+-\\)?\\(?:darwin\\|linux\\|windows\\)\\(?:-[a-z0-9_]+\\)?\\)?\\(?:\\.exe\\)?\\'"
                  (file-name-nondirectory exe)))))))
 
 (defun lispm-desktop-kernel--cached-rejection-still-matches-p (program)
@@ -1248,19 +1270,20 @@ so itself."
 Preserves `${VAR}' literally; returns `(SPLICED-SPEC STATUS OPTS-DONE NEED-OP)'."
   (let ((raw (substring spec raw-start raw-end)))
     (cond
-     ;; Quoted nested spec without escapes: splice inside quotes using raw text only.
+     ;; Quoted nested spec: splice inside quotes only when free of backslash escapes.
      ((and (>= (length raw) 2)
            (memq (aref raw 0) '(?' ?\"))
-           (eq (aref raw (1- (length raw))) (aref raw 0))
-           (not (string-match-p "\\\\" (substring raw 1 (1- (length raw))))))
-      (let* ((inner (substring raw 1 (1- (length raw))))
-             (sub (lispm-desktop-kernel--splice-env-s-plan inner opts-done nil (1+ depth))))
-        (if (eq (nth 1 sub) t)
-            (list (concat (substring spec 0 (1+ raw-start))
-                          (nth 0 sub)
-                          (substring spec (1- raw-end)))
-                  t (nth 2 sub) (nth 3 sub))
-          (list spec (nth 1 sub) (nth 2 sub) (nth 3 sub)))))
+           (eq (aref raw (1- (length raw))) (aref raw 0)))
+      (let ((inner (substring raw 1 (1- (length raw)))))
+        (if (string-match-p "\\\\" inner)
+            (list spec 'nested-s opts-done nil)
+          (let ((sub (lispm-desktop-kernel--splice-env-s-plan inner opts-done nil (1+ depth))))
+            (if (eq (nth 1 sub) t)
+                (list (concat (substring spec 0 (1+ raw-start))
+                              (nth 0 sub)
+                              (substring spec (1- raw-end)))
+                      t (nth 2 sub) (nth 3 sub))
+              (list spec (nth 1 sub) (nth 2 sub) (nth 3 sub)))))))
      ;; Unquoted nested spec containing `${...}': never materialize env vars in argv.
      ((string-match-p "\\${[A-Za-z_][A-Za-z0-9_]*}" raw)
       (list spec 'nested-s opts-done nil))
@@ -1426,20 +1449,23 @@ Return `(PROGRAM . INJECTED-P)'.  Leaves nested `-S' commands untouched so
 
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
-  (let* ((want (lispm-desktop-kernel-experimental-plan-effective-p))
+  (let* ((inheriting (eq (default-value 'lispm-desktop-kernel-experimental-plan) 'inherit))
+         (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p program))
          (rejected (lispm-desktop-kernel--plan-rejected-p program))
          (supported (and (lispm-desktop-kernel-experimental-plan-supported-p)
                          (not rejected)))
          (effective (and want supported t))
          (inline-launcher (and effective
+                               (not inheriting)
                                (lispm-desktop-kernel--opaque-inline-launcher-p program)))
          (env-inline (and inline-launcher (consp program) (stringp (car program))
                           (equal (file-name-nondirectory (car program)) "env")))
          (env-res (and env-inline (lispm-desktop-kernel--inject-env-plan program)))
          (env-injected (and env-res (cdr env-res)))
-         ;; For wrapper launchers, enable via env only so we never break wrapper CLI parsing or $0.
+         ;; For explicit wrapper launchers, enable via env only; in inherit mode preserve client launch.
          (launch-program (cond
+                          (inheriting program)
                           (env-injected (car env-res))
                           ((and effective
                                 (not cmd-forced)
@@ -1451,7 +1477,9 @@ Return `(PROGRAM . INJECTED-P)'.  Leaves nested `-S' commands untouched so
     (lispm-desktop-kernel--mark-launch
      program (and effective (not inline-launcher) t) cmd-forced inline-launcher)
     (let* ((lispm-kernel-experimental-plan
-            (and effective (not cmd-forced) (not inline-launcher) (not (consp program)) t))
+            (if inheriting
+                (and effective (not cmd-forced) t)
+              (and effective (not cmd-forced) (not inline-launcher) (not (consp program)) t)))
            (process-environment
             (if (and inline-launcher (not env-injected))
                 (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)
