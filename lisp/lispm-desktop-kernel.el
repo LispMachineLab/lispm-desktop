@@ -644,48 +644,57 @@ Returns `oversized' if expanded output exceeds MAX-CHARS (default 65536)."
 
 (defun lispm-desktop-kernel--env0-file-entries (file cwd &optional all-vars)
   "Return `(KEY . VALUE)' entries from NUL-delimited FILE under CWD.
-When ALL-VARS is nil, cache only `lispm-desktop-kernel--env0-tracked-keys'."
-  (ignore-errors
-    (when (and (stringp file) (> (length file) 0) (not (file-remote-p file)))
-      (let* ((path (lispm-desktop-kernel--resolve-local-path file cwd))
-             (attrs (and path (file-regular-p path) (file-readable-p path)
-                         (file-attributes path)))
-             (stamp (and attrs
-                         (list (file-attribute-modification-time attrs)
-                               (file-attribute-status-change-time attrs)
-                               (file-attribute-size attrs)
-                               (file-attribute-file-identifier attrs))))
-             (_ (when (and path (consp lispm-desktop-kernel--diag-deps)
-                           (not (assoc path (cdr lispm-desktop-kernel--diag-deps))))
-                  (push (cons path stamp) (cdr lispm-desktop-kernel--diag-deps))))
-             (cached (and (not all-vars) stamp lispm-desktop-kernel--env0-cache
-                          (gethash path lispm-desktop-kernel--env0-cache))))
-        (if (and cached (equal (car cached) stamp))
-            (cdr cached)
-          (let* ((size (and attrs (file-attribute-size attrs)))
-                 (res (cond
-                       ((and (integerp size) (> size (* 1024 1024)))
-                        'oversized)
-                       ((integerp size)
-                        (let ((out '()))
-                          (with-temp-buffer
-                            (set-buffer-multibyte nil)
-                            (insert-file-contents-literally path)
-                            (dolist (entry (split-string (buffer-string) "\0" t))
-                              (when-let* ((eq-pos (string-search "=" entry)))
-                                (let* ((cs (or locale-coding-system 'utf-8))
-                                       (k (decode-coding-string (substring entry 0 eq-pos) cs)))
-                                  (when (or all-vars
-                                            (member k lispm-desktop-kernel--env0-tracked-keys))
-                                    (push (cons k (decode-coding-string
-                                                   (substring entry (1+ eq-pos)) cs))
-                                          out))))))
-                          (nreverse out))))))
-            (when (and (not all-vars) stamp lispm-desktop-kernel--env0-cache)
-              (when (>= (hash-table-count lispm-desktop-kernel--env0-cache) 16)
-                (clrhash lispm-desktop-kernel--env0-cache))
-              (puthash path (cons stamp res) lispm-desktop-kernel--env0-cache))
-            res))))))
+When ALL-VARS is nil, cache only `lispm-desktop-kernel--env0-tracked-keys'.
+Returns `oversized' if FILE is oversized, non-regular, remote, or unreadable."
+  (condition-case nil
+      (if (or (not (stringp file)) (= (length file) 0)
+              (equal file "-") (file-remote-p file))
+          'oversized
+        (let* ((path (lispm-desktop-kernel--resolve-local-path file cwd))
+               (attrs (and path (not (file-remote-p path))
+                           (file-regular-p path) (file-readable-p path)
+                           (file-attributes path)))
+               (stamp (and attrs
+                           (list (file-attribute-modification-time attrs)
+                                 (file-attribute-status-change-time attrs)
+                                 (file-attribute-size attrs)
+                                 (file-attribute-file-identifier attrs))))
+               (dep-key (cons file cwd))
+               (_ (when (and (consp lispm-desktop-kernel--diag-deps)
+                             (not (assoc dep-key (cdr lispm-desktop-kernel--diag-deps))))
+                    (push (list dep-key path stamp) (cdr lispm-desktop-kernel--diag-deps))))
+               (cached (and (not all-vars) stamp lispm-desktop-kernel--env0-cache
+                            (gethash path lispm-desktop-kernel--env0-cache))))
+          (cond
+           ((null attrs) 'oversized)
+           ((and cached (equal (car cached) stamp))
+            (cdr cached))
+           (t
+            (let* ((size (file-attribute-size attrs))
+                   (res (cond
+                         ((or (not (integerp size)) (> size (* 1024 1024)))
+                          'oversized)
+                         (t
+                          (let ((out '()))
+                            (with-temp-buffer
+                              (set-buffer-multibyte nil)
+                              (insert-file-contents-literally path)
+                              (dolist (entry (split-string (buffer-string) "\0" t))
+                                (when-let* ((eq-pos (string-search "=" entry)))
+                                  (let* ((cs (or locale-coding-system 'utf-8))
+                                         (k (decode-coding-string (substring entry 0 eq-pos) cs)))
+                                    (when (or all-vars
+                                              (member k lispm-desktop-kernel--env0-tracked-keys))
+                                      (push (cons k (decode-coding-string
+                                                     (substring entry (1+ eq-pos)) cs))
+                                            out))))))
+                            (nreverse out))))))
+              (when (and (not all-vars) stamp lispm-desktop-kernel--env0-cache)
+                (when (>= (hash-table-count lispm-desktop-kernel--env0-cache) 16)
+                  (clrhash lispm-desktop-kernel--env0-cache))
+                (puthash path (cons stamp res) lispm-desktop-kernel--env0-cache))
+              res)))))
+    (error 'oversized)))
 
 (defun lispm-desktop-kernel--env0-entries-lookup (entries var &optional first-wins)
   "Return `(t . VALUE)' when ENTRIES sets VAR, `oversized' if unread, else nil.
@@ -2424,40 +2433,56 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
 (defvar lispm-desktop-kernel--panel-env-diag-cache nil
   "Dependency-validated cache `(PROG ENV-DEPS ENV0-DEPS ENV-STATUS CMD-FORCED)'.")
 
-(defun lispm-desktop-kernel--panel-env-diag-valid-p (entry prog)
-  "Return non-nil when cached diagnostic ENTRY still matches PROG and its deps."
+(defun lispm-desktop-kernel--panel-prog-digest (prog)
+  "Return an immutable SHA-256 digest of launcher configuration PROG."
+  (let ((print-length nil)
+        (print-level nil)
+        (print-circle t))
+    (secure-hash 'sha256 (prin1-to-string prog))))
+
+(defun lispm-desktop-kernel--panel-env-diag-valid-p (entry prog-digest)
+  "Return non-nil when cached diagnostic ENTRY still matches PROG-DIGEST and deps."
   (and (consp entry)
-       (equal (nth 0 entry) prog)
+       (equal (nth 0 entry) prog-digest)
        (cl-every (lambda (pair)
                    (let ((cur (getenv (car pair))))
                      (equal (and (stringp cur) (secure-hash 'sha256 cur))
                             (cdr pair))))
                  (nth 1 entry))
-       (cl-every (lambda (pair)
-                   (let* ((path (car pair))
-                          (attrs (and (stringp path) (not (file-remote-p path))
-                                      (file-regular-p path) (file-readable-p path)
-                                      (file-attributes path)))
-                          (stamp (and attrs
-                                      (list (file-attribute-modification-time attrs)
-                                            (file-attribute-status-change-time attrs)
-                                            (file-attribute-size attrs)
-                                            (file-attribute-file-identifier attrs)))))
-                     (equal stamp (cdr pair))))
+       (cl-every (lambda (dep)
+                   (let* ((dep-key (nth 0 dep))
+                          (old-path (nth 1 dep))
+                          (old-stamp (nth 2 dep))
+                          (file (car dep-key))
+                          (cwd (cdr dep-key))
+                          (cur-path (and (stringp file) (> (length file) 0)
+                                         (not (file-remote-p file))
+                                         (lispm-desktop-kernel--resolve-local-path file cwd)))
+                          (attrs (and cur-path (not (file-remote-p cur-path))
+                                      (file-regular-p cur-path) (file-readable-p cur-path)
+                                      (file-attributes cur-path)))
+                          (cur-stamp (and attrs
+                                          (list (file-attribute-modification-time attrs)
+                                                (file-attribute-status-change-time attrs)
+                                                (file-attribute-size attrs)
+                                                (file-attribute-file-identifier attrs)))))
+                     (and (equal cur-path old-path)
+                          (equal cur-stamp old-stamp))))
                  (nth 2 entry))))
 
 (defun lispm-desktop-kernel--panel-env-diagnostics ()
   "Return `(ENV-STATUS CMD-FORCED)' cached against exact observed dependencies."
-  (let ((prog (bound-and-true-p lispm-kernel-desktop-program)))
+  (let* ((prog (bound-and-true-p lispm-kernel-desktop-program))
+         (prog-digest (lispm-desktop-kernel--panel-prog-digest prog)))
     (if (lispm-desktop-kernel--panel-env-diag-valid-p
-         lispm-desktop-kernel--panel-env-diag-cache prog)
+         lispm-desktop-kernel--panel-env-diag-cache prog-digest)
         (nthcdr 3 lispm-desktop-kernel--panel-env-diag-cache)
       (let* ((lispm-desktop-kernel--diag-deps (cons nil nil))
              (env-status (lispm-desktop-kernel--env-experimental-plan-status prog))
              (cmd-forced (lispm-desktop-kernel--command-forces-plan-p prog))
              (val (list env-status cmd-forced)))
         (setq lispm-desktop-kernel--panel-env-diag-cache
-              (list prog
+              (list prog-digest
                     (car lispm-desktop-kernel--diag-deps)
                     (cdr lispm-desktop-kernel--diag-deps)
                     env-status
