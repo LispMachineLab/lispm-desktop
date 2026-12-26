@@ -1033,7 +1033,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
 
 (defun lispm-desktop-kernel--node-pkg-export-target (val esm-p &optional depth subpath conditions)
   "Extract string entry target from parsed package.json exports VAL.
-Preserves JSON key declaration order for conditional export objects."
+Preserves JSON key declaration order and supports `*` pattern exports."
   (let ((d (or depth 0))
         (sub (or subpath ".")))
     (cond
@@ -1047,7 +1047,25 @@ Preserves JSON key declaration order for conditional export objects."
           (lispm-desktop-kernel--node-pkg-export-target
            (cdr sub-entry) esm-p (1+ d) "." conditions))
          ((and (zerop d) (not (equal sub ".")))
-          nil)
+          ;; Check wildcard subpath patterns such as `"./*" -> "./dist/*.js"'.
+          (let ((hit nil))
+            (dolist (pair val)
+              (when (and (null hit) (consp pair) (symbolp (car pair)))
+                (let* ((k (symbol-name (car pair)))
+                       (star (string-search "*" k)))
+                  (when star
+                    (let ((pre (substring k 0 star))
+                          (post (substring k (1+ star))))
+                      (when (and (>= (length sub) (+ (length pre) (length post)))
+                                 (string-prefix-p pre sub)
+                                 (string-suffix-p post sub))
+                        (let* ((mid (substring sub (length pre)
+                                               (- (length sub) (length post))))
+                               (raw-target (lispm-desktop-kernel--node-pkg-export-target
+                                            (cdr pair) esm-p (1+ d) "." conditions)))
+                          (when (stringp raw-target)
+                            (setq hit (string-replace "*" mid raw-target))))))))))
+            hit))
          (t
           (let ((allowed (append (mapcar #'intern conditions)
                                  (if esm-p '(node import default) '(node require default))))
@@ -1189,6 +1207,32 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                           depth (1+ depth))))))
             found))))))
 
+(defun lispm-desktop-kernel--prescan-node-conditions (args)
+  "Return all Node `-C' / `--conditions' values declared in option prefix ARGS."
+  (let ((rest args)
+        (inline-seen nil)
+        (conds '()))
+    (while rest
+      (let ((a (pop rest)))
+        (cond
+         ((not (stringp a)) (setq rest nil))
+         ((equal a "--") (setq rest nil))
+         ((member a '("-C" "--conditions"))
+          (when-let* ((v (pop rest)))
+            (when (and (stringp v) (> (length v) 0)) (push v conds))))
+         ((string-prefix-p "--conditions=" a)
+          (let ((v (substring a (length "--conditions="))))
+            (when (> (length v) 0) (push v conds))))
+         ((string-prefix-p "-" a)
+          (let ((k (lispm-desktop-kernel--interp-option-kind "node" a)))
+            (cond
+             ((eq k 'inline) (setq inline-seen t) (pop rest))
+             ((eq k 'inline-attached) (setq inline-seen t))
+             ((memq k '(load env-file value)) (pop rest)))))
+         (inline-seen nil)
+         (t (setq rest nil)))))
+    (nreverse conds)))
+
 (defun lispm-desktop-kernel--fingerprint-args (prog args)
   "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
   (let* ((default-directory (expand-file-name "~/"))
@@ -1269,6 +1313,8 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
       (setq default-directory
             (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)
             emacs-cmd-dir default-directory))
+    (when (equal interp-name "node")
+      (setq node-conditions (lispm-desktop-kernel--prescan-node-conditions rest)))
     (while rest
       (let ((arg (pop rest)))
         (cond
@@ -1404,7 +1450,10 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                 (when (equal canon "emacs")
                   (setq default-directory
                         (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)
-                        emacs-cmd-dir default-directory))))
+                        emacs-cmd-dir default-directory))
+                (when (equal canon "node")
+                  (setq node-conditions
+                        (lispm-desktop-kernel--prescan-node-conditions rest)))))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
                            (file-regular-p resolved)
@@ -1738,11 +1787,10 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
              (buf (and (processp stderr) (process-buffer stderr))))
         (when (buffer-live-p buf)
           (with-current-buffer buf
-            (let* ((mark (and (integerp lispm-desktop-kernel--plan-unmanaged-stderr-mark)
-                              (min (point-max)
-                                   (max (point-min)
-                                        lispm-desktop-kernel--plan-unmanaged-stderr-mark))))
-                   (start (max (or mark (point-min))
+            (let* ((m lispm-desktop-kernel--plan-unmanaged-stderr-mark)
+                   (mark-pos (and (markerp m) (eq (marker-buffer m) buf)
+                                  (marker-position m)))
+                   (start (max (or mark-pos (point-min))
                                (max (point-min) (- (point-max) 8192))))
                    (tail (buffer-substring-no-properties start (point-max))))
               (lispm-desktop-kernel--stderr-rejects-plan-p
@@ -1971,21 +2019,26 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                    (when (fboundp 'lispm-desktop-settings-refresh-kernel)
                      (lispm-desktop-settings-refresh-kernel))))))
 
-(defun lispm-desktop-kernel--current-stderr-mark ()
-  "Return current `point-max' of ` *lispm-kernel*', or nil if absent."
-  (when-let* ((buf (get-buffer " *lispm-kernel*")))
-    (with-current-buffer buf (point-max))))
+(defun lispm-desktop-kernel--set-unmanaged-stderr-mark ()
+  "Record a non-advancing marker at `point-max' of ` *lispm-kernel*'."
+  (when (markerp lispm-desktop-kernel--plan-unmanaged-stderr-mark)
+    (set-marker lispm-desktop-kernel--plan-unmanaged-stderr-mark nil))
+  (setq lispm-desktop-kernel--plan-unmanaged-stderr-mark
+        (when-let* ((buf (get-buffer " *lispm-kernel*")))
+          (with-current-buffer buf
+            (copy-marker (point-max) nil)))))
 
 (defun lispm-desktop-kernel--note-unmanaged-start ()
   "Record initial runtime and inherited Plan IR state on unmanaged start."
   (unless (lispm-desktop-kernel--client-plan-api-p)
     (let ((cur (and (fboundp 'lispm-kernel-desktop-peek-runtime)
                     (lispm-kernel-desktop-peek-runtime))))
+      (unless (and (markerp lispm-desktop-kernel--plan-unmanaged-stderr-mark)
+                   (marker-buffer lispm-desktop-kernel--plan-unmanaged-stderr-mark))
+        (lispm-desktop-kernel--set-unmanaged-stderr-mark))
       (setq lispm-desktop-kernel--plan-unmanaged-prev-rt nil
             lispm-desktop-kernel--plan-unmanaged-rt cur
             lispm-desktop-kernel--plan-unmanaged-pending (null cur)
-            lispm-desktop-kernel--plan-unmanaged-stderr-mark
-            (if cur nil (lispm-desktop-kernel--current-stderr-mark))
             lispm-desktop-kernel--plan-unmanaged-want
             (and (lispm-desktop-kernel--client-native-plan-p)
                  (lispm-desktop-kernel--client-plan-value))
@@ -2002,11 +2055,10 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
   (unless (lispm-desktop-kernel--client-plan-api-p)
     (let ((cur (and (fboundp 'lispm-kernel-desktop-peek-runtime)
                     (lispm-kernel-desktop-peek-runtime))))
+      (lispm-desktop-kernel--set-unmanaged-stderr-mark)
       (setq lispm-desktop-kernel--plan-unmanaged-prev-rt cur
             lispm-desktop-kernel--plan-unmanaged-rt nil
             lispm-desktop-kernel--plan-unmanaged-pending t
-            lispm-desktop-kernel--plan-unmanaged-stderr-mark
-            (lispm-desktop-kernel--current-stderr-mark)
             lispm-desktop-kernel--plan-unmanaged-want
             (and (lispm-desktop-kernel--client-native-plan-p)
                  (lispm-desktop-kernel--client-plan-value))
@@ -2061,6 +2113,7 @@ kernel's program in the background, its messages on the frame clock,
 then `lispm-kernel-package-mode' and `lispm-kernel-exec-mode', where the
 kernel's Lisp has them."
   (lispm-desktop-kernel--load)
+  (lispm-desktop-kernel--set-unmanaged-stderr-mark)
   (lispm-desktop-kernel--install-start-hook)
   (lispm-desktop-kernel--clock-on)
   (unless (lispm-desktop-kernel--on-p)
@@ -2362,11 +2415,15 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
        ((and live (null hello)) 'unconfirmed)
        (unmanaged-override-added 'restart-needed)
        ((and (not api-ok) rt (not live) (null hello)
-             (or cmd-forced env-forced
-                 (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
-                      lispm-desktop-kernel--plan-unmanaged-want))
+             (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+             (or (and cmd-forced lispm-desktop-kernel--plan-unmanaged-cmd-flag)
+                 (and env-forced lispm-desktop-kernel--plan-unmanaged-env)
+                 (and want lispm-desktop-kernel--plan-unmanaged-want))
              (lispm-desktop-kernel--runtime-stderr-rejects-plan-p rt))
-        'unsupported-program)
+        (if (lispm-desktop-kernel--identity-still-matches-p
+             lispm-desktop-kernel--plan-unmanaged-id)
+            'unsupported-program
+          'restart-needed))
        ((and (not api-ok) want hello (not rt-has-plan)
              (or cmd-forced env-forced)
              (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
