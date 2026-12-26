@@ -1682,4 +1682,7 @@ Rust 的套件管理器 Cargo 會在安裝程式中
   ("Plan IR is enabled by the configured kernel launcher." . "Plan IR 由設定的核心啟動器啟用。")
   ("The configured kernel launcher did not enable Plan IR." . "設定的核心啟動器未能啟用 Plan IR。")
   ("Waiting for lispm-kernel handshake; restart if it stays unresponsive." . "正在等待 lispm-kernel 握手回應；如果持續無回應，請嘗試重啟。")
-  ("Finishing pending work…" . "正在完成待處理工作…")))
+  ("Finishing pending work…" . "正在完成待處理工作…")
+  ("following lispm-kernel default" . "跟隨 lispm-kernel 預設值")
+  ("Follow lispm-kernel Default" . "跟隨 lispm-kernel 預設值")
+  ("Stop overriding lispm-kernel-experimental-plan" . "取消覆寫 lispm-kernel-experimental-plan")))

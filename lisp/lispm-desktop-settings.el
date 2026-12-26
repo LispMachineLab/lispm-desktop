@@ -2185,14 +2185,28 @@ LispM runs on, which LispM.app switches."
   (lispm-desktop-settings--paragraph
    (lispm-desktop-tr "A change takes effect at once, and nothing needs restarting.  What it lacks, the Installer gets."))
   (insert "\n")
-  (let ((plan-on (lispm-desktop-kernel-experimental-plan-effective-p)))
+  (let* ((raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
+         (plan-on (lispm-desktop-kernel-experimental-plan-effective-p))
+         (label (if (eq raw-pref 'inherit)
+                    (concat (lispm-desktop-tr "Experimental: Algebraic Plan IR")
+                            " (" (lispm-desktop-tr "following lispm-kernel default") ")")
+                  (lispm-desktop-tr "Experimental: Algebraic Plan IR"))))
     (lispm-desktop-settings--check-box
-     (lispm-desktop-tr "Experimental: Algebraic Plan IR")
+     label
      plan-on
      (lambda ()
        (lispm-desktop-settings--save
         'lispm-desktop-kernel-experimental-plan
-        (not plan-on)))))
+        (not plan-on))))
+    (unless (eq raw-pref 'inherit)
+      (insert "\n" (lispm-desktop-settings--indent))
+      (lispm-desktop-settings--button
+       (lispm-desktop-tr "Follow lispm-kernel Default")
+       (lambda ()
+         (lispm-desktop-settings--save
+          'lispm-desktop-kernel-experimental-plan
+          'inherit))
+       (lispm-desktop-tr "Stop overriding lispm-kernel-experimental-plan"))))
   (insert "\n")
   (lispm-desktop-settings--paragraph
    (lispm-desktop-tr "Starts lispm-kernel with --experimental-plan for algebraic Plan IR, stamp caching, and opt-in agent wave scheduling.  Takes effect when lispm-kernel starts or restarts."))

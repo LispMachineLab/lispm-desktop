@@ -1682,4 +1682,7 @@ Rust のパッケージマネージャ Cargo が
   ("Plan IR is enabled by the configured kernel launcher." . "Plan IR は設定されたカーネルランチャーによって有効になっています。")
   ("The configured kernel launcher did not enable Plan IR." . "設定されたカーネルランチャーは Plan IR を有効にしませんでした。")
   ("Waiting for lispm-kernel handshake; restart if it stays unresponsive." . "lispm-kernel のハンドシェイクを待っています。応答がない場合は再起動してください。")
-  ("Finishing pending work…" . "保留中の処理を完了しています…")))
+  ("Finishing pending work…" . "保留中の処理を完了しています…")
+  ("following lispm-kernel default" . "lispm-kernel の既定値に従う")
+  ("Follow lispm-kernel Default" . "lispm-kernel の既定値に従う")
+  ("Stop overriding lispm-kernel-experimental-plan" . "lispm-kernel-experimental-plan の上書きを解除する")))

@@ -11871,7 +11871,7 @@ it.  As LispM's terminal, a panel is listed in the minibuffer instead."
     "startup-command" "startup-service" "service-level"
     "update-check-automatically" "update-schedule"
     "update-install-automatically" "store-update-automatically"
-    "kernel" "emacs-build")
+    "kernel" "kernel-experimental-plan" "emacs-build")
   "The settings `settings_get' lists, each control a Control Panels panel
 offers.  The rules that mean something on one system only, pty and Apple
 Events, are there where they do.  Listed out, so that none is lost as the

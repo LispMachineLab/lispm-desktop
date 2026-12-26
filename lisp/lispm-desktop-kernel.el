@@ -840,6 +840,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
   "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
   (let* ((default-directory (expand-file-name "~/"))
          (prog-base (and (stringp prog) (file-name-nondirectory prog)))
+         (direct-kernel-p (lispm-desktop-kernel--direct-kernel-basename-p prog-base))
          (interp-name (lispm-desktop-kernel--canonical-interpreter prog-base))
          (interp-script-seen nil)
          (interp-opts-done nil)
@@ -947,6 +948,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                       env-alt-path nil)
               (setq env-opts-done t
                     env-cmd-seen t)
+              (when (lispm-desktop-kernel--direct-kernel-basename-p base)
+                (setq direct-kernel-p t))
               (when-let* ((canon (lispm-desktop-kernel--canonical-interpreter base)))
                 (setq interp-name canon)
                 (when (equal canon "emacs")
@@ -1042,7 +1045,8 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                     arg)
                   out)))
          ;; Non-interpreter launchers and forwarded post-script args: fingerprint executables only.
-         ((and (or (not env-wrapper-p) env-cmd-seen)
+         ((and (not direct-kernel-p)
+               (or (not env-wrapper-p) env-cmd-seen)
                (or (not interp-name) interp-script-seen)
                (stringp arg) (> (length arg) 0)
                (not (string-prefix-p "-" arg))
