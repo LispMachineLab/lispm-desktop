@@ -153,6 +153,9 @@ or restarts."
 (defvar lispm-desktop-kernel--plan-rejected-retried nil
   "Non-nil once an unflagged fallback launch ran for `--plan-rejected-program'.")
 
+(defvar lispm-desktop-kernel--plan-rejected-launcher-p nil
+  "Non-nil when `--plan-rejected-program' failed due to launcher env injection.")
+
 (defvar lispm-desktop-kernel--plan-launched-rt nil
   "Managed kernel runtime created by the latest local launch.")
 
@@ -549,6 +552,7 @@ so itself."
       (copy-sequence args)
     (let ((rest (copy-sequence args))
           (opts-done nil)
+          (cmd-seen nil)
           (expansions 0)
           (out '()))
       (while rest
@@ -586,8 +590,12 @@ so itself."
            ((or (and (not opts-done) (string-prefix-p "-" arg))
                 (string-match-p "=" arg))
             (push arg out))
+           ((and (not cmd-seen) (equal (file-name-nondirectory arg) "env"))
+            (setq opts-done nil)
+            (push arg out))
            (t
-            (setq opts-done t)
+            (setq opts-done t
+                  cmd-seen t)
             (push arg out)))))
       (nreverse out))))
 
@@ -624,6 +632,8 @@ so itself."
                           (setq rest (cdr rest)))
                          ((string-match-p "=" a)
                           (setq rest (cdr rest)))
+                         ((equal (file-name-nondirectory a) "env")
+                          (setq opts-done nil rest (cdr rest)))
                          (t (setq found t)))))
                     (and found rest))
                 raw))
@@ -885,20 +895,25 @@ so itself."
          ((and env-wrapper-p (not env-cmd-seen) (stringp arg) (> (length arg) 0)
                (not (string-match-p "=" arg))
                (or env-opts-done (not (string-prefix-p "-" arg))))
-          (setq env-opts-done t
-                env-cmd-seen t)
           (let* ((base (file-name-nondirectory arg))
+                 (nested-env (equal base "env"))
                  (exec-path (or env-alt-path child-exec-path))
                  (resolved (and (not (file-remote-p arg))
                                 (cond
                                  ((file-name-absolute-p arg) arg)
                                  ((string-match-p "/" arg) (expand-file-name arg))
                                  (t (executable-find arg))))))
-            (when-let* ((canon (lispm-desktop-kernel--canonical-interpreter base)))
-              (setq interp-name canon)
-              (when (equal canon "emacs")
-                (setq default-directory
-                      (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory))))
+            (if nested-env
+                (setq env-opts-done nil
+                      env-cmd-seen nil
+                      env-alt-path nil)
+              (setq env-opts-done t
+                    env-cmd-seen t)
+              (when-let* ((canon (lispm-desktop-kernel--canonical-interpreter base)))
+                (setq interp-name canon)
+                (when (equal canon "emacs")
+                  (setq default-directory
+                        (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)))))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
                            (file-regular-p resolved)
@@ -1215,6 +1230,7 @@ so itself."
                lispm-desktop-kernel--plan-launched-inline)
            (lispm-desktop-kernel--hello-has-feature-p rt-hello :experimental-plan))
       (setq lispm-desktop-kernel--plan-rejected-program nil
+            lispm-desktop-kernel--plan-rejected-launcher-p nil
             lispm-desktop-kernel--plan-launched-rejected nil
             lispm-desktop-kernel--plan-launched-stderr "")
       nil)
@@ -1227,6 +1243,7 @@ so itself."
                   lispm-desktop-kernel--plan-launched-at
                   (float-time))
               lispm-desktop-kernel--plan-rejected-retried nil
+              lispm-desktop-kernel--plan-rejected-launcher-p nil
               lispm-desktop-kernel--plan-launched-rejected nil
               lispm-desktop-kernel--plan-launched-rejected-at nil
               lispm-desktop-kernel--plan-launched-stderr ""))
@@ -1241,6 +1258,14 @@ so itself."
         (lispm-desktop-kernel--client-plan-value)
       (and val t))))
 
+(defun lispm-desktop-kernel--plan-injection-error-p (err)
+  "Return non-nil when ERR is a Plan IR env-injection failure from the client."
+  (and (consp err)
+       (eq (car err) 'lispm-kernel-state-error)
+       (let ((msg (cadr err)))
+         (and (stringp msg)
+              (string-match-p "LISPM_KERNEL_EXPERIMENTAL_PLAN" msg)))))
+
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
   (let* ((want (lispm-desktop-kernel-experimental-plan-effective-p))
@@ -1251,16 +1276,37 @@ so itself."
                          (not rejected)))
          (effective (and want supported t))
          (opaque-wrapper (and effective
-                              (lispm-desktop-kernel--opaque-inline-launcher-p program))))
+                              (lispm-desktop-kernel--opaque-inline-launcher-p program)))
+         (sync-rejected nil))
     (lispm-desktop-kernel--mark-launch
      program (and effective (not opaque-wrapper) t) cmd-forced opaque-wrapper)
-    (let* ((lispm-kernel-experimental-plan (and effective t))
-           (rt (funcall orig program)))
-      (when (and rejected (not effective) (not cmd-forced)
+    (let ((rt
+           (condition-case err
+               (let ((lispm-kernel-experimental-plan (and effective t)))
+                 (funcall orig program))
+             (error
+              (if (and effective (lispm-desktop-kernel--plan-injection-error-p err))
+                  (progn
+                    (setq sync-rejected t
+                          lispm-desktop-kernel--plan-rejected-program
+                          (or lispm-desktop-kernel--plan-launched-id
+                              (lispm-desktop-kernel--program-identity program))
+                          lispm-desktop-kernel--plan-rejected-at (float-time)
+                          lispm-desktop-kernel--plan-rejected-retried nil
+                          lispm-desktop-kernel--plan-rejected-launcher-p t
+                          lispm-desktop-kernel--plan-launched-rejected nil
+                          lispm-desktop-kernel--plan-launched-rejected-at nil
+                          lispm-desktop-kernel--plan-launched-stderr "")
+                    (lispm-desktop-kernel--mark-launch program nil cmd-forced nil)
+                    (let ((lispm-kernel-experimental-plan nil))
+                      (funcall orig program)))
+                (signal (car err) (cdr err)))))))
+      (when (and (or sync-rejected (and rejected (not effective)))
+                 (not cmd-forced)
                  (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt))
         (setq lispm-desktop-kernel--plan-rejected-retried t))
       (lispm-desktop-kernel--attach-launched-runtime
-       (or effective cmd-forced env-forced)
+       (or (and effective (not sync-rejected)) cmd-forced env-forced)
        (and (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt) rt))
       rt)))
 
@@ -1268,7 +1314,8 @@ so itself."
   "Invalidate cached Plan IR rejection for the acquired default kernel binary."
   (when ok
     (unless (eq (car-safe lispm-desktop-kernel--plan-rejected-program) 'custom)
-      (setq lispm-desktop-kernel--plan-rejected-program nil))
+      (setq lispm-desktop-kernel--plan-rejected-program nil
+            lispm-desktop-kernel--plan-rejected-launcher-p nil))
     (unless (eq (car-safe lispm-desktop-kernel--plan-launched-id) 'custom)
       (setq lispm-desktop-kernel--plan-launched-rejected nil
             lispm-desktop-kernel--plan-launched-stderr ""))))
@@ -1453,6 +1500,8 @@ modes off."
                     override-val (substring arg (length "LISPM_KERNEL_EXPERIMENTAL_PLAN="))))
              ((string-match-p "=" arg) nil)
              ((and (not opts-done) (string-prefix-p "-" arg)) nil)
+             ((equal (file-name-nondirectory arg) "env")
+              (setq opts-done nil))
              (t (setq done t)))))))
     (let ((raw (if override-seen
                    override-val
@@ -1507,7 +1556,10 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
      ((and (or want env-forced rt-has-plan (lispm-desktop-kernel--client-plan-value))
            (not client-ok))
       'unsupported)
-     ((and (or want env-forced cmd-forced) rejected (not rt-has-plan)) 'unsupported-program)
+     ((and (or want env-forced cmd-forced) rejected (not rt-has-plan))
+      (if lispm-desktop-kernel--plan-rejected-launcher-p
+          'launcher-blocked
+        'unsupported-program))
      ((and env-forced hello (not rt-has-plan))
       (if (and (eq rt lispm-desktop-kernel--plan-launched-rt)
                lispm-desktop-kernel--plan-launched-env
