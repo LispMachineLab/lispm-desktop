@@ -660,25 +660,36 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
              (stage-env0-files '())
              (stage-unsets '())
              (stage-assigns '())
-             (lookup (lambda (var)
-                       (let ((entry (assoc var inherited-overrides)))
-                         (cond
-                          (entry (cdr entry))
-                          (inherited-cleared nil)
-                          (t (getenv var))))))
+             (lookup
+              (lambda (var)
+                (let ((found nil)
+                      (val nil)
+                      (tail inherited-overrides))
+                  (while (and tail (not found))
+                    (let ((entry (car tail)))
+                      (if (eq (car entry) 'env0-file)
+                          (let ((hit (lispm-desktop-kernel--env0-entries-lookup
+                                      (lispm-desktop-kernel--env0-file-entries
+                                       (nth 1 entry) (nth 2 entry)
+                                       (not (member var lispm-desktop-kernel--env0-tracked-keys)))
+                                      var (nth 3 entry))))
+                            (when hit
+                              (setq found t val (cdr hit))))
+                        (when (equal (car entry) var)
+                          (setq found t val (cdr entry)))))
+                    (setq tail (cdr tail)))
+                  (cond
+                   (found val)
+                   (inherited-cleared nil)
+                   (t (getenv var))))))
              (flush-stage
               (lambda ()
                 (when stage-clear
                   (setq inherited-cleared t
                         inherited-overrides nil))
                 (dolist (file (nreverse stage-env0-files))
-                  (let ((seen-in-file (and stage-clear (make-hash-table :test #'equal))))
-                    (dolist (pair (lispm-desktop-kernel--env0-file-entries file stage-cwd t))
-                      (let ((k (car pair))
-                            (v (cdr pair)))
-                        (unless (and seen-in-file (gethash k seen-in-file))
-                          (when seen-in-file (puthash k t seen-in-file))
-                          (push (cons k v) inherited-overrides))))))
+                  (push (list 'env0-file file stage-cwd stage-clear)
+                        inherited-overrides))
                 (dolist (var (nreverse stage-unsets))
                   (push (cons var nil) inherited-overrides))
                 (dolist (pair (nreverse stage-assigns))
@@ -1181,9 +1192,19 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
       (when path-part
         (lispm-desktop-kernel--decode-esm-url-path path-part)))))
 
-(defun lispm-desktop-kernel--resolve-python-module (mod dir &optional pythonpath)
+(defun lispm-desktop-kernel--resolve-search-dirs (path-str dir)
+  "Split PATH-STR and resolve empty or relative entries against DIR."
+  (when (and (stringp path-str) (> (length path-str) 0))
+    (mapcar (lambda (entry)
+              (cond
+               ((equal entry "") dir)
+               ((file-name-absolute-p entry) entry)
+               (t (lispm-desktop-kernel--resolve-local-path entry dir))))
+            (lispm-desktop-kernel--split-literal-path path-str))))
+
+(defun lispm-desktop-kernel--resolve-python-module (mod dir &optional pythonpath safe-path ignore-env)
   "Resolve Python `-m' MOD under DIR and PYTHONPATH to executed source files.
-Honors package-before-module order and includes parent `__init__.py' files."
+Honors `-P'/`-E'/`-I' flags, package-before-module order, and `__init__.py'."
   (when (and (stringp mod) (> (length mod) 0) (not (file-remote-p mod)))
     (let ((parts (split-string mod "\\." nil)))
       (when (cl-every (lambda (p) (and (> (length p) 0)
@@ -1191,11 +1212,9 @@ Honors package-before-module order and includes parent `__init__.py' files."
                                        (not (equal p ".."))
                                        (not (string-search "/" p))))
                       parts)
-        (let* ((dirs (append (and (stringp dir) (list dir))
-                             (and (stringp pythonpath) (> (length pythonpath) 0)
-                                  (lispm-desktop-kernel--resolve-exec-path
-                                   (lispm-desktop-kernel--split-literal-path pythonpath)
-                                   dir))))
+        (let* ((dirs (append (and (not safe-path) (stringp dir) (list dir))
+                             (and (not ignore-env)
+                                  (lispm-desktop-kernel--resolve-search-dirs pythonpath dir))))
                (found nil))
           (dolist (d dirs)
             (when (and (null found) (stringp d) (> (length d) 0) (not (file-remote-p d)))
@@ -1309,8 +1328,7 @@ Honors package-before-module order and includes parent `__init__.py' files."
                     (setq cur (unless (equal parent cur) parent)
                           depth (1+ depth))))))
             (when (and (null found) (not esm-p) (stringp node-path) (> (length node-path) 0))
-              (dolist (np (lispm-desktop-kernel--resolve-exec-path
-                           (lispm-desktop-kernel--split-literal-path node-path) dir))
+              (dolist (np (lispm-desktop-kernel--resolve-search-dirs node-path dir))
                 (when (and (null found) (stringp np) (> (length np) 0) (not (file-remote-p np)))
                   (let* ((pkg-dir (and pkg-name (expand-file-name pkg-name np)))
                          (exp-hit (and pkg-dir (file-directory-p pkg-dir)
@@ -1320,6 +1338,27 @@ Honors package-before-module order and includes parent `__init__.py' files."
                          (hit (or exp-hit (funcall pick-file cand-base t t))))
                     (when hit (setq found hit))))))
             found))))))
+
+(defun lispm-desktop-kernel--fingerprint-node-preload (label operand dir &optional esm-p conditions node-path)
+  "Fingerprint Node preload OPERAND (labeled LABEL) under DIR.
+Conservatively fingerprints both with and without `module-sync' when eligible."
+  (let* ((has-no-ms (member "!module-sync" conditions))
+         (base-conds (if has-no-ms
+                         (remove "!module-sync" conditions)
+                       conditions))
+         (r1 (lispm-desktop-kernel--resolve-node-preload
+              operand dir esm-p base-conds node-path))
+         (r2 (when (and (not has-no-ms) (not (member "module-sync" base-conds)))
+               (lispm-desktop-kernel--resolve-node-preload
+                operand dir esm-p (cons "module-sync" base-conds) node-path))))
+    (cond
+     ((and r1 r2 (not (equal r1 r2)))
+      (list label
+            (lispm-desktop-kernel--fingerprint-file label r1)
+            (lispm-desktop-kernel--fingerprint-file label r2)))
+     ((or r1 r2)
+      (lispm-desktop-kernel--fingerprint-file label (or r1 r2)))
+     (t label))))
 
 (defun lispm-desktop-kernel--split-node-options (str)
   "Tokenize a `NODE_OPTIONS' string STR into option tokens."
@@ -1361,26 +1400,20 @@ Honors package-before-module order and includes parent `__init__.py' files."
           (cond
            ((eq k 'load)
             (when-let* ((operand (pop rest)))
-              (let ((resolved (lispm-desktop-kernel--resolve-node-preload
-                               operand dir
-                               (member a '("--import" "--loader" "--experimental-loader"))
-                               conditions node-path)))
-                (push (list a (if resolved
-                                  (lispm-desktop-kernel--fingerprint-file operand resolved)
-                                operand))
-                      deps))))
+              (push (list a (lispm-desktop-kernel--fingerprint-node-preload
+                             operand operand dir
+                             (member a '("--import" "--loader" "--experimental-loader"))
+                             conditions node-path))
+                    deps)))
            ((eq k 'load-attached)
             (let* ((eq-pos (string-search "=" a))
-                   (operand (and eq-pos (substring a (1+ eq-pos))))
-                   (resolved (lispm-desktop-kernel--resolve-node-preload
-                              operand dir
-                              (or (string-prefix-p "--import=" a)
-                                  (string-prefix-p "--loader=" a)
-                                  (string-prefix-p "--experimental-loader=" a))
-                              conditions node-path)))
-              (push (if resolved
-                        (lispm-desktop-kernel--fingerprint-file a resolved)
-                      a)
+                   (operand (and eq-pos (substring a (1+ eq-pos)))))
+              (push (lispm-desktop-kernel--fingerprint-node-preload
+                     a operand dir
+                     (or (string-prefix-p "--import=" a)
+                         (string-prefix-p "--loader=" a)
+                         (string-prefix-p "--experimental-loader=" a))
+                     conditions node-path)
                     deps)))
            ((eq k 'env-file)
             (when-let* ((operand (pop rest)))
@@ -1440,7 +1473,7 @@ Honors package-before-module order and includes parent `__init__.py' files."
       (funcall scan args t))
     (append (nreverse conds)
             (unless no-addons (list "node-addons"))
-            (unless no-module-sync (list "module-sync")))))
+            (when no-module-sync (list "!module-sync")))))
 
 (defun lispm-desktop-kernel--fingerprint-args (prog args)
   "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
@@ -1454,6 +1487,8 @@ Honors package-before-module order and includes parent `__init__.py' files."
          (child-node-options (getenv "NODE_OPTIONS"))
          (child-node-path (getenv "NODE_PATH"))
          (child-pythonpath (getenv "PYTHONPATH"))
+         (py-safe-path nil)
+         (py-ignore-env nil)
          (interp-opts-done nil)
          (emacs-load-path (cons '() '()))
          (child-emacs-load-path (getenv "EMACSLOADPATH"))
@@ -1744,29 +1779,40 @@ Honors package-before-module order and includes parent `__init__.py' files."
          ;; Per-interpreter options before the script operand.
          ((and interp-name (not interp-script-seen) (not interp-opts-done)
                (stringp arg)
-               (lispm-desktop-kernel--interp-option-kind interp-name arg))
+               (progn
+                 (when (and (equal interp-name "python")
+                            (string-prefix-p "-" arg)
+                            (not (string-prefix-p "--" arg)))
+                   (let ((pi 1) (plen (length arg)) (pstop nil))
+                     (while (and (< pi plen) (not pstop))
+                       (let ((pch (aref arg pi)))
+                         (cond
+                          ((eq pch ?P) (setq py-safe-path t))
+                          ((eq pch ?E) (setq py-ignore-env t))
+                          ((eq pch ?I) (setq py-safe-path t py-ignore-env t))
+                          ((memq pch '(?c ?m ?W ?X)) (setq pstop t))))
+                       (setq pi (1+ pi)))))
+                 (lispm-desktop-kernel--interp-option-kind interp-name arg)))
           (let ((kind (lispm-desktop-kernel--interp-option-kind interp-name arg)))
             (cond
              ((eq kind 'load-attached)
               (let* ((eq-pos (string-search "=" arg))
-                     (operand (and eq-pos (substring arg (1+ eq-pos))))
-                     (resolved (if (equal interp-name "node")
-                                   (lispm-desktop-kernel--resolve-node-preload
-                                    operand default-directory
-                                    (or (string-prefix-p "--import=" arg)
-                                        (string-prefix-p "--loader=" arg)
-                                        (string-prefix-p "--experimental-loader=" arg))
-                                    node-conditions child-node-path)
-                                 (let ((direct (and (stringp operand)
-                                                    (> (length operand) 0)
-                                                    (not (file-remote-p operand))
-                                                    (lispm-desktop-kernel--resolve-local-path
-                                                     operand default-directory))))
-                                   (and direct (file-regular-p direct)
-                                        (file-readable-p direct) direct)))))
-                (push (if resolved
-                          (lispm-desktop-kernel--fingerprint-file arg resolved)
-                        arg)
+                     (operand (and eq-pos (substring arg (1+ eq-pos)))))
+                (push (if (equal interp-name "node")
+                          (lispm-desktop-kernel--fingerprint-node-preload
+                           arg operand default-directory
+                           (or (string-prefix-p "--import=" arg)
+                               (string-prefix-p "--loader=" arg)
+                               (string-prefix-p "--experimental-loader=" arg))
+                           node-conditions child-node-path)
+                        (let ((direct (and (stringp operand)
+                                           (> (length operand) 0)
+                                           (not (file-remote-p operand))
+                                           (lispm-desktop-kernel--resolve-local-path
+                                            operand default-directory))))
+                          (if (and direct (file-regular-p direct) (file-readable-p direct))
+                              (lispm-desktop-kernel--fingerprint-file arg direct)
+                            arg)))
                       out)))
              ((eq kind 'node-cond-attached)
               (let* ((eq-pos (string-search "=" arg))
@@ -1801,7 +1847,8 @@ Honors package-before-module order and includes parent `__init__.py' files."
               (let* ((mpos (string-search "m" arg 1))
                      (mod (and mpos (substring arg (1+ mpos))))
                      (files (lispm-desktop-kernel--resolve-python-module
-                             mod default-directory child-pythonpath)))
+                             mod default-directory child-pythonpath
+                             py-safe-path py-ignore-env)))
                 (setq interp-script-seen t)
                 (push (if files
                           (cons arg (mapcar (lambda (f)
@@ -1847,17 +1894,18 @@ Honors package-before-module order and includes parent `__init__.py' files."
                    ((eq kind 'load-dir)
                     (push operand out)
                     (lispm-desktop-kernel--add-emacs-load-dir operand emacs-load-path))
+                   ((and (eq kind 'load) (equal interp-name "node"))
+                    (push (lispm-desktop-kernel--fingerprint-node-preload
+                           operand operand default-directory
+                           (member arg '("--import" "--loader" "--experimental-loader"))
+                           node-conditions child-node-path)
+                          out))
                    ((memq kind '(script script-continue load))
                     (let ((resolved
                            (cond
                             ((and (eq kind 'load) (equal interp-name "emacs"))
                              (lispm-desktop-kernel--resolve-emacs-load
                               operand emacs-load-path child-emacs-load-path))
-                            ((and (eq kind 'load) (equal interp-name "node"))
-                             (lispm-desktop-kernel--resolve-node-preload
-                              operand default-directory
-                              (member arg '("--import" "--loader" "--experimental-loader"))
-                              node-conditions child-node-path))
                             (t
                              (let ((direct (and (stringp operand)
                                                 (> (length operand) 0)
@@ -1873,7 +1921,8 @@ Honors package-before-module order and includes parent `__init__.py' files."
                             out)))
                    ((eq kind 'py-module)
                     (let ((files (lispm-desktop-kernel--resolve-python-module
-                                  operand default-directory child-pythonpath)))
+                                  operand default-directory child-pythonpath
+                                  py-safe-path py-ignore-env)))
                       (setq interp-script-seen t)
                       (push (if files
                                 (cons operand (mapcar (lambda (f)

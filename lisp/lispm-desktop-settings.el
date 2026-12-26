@@ -2749,8 +2749,9 @@ kept; with none of its panels showing here, leave it empty."
            (panel (or (assq lispm-desktop-settings--panel panels) (car panels))))
       (setq lispm-desktop-settings--panel (car panel))
       (let* ((control (lispm-desktop-settings--control-index))
+             (kernel-panel-p (eq (car panel) 'kernel))
              (focus-label
-              (when-let* ((btn (and control (button-at (point)))))
+              (when-let* ((btn (and kernel-panel-p control (button-at (point)))))
                 (or (button-get btn 'lispm-ui-label)
                     (buffer-substring-no-properties (button-start btn) (button-end btn)))))
              (focus-occ
