@@ -1115,8 +1115,9 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                     (push operand out))
                    (t
                     (push operand out))))))))
-         ;; Interpreter's first positional script operand.
-         ((and interp-name (not interp-script-seen) (stringp arg) (> (length arg) 0)
+         ;; Interpreter's first positional script operand (Emacs keeps scanning `-l' after positional files).
+         ((and interp-name (not (equal interp-name "emacs"))
+               (not interp-script-seen) (stringp arg) (> (length arg) 0)
                (or interp-opts-done
                    (and (not (string-prefix-p "-" arg))
                         (not (and (member interp-name '("sh" "bash" "zsh" "dash" "ash" "ksh"))
@@ -1421,7 +1422,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                     (setq sync-rejected t
                           lispm-desktop-kernel--plan-rejected-program
                           (or lispm-desktop-kernel--plan-launched-id
-                              (lispm-desktop-kernel--program-identity program))
+                              (ignore-errors (lispm-desktop-kernel--program-identity program)))
                           lispm-desktop-kernel--plan-rejected-at (float-time)
                           lispm-desktop-kernel--plan-rejected-retried nil
                           lispm-desktop-kernel--plan-rejected-launcher-p t
@@ -1809,7 +1810,9 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
         'unsupported-program))
      ((and (not want) cmd-forced (or (null hello) rt-has-plan)) 'command-forced)
      ((and (not want) hello rt-has-plan
-           (or (not control-ok)
+           (or (and (not control-ok)
+                    (not (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+                              lispm-desktop-kernel--plan-unmanaged-env)))
                (and (not api-ok)
                     (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                     (eq want lispm-desktop-kernel--plan-unmanaged-want)
