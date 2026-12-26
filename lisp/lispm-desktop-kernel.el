@@ -215,6 +215,9 @@ or restarts."
 (defvar lispm-desktop-kernel--plan-unmanaged-id nil
   "Program identity when `--plan-unmanaged-rt' was launched.")
 
+(defvar lispm-desktop-kernel--plan-unmanaged-stderr-mark nil
+  "Buffer position in ` *lispm-kernel*' before the current unmanaged launch.")
+
 (defun lispm-desktop-kernel--asked-p ()
   "Return non-nil when `lispm-desktop-kernel' was set with Custom or
 `setopt', rather than left as it is by default."
@@ -916,8 +919,9 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
           ((or (string-prefix-p "--env-file=" arg)
                (string-prefix-p "--env-file-if-exists=" arg))
            'env-file-attached)
-          ((member arg '("-C" "--conditions"
-                         "--input-type" "--loader" "--experimental-loader"
+          ((member arg '("-C" "--conditions")) 'node-cond)
+          ((string-prefix-p "--conditions=" arg) 'node-cond-attached)
+          ((member arg '("--input-type" "--loader" "--experimental-loader"
                          "--title"
                          "--redirect-warnings" "--icu-data-dir" "--openssl-config"
                          "--max-http-header-size" "--diagnostic-dir"
@@ -1027,7 +1031,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
   "Resolve empty PATH ENTRIES against final child working directory CWD."
   (mapcar (lambda (entry) (if (equal entry "") cwd entry)) entries))
 
-(defun lispm-desktop-kernel--node-pkg-export-target (val esm-p &optional depth subpath)
+(defun lispm-desktop-kernel--node-pkg-export-target (val esm-p &optional depth subpath conditions)
   "Extract string entry target from parsed package.json exports VAL.
 Preserves JSON key declaration order for conditional export objects."
   (let ((d (or depth 0))
@@ -1040,18 +1044,21 @@ Preserves JSON key declaration order for conditional export objects."
              (sub-entry (and (zerop d) (assq sub-sym val))))
         (cond
          (sub-entry
-          (lispm-desktop-kernel--node-pkg-export-target (cdr sub-entry) esm-p (1+ d) "."))
+          (lispm-desktop-kernel--node-pkg-export-target
+           (cdr sub-entry) esm-p (1+ d) "." conditions))
          ((and (zerop d) (not (equal sub ".")))
           nil)
          (t
-          (let ((allowed (if esm-p '(node import default) '(node require default)))
+          (let ((allowed (append (mapcar #'intern conditions)
+                                 (if esm-p '(node import default) '(node require default))))
                 (hit nil))
             (dolist (pair val)
               (when (and (null hit) (consp pair) (memq (car pair) allowed))
-                (setq hit (lispm-desktop-kernel--node-pkg-export-target (cdr pair) esm-p (1+ d) "."))))
+                (setq hit (lispm-desktop-kernel--node-pkg-export-target
+                           (cdr pair) esm-p (1+ d) "." conditions))))
             hit))))))))
 
-(defun lispm-desktop-kernel--node-pkg-entry (pkg-dir esm-p &optional use-exports subpath)
+(defun lispm-desktop-kernel--node-pkg-entry (pkg-dir esm-p &optional use-exports subpath conditions exports-only)
   "Resolve entry point declared by `package.json' in PKG-DIR, or nil.
 Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
   (ignore-errors
@@ -1067,8 +1074,10 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                        (json-parse-string (buffer-string) :object-type 'alist)))
                (exports (and use-exports (listp data) (cdr (assq 'exports data))))
                (target (or (and use-exports
-                                (lispm-desktop-kernel--node-pkg-export-target exports esm-p 0 sub))
-                           (and (equal sub ".")
+                                (lispm-desktop-kernel--node-pkg-export-target
+                                 exports esm-p 0 sub conditions))
+                           (and (not exports-only)
+                                (equal sub ".")
                                 (listp data)
                                 (let ((m (cdr (assq 'main data))))
                                   (and (stringp m) m))))))
@@ -1081,10 +1090,11 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                    (list cand)
                  (list cand
                        (concat cand ".js")
-                       (concat cand ".cjs")
                        (concat cand ".json")
+                       (concat cand ".node")
                        (expand-file-name "index.js" cand)
-                       (expand-file-name "index.cjs" cand)))))))))))
+                       (expand-file-name "index.json" cand)
+                       (expand-file-name "index.node" cand)))))))))))
 
 (defun lispm-desktop-kernel--decode-file-url (url)
   "Decode a local `file://' URL to an unescaped filesystem path, or nil."
@@ -1105,7 +1115,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
               (decode-coding-string (url-unhex-string trimmed) 'utf-8)
             trimmed))))))
 
-(defun lispm-desktop-kernel--resolve-node-preload (operand dir &optional esm-p)
+(defun lispm-desktop-kernel--resolve-node-preload (operand dir &optional esm-p conditions)
   "Resolve Node preload OPERAND under DIR using CJS or ESM (when ESM-P) rules."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
     (let* ((raw (if (and esm-p (string-prefix-p "file://" operand))
@@ -1120,22 +1130,25 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
            (pick-file
             (lambda (base allow-ext use-exports)
               (if allow-ext
-                  ;; CommonJS resolves files before directories.
+                  ;; CommonJS resolves files before directories, using .js/.json/.node order.
                   (or (cl-find-if
                        (lambda (cand) (and cand (file-regular-p cand) (file-readable-p cand)))
                        (list base
                              (concat base ".js")
-                             (concat base ".cjs")
-                             (concat base ".json")))
+                             (concat base ".json")
+                             (concat base ".node")))
                       (and (file-directory-p base)
-                           (lispm-desktop-kernel--node-pkg-entry base esm-p use-exports))
+                           (lispm-desktop-kernel--node-pkg-entry
+                            base esm-p use-exports "." conditions))
                       (cl-find-if
                        (lambda (cand) (and cand (file-regular-p cand) (file-readable-p cand)))
                        (list (expand-file-name "index.js" base)
-                             (expand-file-name "index.cjs" base)
+                             (expand-file-name "index.json" base)
+                             (expand-file-name "index.node" base)
                              (expand-file-name "package.json" base))))
                 (or (and (file-directory-p base)
-                         (lispm-desktop-kernel--node-pkg-entry base esm-p use-exports))
+                         (lispm-desktop-kernel--node-pkg-entry
+                          base esm-p use-exports "." conditions))
                     (cl-find-if
                      (lambda (cand) (and cand (file-regular-p cand) (file-readable-p cand)))
                      (list base
@@ -1147,7 +1160,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
             (funcall pick-file
                      (lispm-desktop-kernel--resolve-local-path raw dir)
                      (not esm-p) nil)
-          ;; Bare module specifier: split package root + subpath, search upward through `node_modules'.
+          ;; Bare module specifier: check `exports' first, then CJS files before `main'.
           (let* ((parts (split-string raw "/" t))
                  (pkg-name (if (and (string-prefix-p "@" raw) (>= (length parts) 2))
                                (concat (nth 0 parts) "/" (nth 1 parts))
@@ -1165,7 +1178,8 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
               (let* ((nm (expand-file-name "node_modules" cur))
                      (pkg-dir (and pkg-name (expand-file-name pkg-name nm)))
                      (exp-hit (and pkg-dir (file-directory-p pkg-dir)
-                                   (lispm-desktop-kernel--node-pkg-entry pkg-dir esm-p t subpath)))
+                                   (lispm-desktop-kernel--node-pkg-entry
+                                    pkg-dir esm-p t subpath conditions t)))
                      (cand-base (expand-file-name raw nm))
                      (hit (or exp-hit (funcall pick-file cand-base (not esm-p) t))))
                 (if hit
@@ -1183,6 +1197,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
          (interp-name (lispm-desktop-kernel--canonical-interpreter prog-base))
          (interp-script-seen nil)
          (node-inline-seen nil)
+         (node-conditions '())
          (interp-opts-done nil)
          (emacs-load-path (cons '() '()))
          (child-emacs-load-path (getenv "EMACSLOADPATH"))
@@ -1433,7 +1448,8 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                      (resolved (if (equal interp-name "node")
                                    (lispm-desktop-kernel--resolve-node-preload
                                     operand default-directory
-                                    (string-prefix-p "--import=" arg))
+                                    (string-prefix-p "--import=" arg)
+                                    node-conditions)
                                  (let ((direct (and (stringp operand)
                                                     (> (length operand) 0)
                                                     (not (file-remote-p operand))
@@ -1445,6 +1461,12 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                           (lispm-desktop-kernel--fingerprint-file arg resolved)
                         arg)
                       out)))
+             ((eq kind 'node-cond-attached)
+              (let* ((eq-pos (string-search "=" arg))
+                     (cond-name (and eq-pos (substring arg (1+ eq-pos)))))
+                (when (and (stringp cond-name) (> (length cond-name) 0))
+                  (push cond-name node-conditions)))
+              (push arg out))
              ((eq kind 'env-file-attached)
               (let* ((eq-pos (string-search "=" arg))
                      (operand (and eq-pos (substring arg (1+ eq-pos))))
@@ -1480,6 +1502,10 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                   (cond
                    ((eq kind 'chdir)
                     (push operand out))
+                   ((eq kind 'node-cond)
+                    (when (and (stringp operand) (> (length operand) 0))
+                      (push operand node-conditions))
+                    (push operand out))
                    ((eq kind 'env-file)
                     (let ((direct (and (stringp operand) (> (length operand) 0)
                                        (not (file-remote-p operand))
@@ -1510,7 +1536,8 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                               operand emacs-load-path child-emacs-load-path))
                             ((and (eq kind 'load) (equal interp-name "node"))
                              (lispm-desktop-kernel--resolve-node-preload
-                              operand default-directory (equal arg "--import")))
+                              operand default-directory (equal arg "--import")
+                              node-conditions))
                             (t
                              (let ((direct (and (stringp operand)
                                                 (> (length operand) 0)
@@ -1565,7 +1592,7 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                                            (equal arg ".."))
                                        arg
                                      (concat "./" arg))
-                                   default-directory nil))
+                                   default-directory nil node-conditions))
                                  ((file-name-absolute-p arg)
                                   (lispm-desktop-kernel--resolve-local-path arg default-directory))
                                  ((string-match-p "/" arg)
@@ -1701,18 +1728,25 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
         (not (process-live-p stderr)))))
 
 (defun lispm-desktop-kernel--runtime-stderr-rejects-plan-p (rt)
-  "Return non-nil when exited RT's stderr buffer rejects `--experimental-plan'."
+  "Return non-nil when exited RT's current-launch stderr rejects Plan IR."
   (ignore-errors
-    (let* ((stderr (and rt (fboundp 'lispm-kernel-runtime-stderr)
-                        (lispm-kernel-runtime-stderr rt)))
-           (buf (and (processp stderr) (process-buffer stderr))))
-      (when (buffer-live-p buf)
-        (with-current-buffer buf
-          (let ((tail (buffer-substring-no-properties
-                       (max (point-min) (- (point-max) 8192))
-                       (point-max))))
-            (lispm-desktop-kernel--stderr-rejects-plan-p
-             tail (lispm-desktop-kernel--stderr-eof-p rt))))))))
+    (when (and rt
+               (not (and (fboundp 'lispm-kernel-runtime-hello)
+                         (lispm-kernel-runtime-hello rt))))
+      (let* ((stderr (and (fboundp 'lispm-kernel-runtime-stderr)
+                          (lispm-kernel-runtime-stderr rt)))
+             (buf (and (processp stderr) (process-buffer stderr))))
+        (when (buffer-live-p buf)
+          (with-current-buffer buf
+            (let* ((mark (and (integerp lispm-desktop-kernel--plan-unmanaged-stderr-mark)
+                              (min (point-max)
+                                   (max (point-min)
+                                        lispm-desktop-kernel--plan-unmanaged-stderr-mark))))
+                   (start (max (or mark (point-min))
+                               (max (point-min) (- (point-max) 8192))))
+                   (tail (buffer-substring-no-properties start (point-max))))
+              (lispm-desktop-kernel--stderr-rejects-plan-p
+               tail (lispm-desktop-kernel--stderr-eof-p rt)))))))))
 
 (defun lispm-desktop-kernel--attach-launched-runtime (capture-stderr &optional rt)
   "Attach managed runtime tracking, exit refresh, and optional stderr capture."
@@ -1937,6 +1971,11 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
                    (when (fboundp 'lispm-desktop-settings-refresh-kernel)
                      (lispm-desktop-settings-refresh-kernel))))))
 
+(defun lispm-desktop-kernel--current-stderr-mark ()
+  "Return current `point-max' of ` *lispm-kernel*', or nil if absent."
+  (when-let* ((buf (get-buffer " *lispm-kernel*")))
+    (with-current-buffer buf (point-max))))
+
 (defun lispm-desktop-kernel--note-unmanaged-start ()
   "Record initial runtime and inherited Plan IR state on unmanaged start."
   (unless (lispm-desktop-kernel--client-plan-api-p)
@@ -1945,6 +1984,8 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
       (setq lispm-desktop-kernel--plan-unmanaged-prev-rt nil
             lispm-desktop-kernel--plan-unmanaged-rt cur
             lispm-desktop-kernel--plan-unmanaged-pending (null cur)
+            lispm-desktop-kernel--plan-unmanaged-stderr-mark
+            (if cur nil (lispm-desktop-kernel--current-stderr-mark))
             lispm-desktop-kernel--plan-unmanaged-want
             (and (lispm-desktop-kernel--client-native-plan-p)
                  (lispm-desktop-kernel--client-plan-value))
@@ -1964,6 +2005,8 @@ Only consults `exports' when USE-EXPORTS is non-nil (bare package lookups)."
       (setq lispm-desktop-kernel--plan-unmanaged-prev-rt cur
             lispm-desktop-kernel--plan-unmanaged-rt nil
             lispm-desktop-kernel--plan-unmanaged-pending t
+            lispm-desktop-kernel--plan-unmanaged-stderr-mark
+            (lispm-desktop-kernel--current-stderr-mark)
             lispm-desktop-kernel--plan-unmanaged-want
             (and (lispm-desktop-kernel--client-native-plan-p)
                  (lispm-desktop-kernel--client-plan-value))
@@ -2319,7 +2362,9 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
        ((and live (null hello)) 'unconfirmed)
        (unmanaged-override-added 'restart-needed)
        ((and (not api-ok) rt (not live) (null hello)
-             (or cmd-forced env-forced)
+             (or cmd-forced env-forced
+                 (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+                      lispm-desktop-kernel--plan-unmanaged-want))
              (lispm-desktop-kernel--runtime-stderr-rejects-plan-p rt))
         'unsupported-program)
        ((and (not api-ok) want hello (not rt-has-plan)
