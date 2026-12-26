@@ -2207,7 +2207,8 @@ LispM runs on, which LispM.app switches."
          (lispm-desktop-settings--save
           'lispm-desktop-kernel-experimental-plan
           'inherit))
-       (lispm-desktop-tr "Stop overriding lispm-kernel-experimental-plan"))))
+       (lispm-desktop-tr "Stop overriding lispm-kernel-experimental-plan"))
+      (insert "\n")))
   (insert "\n")
   (lispm-desktop-settings--paragraph
    (lispm-desktop-tr "Enables algebraic Plan IR, stamp caching, and opt-in agent wave scheduling in lispm-kernel (via LISPM_KERNEL_EXPERIMENTAL_PLAN or --experimental-plan).  Takes effect when lispm-kernel starts or restarts."))
