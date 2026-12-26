@@ -578,7 +578,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 
 (defconst lispm-desktop-kernel--env0-tracked-keys
   '("LISPM_KERNEL_EXPERIMENTAL_PLAN" "PATH" "EMACSLOADPATH"
-    "NODE_OPTIONS" "NODE_PATH" "PYTHONPATH" "HOME")
+    "NODE_OPTIONS" "NODE_PATH" "PYTHONPATH" "PYTHONSAFEPATH" "HOME")
   "Environment variable keys retained by the persistent `--env0-from' cache.")
 
 (defvar lispm-desktop-kernel--env0-cache (make-hash-table :test #'equal)
@@ -643,11 +643,20 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
   (and (stringp arg)
        (member (file-name-nondirectory arg) '("env" "genv"))))
 
+(defvar lispm-desktop-kernel--expand-env-cache nil
+  "Optional operation-scoped hash table caching expanded `env' argument lists.")
+
 (defun lispm-desktop-kernel--expand-env-args (prog args)
   "Expand `env -S' / `--split-string' operands in ARGS when PROG is `env'/`genv'."
   (if (not (lispm-desktop-kernel--env-program-p prog))
       (copy-sequence args)
-    (save-match-data
+    (let* ((ck (and (hash-table-p lispm-desktop-kernel--expand-env-cache)
+                    (cons prog args)))
+           (cached (and ck (gethash ck lispm-desktop-kernel--expand-env-cache 'miss))))
+      (if (and ck (not (eq cached 'miss)))
+          (copy-sequence cached)
+        (let ((result
+               (save-match-data
       (let* ((rest (copy-sequence args))
              (opts-done nil)
              (cmd-seen nil)
@@ -811,6 +820,9 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                     cmd-seen t)
               (push arg out)))))
         (nreverse out)))))
+          (when ck
+            (puthash ck result lispm-desktop-kernel--expand-env-cache))
+          (copy-sequence result))))))
 
 (defun lispm-desktop-kernel--direct-kernel-basename-p (base)
   "Return non-nil when executable basename BASE is a direct `lispm-kernel' binary."
@@ -1469,6 +1481,78 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
             (pop rest)))))
       (cons (secure-hash 'sha256 node-options) (nreverse deps)))))
 
+(defun lispm-desktop-kernel--parse-dotenv-vars (file)
+  "Extract `NODE_OPTIONS' and `NODE_PATH' from a Node `--env-file' FILE."
+  (ignore-errors
+    (let* ((attrs (and (stringp file) (not (file-remote-p file))
+                       (file-regular-p file) (file-readable-p file)
+                       (file-attributes file)))
+           (size (and attrs (file-attribute-size attrs))))
+      (when (and (integerp size) (<= size (* 256 1024)))
+        (let ((vars '()))
+          (with-temp-buffer
+            (insert-file-contents file)
+            (goto-char (point-min))
+            (while (not (eobp))
+              (let ((line (string-trim (buffer-substring-no-properties
+                                        (line-beginning-position) (line-end-position)))))
+                (when (string-prefix-p "export " line)
+                  (setq line (string-trim-left (substring line 7))))
+                (when (and (> (length line) 0)
+                           (not (string-prefix-p "#" line))
+                           (string-match "\\`\\(NODE_OPTIONS\\|NODE_PATH\\)[ \t]*=[ \t]*\\(.*\\)\\'" line))
+                  (let ((k (match-string 1 line))
+                        (v (match-string 2 line)))
+                    (cond
+                     ((and (>= (length v) 2)
+                           (or (and (string-prefix-p "\"" v) (string-suffix-p "\"" v))
+                               (and (string-prefix-p "'" v) (string-suffix-p "'" v))))
+                      (setq v (substring v 1 -1)))
+                     (t
+                      (when-let* ((h (string-search " #" v)))
+                        (setq v (string-trim-right (substring v 0 h))))))
+                    (setq vars (cons (cons k v) vars)))))
+              (forward-line 1)))
+          (nreverse vars))))))
+
+(defun lispm-desktop-kernel--prescan-node-env-files (args dir child-node-options child-node-path)
+  "Return `(EFF-NODE-OPTIONS . EFF-NODE-PATH)' honoring Node `--env-file*'."
+  (let ((rest args)
+        (inline-seen nil)
+        (file-opts nil)
+        (file-path nil))
+    (while rest
+      (let ((a (pop rest)))
+        (cond
+         ((not (stringp a)) (setq rest nil))
+         ((equal a "--") (setq rest nil))
+         ((member a '("--env-file" "--env-file-if-exists"))
+          (when-let* ((operand (pop rest)))
+            (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
+              (let ((resolved (lispm-desktop-kernel--resolve-local-path operand dir)))
+                (dolist (pair (lispm-desktop-kernel--parse-dotenv-vars resolved))
+                  (cond ((equal (car pair) "NODE_OPTIONS") (setq file-opts (cdr pair)))
+                        ((equal (car pair) "NODE_PATH") (setq file-path (cdr pair)))))))))
+         ((or (string-prefix-p "--env-file=" a)
+              (string-prefix-p "--env-file-if-exists=" a))
+          (let* ((eq-pos (string-search "=" a))
+                 (operand (and eq-pos (substring a (1+ eq-pos)))))
+            (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
+              (let ((resolved (lispm-desktop-kernel--resolve-local-path operand dir)))
+                (dolist (pair (lispm-desktop-kernel--parse-dotenv-vars resolved))
+                  (cond ((equal (car pair) "NODE_OPTIONS") (setq file-opts (cdr pair)))
+                        ((equal (car pair) "NODE_PATH") (setq file-path (cdr pair)))))))))
+         ((string-prefix-p "-" a)
+          (let ((k (lispm-desktop-kernel--interp-option-kind "node" a)))
+            (cond
+             ((eq k 'inline) (setq inline-seen t) (pop rest))
+             ((eq k 'inline-attached) (setq inline-seen t))
+             ((memq k '(load node-cond value)) (pop rest)))))
+         (inline-seen nil)
+         (t (setq rest nil)))))
+    (cons (or child-node-options file-opts)
+          (or child-node-path file-path))))
+
 (defun lispm-desktop-kernel--prescan-node-conditions (args &optional node-options)
   "Return Node export conditions from NODE-OPTIONS and ARGS."
   (let ((no-addons nil)
@@ -1518,6 +1602,7 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
          (child-node-options (getenv "NODE_OPTIONS"))
          (child-node-path (getenv "NODE_PATH"))
          (child-pythonpath (getenv "PYTHONPATH"))
+         (child-py-safe-path (getenv "PYTHONSAFEPATH"))
          (py-safe-path nil)
          (py-ignore-env nil)
          (interp-opts-done nil)
@@ -1544,6 +1629,7 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                     child-node-options nil
                     child-node-path nil
                     child-pythonpath nil
+                    child-py-safe-path nil
                     process-environment
                     (cl-remove-if (lambda (e) (string-prefix-p "HOME=" e))
                                   process-environment)))
@@ -1566,6 +1652,9 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                                   entries "PYTHONPATH" env-stage-clear)))
                   (setq child-pythonpath (cdr hit)))
                 (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
+                                  entries "PYTHONSAFEPATH" env-stage-clear)))
+                  (setq child-py-safe-path (cdr hit)))
+                (when-let* ((hit (lispm-desktop-kernel--env0-entries-lookup
                                   entries "HOME" env-stage-clear)))
                   (setq process-environment
                         (cons (concat "HOME=" (cdr hit)) process-environment)))))
@@ -1581,6 +1670,8 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                 (setq child-node-path nil))
                ((equal var "PYTHONPATH")
                 (setq child-pythonpath nil))
+               ((equal var "PYTHONSAFEPATH")
+                (setq child-py-safe-path nil))
                ((equal var "HOME")
                 (setq process-environment
                       (cl-remove-if (lambda (e) (string-prefix-p "HOME=" e))
@@ -1598,6 +1689,8 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                 (setq child-node-path (cdr pair)))
                ((equal (car pair) "PYTHONPATH")
                 (setq child-pythonpath (cdr pair)))
+               ((equal (car pair) "PYTHONSAFEPATH")
+                (setq child-py-safe-path (cdr pair)))
                ((equal (car pair) "HOME")
                 (setq process-environment
                       (cons (concat "HOME=" (cdr pair)) process-environment)))))
@@ -1616,6 +1709,10 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
             (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)
             emacs-cmd-dir default-directory))
     (when (equal interp-name "node")
+      (let ((eff (lispm-desktop-kernel--prescan-node-env-files
+                  rest default-directory child-node-options child-node-path)))
+        (setq child-node-options (car eff)
+              child-node-path (cdr eff)))
       (setq node-conditions
             (lispm-desktop-kernel--prescan-node-conditions rest child-node-options))
       (when-let* ((nopts (lispm-desktop-kernel--fingerprint-node-options
@@ -1699,6 +1796,10 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                (member arg '("-uPYTHONPATH" "--unset=PYTHONPATH")))
           (push "PYTHONPATH" env-stage-unsets)
           (push arg out))
+         ((and env-wrapper-p (not env-opts-done)
+               (member arg '("-uPYTHONSAFEPATH" "--unset=PYTHONSAFEPATH")))
+          (push "PYTHONSAFEPATH" env-stage-unsets)
+          (push arg out))
          ((and env-wrapper-p (not env-opts-done) (equal arg "--env0-from"))
           (push arg out)
           (when rest
@@ -1738,7 +1839,8 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
           (let* ((eq-pos (string-search "=" arg))
                  (k (substring arg 0 eq-pos))
                  (v (substring arg (1+ eq-pos))))
-            (when (member k '("PATH" "EMACSLOADPATH" "NODE_OPTIONS" "NODE_PATH" "PYTHONPATH" "HOME"))
+            (when (member k '("PATH" "EMACSLOADPATH" "NODE_OPTIONS" "NODE_PATH"
+                              "PYTHONPATH" "PYTHONSAFEPATH" "HOME"))
               (push (cons k v) env-stage-assigns)))
           (push (cons 'env-assign (secure-hash 'sha256 arg)) out))
          ;; Child command after `env' options/assignments (including after `--').
@@ -1770,6 +1872,10 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                         (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)
                         emacs-cmd-dir default-directory))
                 (when (equal canon "node")
+                  (let ((eff (lispm-desktop-kernel--prescan-node-env-files
+                              rest default-directory child-node-options child-node-path)))
+                    (setq child-node-options (car eff)
+                          child-node-path (cdr eff)))
                   (setq node-conditions
                         (lispm-desktop-kernel--prescan-node-conditions
                          rest child-node-options))
@@ -1879,7 +1985,11 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                      (mod (and mpos (substring arg (1+ mpos))))
                      (files (lispm-desktop-kernel--resolve-python-module
                              mod default-directory child-pythonpath
-                             py-safe-path py-ignore-env)))
+                             (or py-safe-path
+                                 (and (not py-ignore-env)
+                                      (stringp child-py-safe-path)
+                                      (> (length child-py-safe-path) 0)))
+                             py-ignore-env)))
                 (setq interp-script-seen t)
                 (push (if files
                           (cons arg (mapcar (lambda (f)
@@ -1953,7 +2063,11 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                    ((eq kind 'py-module)
                     (let ((files (lispm-desktop-kernel--resolve-python-module
                                   operand default-directory child-pythonpath
-                                  py-safe-path py-ignore-env)))
+                                  (or py-safe-path
+                                      (and (not py-ignore-env)
+                                           (stringp child-py-safe-path)
+                                           (> (length child-py-safe-path) 0)))
+                                  py-ignore-env)))
                       (setq interp-script-seen t)
                       (push (if files
                                 (cons operand (mapcar (lambda (f)
@@ -2007,9 +2121,17 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
                                   (lispm-desktop-kernel--resolve-local-path arg default-directory))
                                  ((string-match-p "/" arg)
                                   (lispm-desktop-kernel--resolve-local-path arg default-directory))
-                                 ((file-regular-p arg)
+                                 ((or (file-regular-p arg)
+                                      (and (member interp-name '("python" "python3"))
+                                           (file-directory-p arg)))
                                   (lispm-desktop-kernel--resolve-local-path arg default-directory))
-                                 (t (executable-find arg))))))
+                                 (t (executable-find arg)))))
+                 (resolved (if (and (member interp-name '("python" "python3"))
+                                    (stringp resolved)
+                                    (not (file-remote-p resolved))
+                                    (file-directory-p resolved))
+                               (expand-file-name "__main__.py" resolved)
+                             resolved)))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
                            (file-regular-p resolved)
@@ -2292,7 +2414,8 @@ Conservatively fingerprints both with and without `module-sync' when eligible."
 
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
-  (let* ((raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
+  (let* ((lispm-desktop-kernel--expand-env-cache (make-hash-table :test #'equal))
+         (raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
          (inherit-p (eq raw-pref 'inherit))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p program))
@@ -2744,7 +2867,8 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
   "Return current status of experimental Plan IR for Control Panels.
 Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
 `pending', `unconfirmed', `restart-needed', `active', or `off'."
-  (let* ((raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
+  (let* ((lispm-desktop-kernel--expand-env-cache (make-hash-table :test #'equal))
+         (raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
          (inherit-p (eq raw-pref 'inherit))
          (env-forced (lispm-desktop-kernel--env-experimental-plan-p))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
