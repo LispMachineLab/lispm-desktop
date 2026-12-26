@@ -378,7 +378,8 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
                 (not (lispm-kernel-live-p rt))))
        (or (and (fboundp 'lispm-kernel-pending-p)
                 (lispm-kernel-pending-p rt))
-           (and (eq rt lispm-desktop-kernel--plan-launched-rt)
+           (and (or (eq rt lispm-desktop-kernel--plan-launched-rt)
+                    (eq rt lispm-desktop-kernel--plan-unmanaged-rt))
                 (not (lispm-desktop-kernel--stderr-eof-p rt))))
        t))
 
@@ -1070,20 +1071,26 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
   "Resolve Emacs `-l'/`--load' OPERAND via `default-directory' and load paths."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
     (let* ((direct (expand-file-name operand))
-           (local-load-path
-            (cl-remove-if-not (lambda (d) (and (stringp d) (not (file-remote-p d))))
-                              load-path))
+           (default-emacs-lp
+            (cl-remove-if-not
+             (lambda (d)
+               (and (stringp d) (not (file-remote-p d))
+                    (or (and (boundp 'lisp-directory) (stringp lisp-directory)
+                             (file-in-directory-p d lisp-directory))
+                        (string-match-p "/site-lisp\\(?:/\\|\\'\\)" d))))
+             load-path))
            (has-env-lp (and (stringp env-load-path) (> (length env-load-path) 0)))
-           (env-parts (when has-env-lp (split-string env-load-path path-separator nil)))
-           (explicit-env-dirs
-            (cl-loop for d in env-parts
-                     when (and (not (string-empty-p d)) (not (file-remote-p d)))
-                       collect (expand-file-name d default-directory)))
-           (use-default-lp (or (not has-env-lp) (member "" env-parts)))
+           (env-dirs
+            (if has-env-lp
+                (cl-loop for d in (split-string env-load-path path-separator nil)
+                         if (string-empty-p d)
+                           append default-emacs-lp
+                         else unless (file-remote-p d)
+                           collect (expand-file-name d default-directory))
+              default-emacs-lp))
            (dirs (append (reverse (car load-path-pair))
-                         explicit-env-dirs
-                         (reverse (cdr load-path-pair))
-                         (when use-default-lp local-load-path))))
+                         env-dirs
+                         (reverse (cdr load-path-pair)))))
       (if (or (file-name-absolute-p operand)
               (and (file-regular-p direct) (file-readable-p direct)))
           (let ((base (if (and (file-regular-p direct) (file-readable-p direct))
@@ -2324,9 +2331,12 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
       (not (consp program))
       (and rt
            (fboundp 'lispm-kernel-runtime-process)
-           (let ((proc (lispm-kernel-runtime-process rt)))
-             (and (processp proc)
-                  (member "--experimental-plan" (process-command proc))
+           (let* ((proc (lispm-kernel-runtime-process rt))
+                  (pcmd (and (processp proc) (process-command proc))))
+             (and (consp pcmd)
+                  (or (lispm-desktop-kernel--command-forces-plan-p pcmd)
+                      (and (not (equal pcmd program))
+                           (equal (car (last pcmd)) "--experimental-plan")))
                   t)))))
 
 (defun lispm-desktop-kernel-experimental-plan-state ()
