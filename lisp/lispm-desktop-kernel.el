@@ -575,7 +575,7 @@ so itself."
             (push (substring arg 0 2) out)
             (push (concat "-" (substring arg 2)) rest))
            ((and (not opts-done)
-                 (member arg '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from")))
+                 (member arg '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from" "-L" "-U")))
             (push arg out)
             (when rest (push (pop rest) out)))
            ((or (and (not opts-done) (string-prefix-p "-" arg))
@@ -601,7 +601,7 @@ so itself."
            ((and (not opts-done) (equal arg "--"))
             (setq opts-done t))
            ((and (not opts-done)
-                 (member arg '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from")))
+                 (member arg '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from" "-L" "-U")))
             (pop rest))
            ((and (not opts-done) (string-prefix-p "-" arg))
             nil)
@@ -655,7 +655,7 @@ so itself."
                          ((and (not opts-done) (equal a "--"))
                           (setq opts-done t rest (cdr rest)))
                          ((and (not opts-done)
-                               (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from")))
+                               (member a '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from" "-L" "-U")))
                           (setq rest (cddr rest)))
                          ((and (not opts-done) (string-prefix-p "-" a))
                           (setq rest (cdr rest)))
@@ -688,6 +688,17 @@ so itself."
                    ((equal a "--") (setq forwarded tail))
                    ((or (eq kind 'inline) (eq kind 'script))
                     (pop tail)
+                    (setq forwarded tail))
+                   ((or (and (equal interp "fish")
+                             (lispm-desktop-kernel--short-opt-has-flag-p a '(?c) '()))
+                        (and (member interp '("python" "python3"))
+                             (lispm-desktop-kernel--short-opt-has-flag-p a '(?c ?m) '(?W ?X)))
+                        (and (member interp '("perl" "ruby"))
+                             (lispm-desktop-kernel--short-opt-has-flag-p a '(?e ?E) '(?I ?M ?m ?r)))
+                        (and (equal interp "node")
+                             (or (string-prefix-p "--eval=" a)
+                                 (string-prefix-p "--print=" a)
+                                 (lispm-desktop-kernel--short-opt-has-flag-p a '(?e ?p) '(?r ?C)))))
                     (setq forwarded tail))
                    ((memq kind '(value load chdir load-dir))
                     (pop tail))
@@ -850,7 +861,7 @@ so itself."
                (member arg '("-uPATH" "--unset=PATH")))
           (setq child-exec-path '("/usr/bin" "/bin"))
           (push arg out))
-         ((and env-wrapper-p (not env-opts-done) (member arg '("-a" "--argv0" "--env0-from")))
+         ((and env-wrapper-p (not env-opts-done) (member arg '("-a" "--argv0" "--env0-from" "-L" "-U")))
           (push arg out)
           (when rest (push (pop rest) out)))
          ((and env-wrapper-p (not env-opts-done) (stringp arg)
@@ -1235,7 +1246,7 @@ so itself."
 
 (defun lispm-desktop-kernel--env-opt-takes-arg-p (tok)
   "Return non-nil when `env' option TOK consumes the following argument."
-  (or (member tok '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from"))
+  (or (member tok '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from" "-L" "-U"))
       (and (string-prefix-p "-" tok)
            (not (string-prefix-p "--" tok))
            (> (length tok) 1)
@@ -1244,7 +1255,7 @@ so itself."
                (let ((ch (aref tok k)))
                  (cond
                   ((memq ch '(?i ?v ?0)) (setq k (1+ k)))
-                  ((and (= k (1- n)) (memq ch '(?u ?C ?P ?a)))
+                  ((and (= k (1- n)) (memq ch '(?u ?C ?P ?a ?L ?U)))
                    (setq takes-arg t k n))
                   (t (setq k n)))))
              takes-arg))))
@@ -1270,12 +1281,14 @@ so itself."
 Preserves `${VAR}' literally; returns `(SPLICED-SPEC STATUS OPTS-DONE NEED-OP)'."
   (let ((raw (substring spec raw-start raw-end)))
     (cond
-     ;; Quoted nested spec: splice inside quotes only when free of backslash escapes.
+     ;; Quoted nested spec: splice inside quotes only when free of escapes and outer `${VAR}'.
      ((and (>= (length raw) 2)
            (memq (aref raw 0) '(?' ?\"))
            (eq (aref raw (1- (length raw))) (aref raw 0)))
       (let ((inner (substring raw 1 (1- (length raw)))))
-        (if (string-match-p "\\\\" inner)
+        (if (or (string-match-p "\\\\" inner)
+                (and (eq (aref raw 0) ?\")
+                     (string-match-p "\\${[A-Za-z_][A-Za-z0-9_]*}" inner)))
             (list spec 'nested-s opts-done nil)
           (let ((sub (lispm-desktop-kernel--splice-env-s-plan inner opts-done nil (1+ depth))))
             (if (eq (nth 1 sub) t)
@@ -1456,9 +1469,9 @@ Return `(PROGRAM . INJECTED-P)'.  Leaves nested `-S' commands untouched so
          (supported (and (lispm-desktop-kernel-experimental-plan-supported-p)
                          (not rejected)))
          (effective (and want supported t))
-         (inline-launcher (and effective
-                               (not inheriting)
-                               (lispm-desktop-kernel--opaque-inline-launcher-p program)))
+         (opaque-wrapper (and effective
+                              (lispm-desktop-kernel--opaque-inline-launcher-p program)))
+         (inline-launcher (and opaque-wrapper (not inheriting)))
          (env-inline (and inline-launcher (consp program) (stringp (car program))
                           (equal (file-name-nondirectory (car program)) "env")))
          (env-res (and env-inline (lispm-desktop-kernel--inject-env-plan program)))
@@ -1475,10 +1488,10 @@ Return `(PROGRAM . INJECTED-P)'.  Leaves nested `-S' commands untouched so
                            (append program '("--experimental-plan")))
                           (t program))))
     (lispm-desktop-kernel--mark-launch
-     program (and effective (not inline-launcher) t) cmd-forced inline-launcher)
+     program (and effective (not opaque-wrapper) t) cmd-forced opaque-wrapper)
     (let* ((lispm-kernel-experimental-plan
             (if inheriting
-                (and effective (not cmd-forced) t)
+                (and effective t)
               (and effective (not cmd-forced) (not inline-launcher) (not (consp program)) t)))
            (process-environment
             (if (and inline-launcher (not env-injected))
@@ -1668,7 +1681,7 @@ modes off."
               (when (equal (pop rest) "LISPM_KERNEL_EXPERIMENTAL_PLAN")
                 (setq override-seen t override-val nil)))
              ((and (not opts-done)
-                   (member arg '("-C" "-P" "-a" "--chdir" "--argv0" "--env0-from")))
+                   (member arg '("-C" "-P" "-a" "--chdir" "--argv0" "--env0-from" "-L" "-U")))
               (pop rest))
              ((and (not opts-done)
                    (member arg '("-uLISPM_KERNEL_EXPERIMENTAL_PLAN"
