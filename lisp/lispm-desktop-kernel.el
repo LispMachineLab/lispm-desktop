@@ -377,9 +377,13 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
                               (lispm-kernel-runtime-exited runtime))
                          (and (fboundp 'lispm-kernel-live-p)
                               (not (lispm-kernel-live-p runtime)))))
-             (pending-work (and exited
-                                (fboundp 'lispm-kernel-pending-p)
-                                (lispm-kernel-pending-p runtime)))
+             (stderr-pending (and exited
+                                  (eq runtime lispm-desktop-kernel--plan-launched-rt)
+                                  (not (lispm-desktop-kernel--stderr-eof-p runtime))))
+             (pending-work (or (and exited
+                                    (fboundp 'lispm-kernel-pending-p)
+                                    (lispm-kernel-pending-p runtime))
+                               stderr-pending))
              (state (cond
                      ((and exited (not pending-work)) 'exited)
                      (exited 'draining)
@@ -636,8 +640,16 @@ so itself."
          (t (setq tail nil)))))
     result))
 
+(defun lispm-desktop-kernel--direct-kernel-basename-p (base)
+  "Return non-nil when executable basename BASE is a direct `lispm-kernel' binary."
+  (and (stringp base)
+       (string-match-p
+        "\\`lispm-kernel\\(?:-\\(?:arm64\\|aarch64\\|x86_64\\|amd64\\)-\\(?:[a-z0-9_]+-\\)?\\(?:darwin\\|linux\\|windows\\)\\(?:-[a-z0-9_]+\\)?\\)?\\(?:\\.exe\\)?\\'"
+        base)
+       t))
+
 (defun lispm-desktop-kernel--command-forces-plan-p (&optional program)
-  "Return non-nil when launch command PROGRAM passes `--experimental-plan'."
+  "Return non-nil when direct kernel command PROGRAM passes `--experimental-plan'."
   (let ((raw (or program (bound-and-true-p lispm-kernel-desktop-program))))
     (when (consp raw)
       (let* ((prog (car raw))
@@ -667,48 +679,10 @@ so itself."
              (cbase (and (consp child-cmd) (stringp (car child-cmd))
                          (file-name-nondirectory (car child-cmd))))
              (cargs (and (consp child-cmd) (cdr child-cmd))))
-        (let ((interp (lispm-desktop-kernel--canonical-interpreter cbase)))
-          (cond
-           ((member interp '("sh" "bash" "zsh" "dash" "ash" "ksh"))
-            ;; Positional args to inline `-c' shell code are opaque; do not assume forwarding.
-            (unless (lispm-desktop-kernel--shell-inline-tail cargs)
-              (and (member "--experimental-plan" cargs) t)))
-           (interp
-            ;; Skip interpreter options and their value operands before inspecting forwarded args.
-            (let ((tail cargs)
-                  (forwarded nil))
-              (while (and tail (null forwarded))
-                (let* ((a (pop tail))
-                       (kind (and (stringp a)
-                                  (lispm-desktop-kernel--interp-option-kind interp a))))
-                  (cond
-                   ((not (stringp a)) (setq tail nil))
-                   ((equal a "--") (setq forwarded tail))
-                   ((eq kind 'script)
-                    (pop tail)
-                    (setq forwarded tail))
-                   ((or (eq kind 'inline)
-                        (and (equal interp "fish")
-                             (lispm-desktop-kernel--short-opt-has-flag-p a '(?c) '()))
-                        (and (member interp '("python" "python3"))
-                             (lispm-desktop-kernel--short-opt-has-flag-p a '(?c ?m) '(?W ?X)))
-                        (and (equal interp "perl")
-                             (lispm-desktop-kernel--short-opt-has-flag-p a '(?e ?E) '(?I ?M ?m ?r)))
-                        (and (equal interp "ruby")
-                             (lispm-desktop-kernel--short-opt-has-flag-p a '(?e) '(?I ?r ?E)))
-                        (and (equal interp "node")
-                             (or (string-prefix-p "--eval=" a)
-                                 (string-prefix-p "--print=" a)
-                                 (lispm-desktop-kernel--short-opt-has-flag-p a '(?e ?p) '(?r ?C)))))
-                    ;; Positional args to inline interpreter code are opaque; do not assume forwarding.
-                    (setq tail nil forwarded nil))
-                   ((memq kind '(value load chdir load-dir))
-                    (pop tail))
-                   ((string-prefix-p "-" a) nil)
-                   (t (setq forwarded tail)))))
-              (and (member "--experimental-plan" forwarded) t)))
-           (t
-            (and (member "--experimental-plan" cargs) t))))))))
+        ;; Only direct `lispm-kernel' invocations (optionally under `env') confirm flag forwarding.
+        (and (lispm-desktop-kernel--direct-kernel-basename-p cbase)
+             (member "--experimental-plan" cargs)
+             t)))))
 
 (defconst lispm-desktop-kernel--interpreters
   '("sh" "bash" "zsh" "dash" "ash" "ksh" "fish" "python" "python3" "sbcl" "emacs" "perl" "ruby" "node")
@@ -1177,8 +1151,7 @@ so itself."
                 ((and (consp program) (stringp (car program))) (car program))
                 ((stringp program) program))))
       (and (stringp exe)
-           (not (string-match-p
-                 "\\`lispm-kernel\\(?:-\\(?:arm64\\|aarch64\\|x86_64\\|amd64\\)-\\(?:[a-z0-9_]+-\\)?\\(?:darwin\\|linux\\|windows\\)\\(?:-[a-z0-9_]+\\)?\\)?\\(?:\\.exe\\)?\\'"
+           (not (lispm-desktop-kernel--direct-kernel-basename-p
                  (file-name-nondirectory exe)))))))
 
 (defun lispm-desktop-kernel--cached-rejection-still-matches-p (program)
@@ -1254,242 +1227,9 @@ so itself."
         (lispm-desktop-kernel--client-plan-value)
       (and val t))))
 
-(defun lispm-desktop-kernel--env-opt-takes-arg-p (tok)
-  "Return non-nil when `env' option TOK consumes the following argument."
-  (or (member tok '("-u" "--unset" "-C" "--chdir" "-P" "-a" "--argv0" "--env0-from" "-L" "-U"))
-      (and (string-prefix-p "-" tok)
-           (not (string-prefix-p "--" tok))
-           (> (length tok) 1)
-           (let ((k 1) (n (length tok)) (takes-arg nil))
-             (while (< k n)
-               (let ((ch (aref tok k)))
-                 (cond
-                  ((memq ch '(?i ?v ?0)) (setq k (1+ k)))
-                  ((and (= k (1- n)) (memq ch '(?u ?C ?P ?a ?L ?U)))
-                   (setq takes-arg t k n))
-                  (t (setq k n)))))
-             takes-arg))))
-
-(defun lispm-desktop-kernel--env-token-is-split-p (tok)
-  "Return non-nil when `env' option TOK invokes `-S' or `--split-string'."
-  (or (member tok '("-S" "--split-string"))
-      (string-prefix-p "--split-string=" tok)
-      (and (string-prefix-p "-" tok)
-           (not (string-prefix-p "--" tok))
-           (> (length tok) 1)
-           (let ((k 1) (n (length tok)) (hit nil))
-             (while (< k n)
-               (let ((ch (aref tok k)))
-                 (cond
-                  ((memq ch '(?i ?v ?0)) (setq k (1+ k)))
-                  ((eq ch ?S) (setq hit t k n))
-                  (t (setq k n)))))
-             hit))))
-
-(defun lispm-desktop-kernel--splice-nested-raw (spec raw-start raw-end opts-done depth)
-  "Splice Plan IR env into nested `-S' raw slice [RAW-START, RAW-END) of SPEC.
-Preserves `${VAR}' literally; returns `(SPLICED-SPEC STATUS OPTS-DONE NEED-OP)'."
-  (let ((raw (substring spec raw-start raw-end)))
-    (cond
-     ;; Quoted nested spec: splice inside quotes without expanding `${VAR}' into argv.
-     ((and (>= (length raw) 2)
-           (memq (aref raw 0) '(?' ?\"))
-           (eq (aref raw (1- (length raw))) (aref raw 0)))
-      (let ((inner (substring raw 1 (1- (length raw)))))
-        (cond
-         ((string-match-p "\\\\" inner)
-          (list spec 'nested-s opts-done nil))
-         ((and (eq (aref raw 0) ?\")
-               (string-match-p "\\${[A-Za-z_][A-Za-z0-9_]*}" inner))
-          ;; Inspect expanded first token without materializing it: safe to prepend only when it is a command.
-          (let* ((exp (lispm-desktop-kernel--tokenize-env-s inner))
-                 (first-tok (car exp)))
-            (if (and (stringp first-tok)
-                     (> (length first-tok) 0)
-                     (or opts-done (not (string-prefix-p "-" first-tok)))
-                     (not (string-match-p "=" first-tok)))
-                (list (concat (substring spec 0 (1+ raw-start))
-                              "LISPM_KERNEL_EXPERIMENTAL_PLAN=1 "
-                              inner
-                              (substring spec (1- raw-end)))
-                      t opts-done nil)
-              (list spec 'nested-s opts-done nil))))
-         (t
-          (let ((sub (lispm-desktop-kernel--splice-env-s-plan inner opts-done nil (1+ depth))))
-            (if (eq (nth 1 sub) t)
-                (list (concat (substring spec 0 (1+ raw-start))
-                              (nth 0 sub)
-                              (substring spec (1- raw-end)))
-                      t (nth 2 sub) (nth 3 sub))
-              (list spec (nth 1 sub) (nth 2 sub) (nth 3 sub))))))))
-     ;; Unquoted nested spec containing `${...}': never materialize env vars in argv.
-     ((string-match-p "\\${[A-Za-z_][A-Za-z0-9_]*}" raw)
-      (list spec 'nested-s opts-done nil))
-     ;; Unquoted nested spec without single quotes or backslashes: splice raw text and quote it.
-     ((and (not (string-match-p "'" raw))
-           (not (string-match-p "\\\\" raw)))
-      (let ((sub (lispm-desktop-kernel--splice-env-s-plan raw opts-done nil (1+ depth))))
-        (if (eq (nth 1 sub) t)
-            (list (concat (substring spec 0 raw-start)
-                          "'" (nth 0 sub) "'"
-                          (substring spec raw-end))
-                  t (nth 2 sub) (nth 3 sub))
-          (list spec (nth 1 sub) (nth 2 sub) (nth 3 sub)))))
-     (t (list spec 'nested-s opts-done nil)))))
-
-(defun lispm-desktop-kernel--splice-env-s-plan (spec opts-done need-operand &optional depth)
-  "Splice Plan IR env into `env -S' SPEC; return (SPEC STATUS OPTS-DONE NEED-OP)."
-  (let ((spans (lispm-desktop-kernel--tokenize-env-s-spans spec))
-        (d (or depth 0))
-        (insert-pos nil)
-        (spliced-spec nil)
-        (nested-s nil))
-    (while (and spans (null insert-pos) (null spliced-spec) (not nested-s))
-      (let* ((entry (pop spans))
-             (pos (car entry))
-             (end (cadr entry))
-             (tok (cddr entry)))
-        (cond
-         (need-operand
-          (setq need-operand nil))
-         ((and (not opts-done) (equal tok "--"))
-          (setq opts-done t))
-         ((and (not opts-done) (lispm-desktop-kernel--env-token-is-split-p tok))
-          (if (< d 8)
-              (let ((raw-tok (substring spec pos end)))
-                (cond
-                 ((and (member tok '("-S" "--split-string")) spans)
-                  (let* ((nxt (pop spans))
-                         (res (lispm-desktop-kernel--splice-nested-raw
-                               spec (car nxt) (cadr nxt) opts-done d)))
-                    (pcase (nth 1 res)
-                      ('t (setq spliced-spec (nth 0 res)))
-                      ('nested-s (setq nested-s t))
-                      (_ (setq opts-done (nth 2 res) need-operand (nth 3 res))))))
-                 ((string-prefix-p "--split-string=" raw-tok)
-                  (let ((res (lispm-desktop-kernel--splice-nested-raw
-                              spec (+ pos (length "--split-string=")) end opts-done d)))
-                    (pcase (nth 1 res)
-                      ('t (setq spliced-spec (nth 0 res)))
-                      ('nested-s (setq nested-s t))
-                      (_ (setq opts-done (nth 2 res) need-operand (nth 3 res))))))
-                 ((string-match "\\`-[iv0]*S" raw-tok)
-                  (let* ((plen (match-end 0))
-                         (res (cond
-                               ((< (+ pos plen) end)
-                                (lispm-desktop-kernel--splice-nested-raw
-                                 spec (+ pos plen) end opts-done d))
-                               (spans
-                                (let ((nxt (pop spans)))
-                                  (lispm-desktop-kernel--splice-nested-raw
-                                   spec (car nxt) (cadr nxt) opts-done d)))
-                               (t (list spec 'nested-s opts-done nil)))))
-                    (pcase (nth 1 res)
-                      ('t (setq spliced-spec (nth 0 res)))
-                      ('nested-s (setq nested-s t))
-                      (_ (setq opts-done (nth 2 res) need-operand (nth 3 res))))))
-                 (t (setq nested-s t))))
-            (setq nested-s t)))
-         ((and (not opts-done) (lispm-desktop-kernel--env-opt-takes-arg-p tok))
-          (setq need-operand t))
-         ((and (not opts-done) (string-prefix-p "-" tok))
-          nil)
-         ((string-match-p "=" tok)
-          nil)
-         (t
-          (setq insert-pos pos)))))
-    (cond
-     (spliced-spec
-      (list spliced-spec t opts-done nil))
-     (nested-s
-      (list spec 'nested-s opts-done need-operand))
-     (insert-pos
-      (list (concat (substring spec 0 insert-pos)
-                    "LISPM_KERNEL_EXPERIMENTAL_PLAN=1 "
-                    (substring spec insert-pos))
-            t opts-done nil))
-     (t
-      (list spec nil opts-done need-operand)))))
-
-(defun lispm-desktop-kernel--inject-env-plan (program)
-  "Inject `LISPM_KERNEL_EXPERIMENTAL_PLAN=1' after `env' options in raw PROGRAM.
-Return `(PROGRAM . INJECTED-P)'.  Leaves nested `-S' commands untouched so
-`${VAR}' substitutions are never expanded into argv."
-  (let ((rest (copy-sequence (cdr program)))
-        (opts-done nil)
-        (need-operand nil)
-        (inserted nil)
-        (nested-s nil)
-        (out (list (car program))))
-    (while (and rest (not nested-s))
-      (let ((a (pop rest)))
-        (cond
-         (inserted
-          (push a out))
-         (need-operand
-          (setq need-operand nil)
-          (push a out))
-         ((not (stringp a))
-          (push "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" out)
-          (setq inserted t)
-          (push a out))
-         ((and (not opts-done)
-               (string-prefix-p "-" a)
-               (not (string-prefix-p "--" a))
-               (> (length a) 2)
-               (memq (aref a 1) '(?i ?v ?0)))
-          (push (substring a 0 2) out)
-          (push (concat "-" (substring a 2)) rest))
-         ((and (not opts-done) (member a '("-S" "--split-string")) rest (stringp (car rest)))
-          (let ((res (lispm-desktop-kernel--splice-env-s-plan (pop rest) opts-done need-operand)))
-            (if (eq (nth 1 res) 'nested-s)
-                (setq nested-s t)
-              (push a out)
-              (push (nth 0 res) out)
-              (when (nth 1 res) (setq inserted t))
-              (setq opts-done (nth 2 res)
-                    need-operand (nth 3 res)))))
-         ((and (not opts-done) (string-prefix-p "-S" a) (> (length a) 2))
-          (let ((res (lispm-desktop-kernel--splice-env-s-plan (substring a 2) opts-done need-operand)))
-            (if (eq (nth 1 res) 'nested-s)
-                (setq nested-s t)
-              (push (concat "-S" (nth 0 res)) out)
-              (when (nth 1 res) (setq inserted t))
-              (setq opts-done (nth 2 res)
-                    need-operand (nth 3 res)))))
-         ((and (not opts-done) (string-prefix-p "--split-string=" a))
-          (let ((res (lispm-desktop-kernel--splice-env-s-plan
-                      (substring a (length "--split-string=")) opts-done need-operand)))
-            (if (eq (nth 1 res) 'nested-s)
-                (setq nested-s t)
-              (push (concat "--split-string=" (nth 0 res)) out)
-              (when (nth 1 res) (setq inserted t))
-              (setq opts-done (nth 2 res)
-                    need-operand (nth 3 res)))))
-         ((and (not opts-done) (equal a "--"))
-          (setq opts-done t)
-          (push a out))
-         ((and (not opts-done) (lispm-desktop-kernel--env-opt-takes-arg-p a))
-          (push a out)
-          (if rest
-              (push (pop rest) out)
-            (setq need-operand t)))
-         ((and (not opts-done) (string-prefix-p "-" a))
-          (push a out))
-         ((string-match-p "=" a)
-          (push a out))
-         (t
-          (push "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" out)
-          (setq inserted t)
-          (push a out)))))
-    (if (and inserted (not nested-s))
-        (cons (nreverse out) t)
-      (cons program nil))))
-
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
   "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
-  (let* ((inheriting (eq (default-value 'lispm-desktop-kernel-experimental-plan) 'inherit))
-         (want (lispm-desktop-kernel-experimental-plan-effective-p))
+  (let* ((want (lispm-desktop-kernel-experimental-plan-effective-p))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p program))
          (env-forced (lispm-desktop-kernel--env-experimental-plan-p program))
          (rejected (lispm-desktop-kernel--plan-rejected-p program))
@@ -1497,34 +1237,11 @@ Return `(PROGRAM . INJECTED-P)'.  Leaves nested `-S' commands untouched so
                          (not rejected)))
          (effective (and want supported t))
          (opaque-wrapper (and effective
-                              (lispm-desktop-kernel--opaque-inline-launcher-p program)))
-         (inline-launcher (and opaque-wrapper (not inheriting)))
-         (env-inline (and inline-launcher (consp program) (stringp (car program))
-                          (equal (file-name-nondirectory (car program)) "env")))
-         (env-res (and env-inline (lispm-desktop-kernel--inject-env-plan program)))
-         (env-injected (and env-res (cdr env-res)))
-         ;; For explicit wrapper launchers, enable via env only; in inherit mode preserve client launch.
-         (launch-program (cond
-                          (inheriting program)
-                          (env-injected (car env-res))
-                          ((and effective
-                                (not cmd-forced)
-                                (not inline-launcher)
-                                (consp program)
-                                (cl-every #'stringp program))
-                           (append program '("--experimental-plan")))
-                          (t program))))
+                              (lispm-desktop-kernel--opaque-inline-launcher-p program))))
     (lispm-desktop-kernel--mark-launch
      program (and effective (not opaque-wrapper) t) cmd-forced opaque-wrapper)
-    (let* ((lispm-kernel-experimental-plan
-            (if inheriting
-                (and effective t)
-              (and effective (not cmd-forced) (not inline-launcher) (not (consp program)) t)))
-           (process-environment
-            (if (and inline-launcher (not env-injected))
-                (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)
-              process-environment))
-           (rt (funcall orig launch-program)))
+    (let* ((lispm-kernel-experimental-plan (and effective t))
+           (rt (funcall orig program)))
       (when (and rejected (not effective)
                  (fboundp 'lispm-kernel-runtime-p) (lispm-kernel-runtime-p rt))
         (setq lispm-desktop-kernel--plan-rejected-retried t))
@@ -1757,7 +1474,9 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
            (< (- (float-time) started-at) 10.0))
       'pending)
      ((and live (null hello)) 'unconfirmed)
-     ((and (or want env-forced rt-has-plan) (not client-ok)) 'unsupported)
+     ((and (or want env-forced rt-has-plan (lispm-desktop-kernel--client-plan-value))
+           (not client-ok))
+      'unsupported)
      ((and (or want env-forced cmd-forced) rejected (not rt-has-plan)) 'unsupported-program)
      ((and env-forced hello (not rt-has-plan))
       (if (and (eq rt lispm-desktop-kernel--plan-launched-rt)
