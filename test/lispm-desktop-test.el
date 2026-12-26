@@ -2044,6 +2044,7 @@ and invalidates cached rejections when the executable or argv changes."
           (set-process-sentinel fake-stderr (lambda (p e) (funcall stderr-sentinel p e)))
           (cl-letf (((symbol-function 'lispm-desktop-kernel--on-p) (lambda () t))
                     ((symbol-function 'lispm-desktop-kernel--schedule-settings-refresh) #'ignore)
+                    ((symbol-function 'lispm-desktop-kernel--client-plan-api-p) (lambda () t))
                     ((symbol-function 'lispm-desktop-kernel-experimental-plan-supported-p)
                      (lambda (&optional program)
                        (or (not (lispm-desktop-kernel--opaque-inline-launcher-p

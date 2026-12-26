@@ -856,6 +856,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
 (defun lispm-desktop-kernel--fingerprint-args (prog args)
   "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
   (let* ((default-directory (expand-file-name "~/"))
+         (process-environment (copy-sequence process-environment))
          (prog-base (and (stringp prog) (file-name-nondirectory prog)))
          (direct-kernel-p (lispm-desktop-kernel--direct-kernel-basename-p prog-base))
          (interp-name (lispm-desktop-kernel--canonical-interpreter prog-base))
@@ -914,7 +915,9 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                 (lispm-desktop-kernel--split-literal-path (substring arg 2))))
          ((and env-wrapper-p (not env-opts-done) (member arg '("-i" "-" "--ignore-environment")))
           (setq child-exec-path '("/usr/bin" "/bin")
-                child-emacs-load-path nil)
+                child-emacs-load-path nil
+                process-environment
+                (cl-remove-if (lambda (e) (string-prefix-p "HOME=" e)) process-environment))
           (push arg out))
          ((and env-wrapper-p (not env-opts-done) (member arg '("-u" "--unset")))
           (push arg out)
@@ -925,7 +928,11 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                ((equal var "PATH")
                 (setq child-exec-path '("/usr/bin" "/bin")))
                ((equal var "EMACSLOADPATH")
-                (setq child-emacs-load-path nil))))))
+                (setq child-emacs-load-path nil))
+               ((equal var "HOME")
+                (setq process-environment
+                      (cl-remove-if (lambda (e) (string-prefix-p "HOME=" e))
+                                    process-environment)))))))
          ((and env-wrapper-p (not env-opts-done)
                (member arg '("-uPATH" "--unset=PATH")))
           (setq child-exec-path '("/usr/bin" "/bin"))
@@ -933,6 +940,11 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
          ((and env-wrapper-p (not env-opts-done)
                (member arg '("-uEMACSLOADPATH" "--unset=EMACSLOADPATH")))
           (setq child-emacs-load-path nil)
+          (push arg out))
+         ((and env-wrapper-p (not env-opts-done)
+               (member arg '("-uHOME" "--unset=HOME")))
+          (setq process-environment
+                (cl-remove-if (lambda (e) (string-prefix-p "HOME=" e)) process-environment))
           (push arg out))
          ((and env-wrapper-p (not env-opts-done) (member arg '("-a" "--argv0" "--env0-from" "-L" "-U")))
           (push arg out)
@@ -948,7 +960,9 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             (setq child-exec-path
                   (lispm-desktop-kernel--split-literal-path (substring arg 5))))
            ((string-prefix-p "EMACSLOADPATH=" arg)
-            (setq child-emacs-load-path (substring arg (length "EMACSLOADPATH=")))))
+            (setq child-emacs-load-path (substring arg (length "EMACSLOADPATH="))))
+           ((string-prefix-p "HOME=" arg)
+            (setq process-environment (cons arg process-environment))))
           (push (cons 'env-assign (secure-hash 'sha256 arg)) out))
          ;; Child command after `env' options/assignments (including after `--').
          ((and env-wrapper-p (not env-cmd-seen) (stringp arg) (> (length arg) 0)
@@ -1610,9 +1624,10 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (api-ok (lispm-desktop-kernel--client-plan-api-p))
          (client-ok (lispm-desktop-kernel-experimental-plan-supported-p))
+         (launch-ok (if (eq raw-pref 'inherit) api-ok client-ok))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p))
          (rejected (and (or want env-forced cmd-forced)
-                        (or client-ok cmd-forced)
+                        (or launch-ok cmd-forced)
                         (lispm-desktop-kernel--plan-rejected-p)))
          (rt (and lispm-desktop-kernel
                   (lispm-desktop-kernel--on-p)
