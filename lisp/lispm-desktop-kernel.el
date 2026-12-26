@@ -670,11 +670,9 @@ so itself."
         (let ((interp (lispm-desktop-kernel--canonical-interpreter cbase)))
           (cond
            ((member interp '("sh" "bash" "zsh" "dash" "ash" "ksh"))
-            ;; For POSIX shell `-c CODE ARG0 ...', ARG0 is `$0' rather than a forwarded kernel arg.
-            (let ((inline (lispm-desktop-kernel--shell-inline-tail cargs)))
-              (and (member "--experimental-plan"
-                           (if inline (cddr (cdr inline)) cargs))
-                   t)))
+            ;; Positional args to inline `-c' shell code are opaque; do not assume forwarding.
+            (unless (lispm-desktop-kernel--shell-inline-tail cargs)
+              (and (member "--experimental-plan" cargs) t)))
            (interp
             ;; Skip interpreter options and their value operands before inspecting forwarded args.
             (let ((tail cargs)
@@ -868,10 +866,11 @@ so itself."
                (string-prefix-p "-a" arg) (> (length arg) 2))
           (push arg out))
          ;; Assignments stay valid after `--' until the first non-assignment command.
+         ;; Hash expanded assignments so env secrets are never retained in launch identities.
          ((and env-wrapper-p (not env-cmd-seen) (stringp arg) (string-match-p "=" arg))
           (when (string-prefix-p "PATH=" arg)
             (setq child-exec-path (parse-colon-path (substring arg 5))))
-          (push arg out))
+          (push (cons 'env-assign (secure-hash 'sha256 arg)) out))
          ;; Child command after `env' options/assignments (including after `--').
          ((and env-wrapper-p (not env-cmd-seen) (stringp arg) (> (length arg) 0)
                (not (string-match-p "=" arg))
@@ -1300,8 +1299,9 @@ Preserves `${VAR}' literally; returns `(SPLICED-SPEC STATUS OPTS-DONE NEED-OP)'.
      ;; Unquoted nested spec containing `${...}': never materialize env vars in argv.
      ((string-match-p "\\${[A-Za-z_][A-Za-z0-9_]*}" raw)
       (list spec 'nested-s opts-done nil))
-     ;; Unquoted nested spec without single quotes: splice raw text and quote it.
-     ((not (string-match-p "'" raw))
+     ;; Unquoted nested spec without single quotes or backslashes: splice raw text and quote it.
+     ((and (not (string-match-p "'" raw))
+           (not (string-match-p "\\\\" raw)))
       (let ((sub (lispm-desktop-kernel--splice-env-s-plan raw opts-done nil (1+ depth))))
         (if (eq (nth 1 sub) t)
             (list (concat (substring spec 0 raw-start)
@@ -1516,16 +1516,13 @@ Return `(PROGRAM . INJECTED-P)'.  Leaves nested `-S' commands untouched so
             lispm-desktop-kernel--plan-launched-stderr ""))))
 
 (defun lispm-desktop-kernel--install-start-hook ()
-  "Install Desktop's managed launch wrapper via public hook or fallback advice."
-  (add-hook 'lispm-kernel-program-obtained-functions
-            #'lispm-desktop-kernel--on-program-obtained)
-  (cond
-   ((boundp 'lispm-kernel-desktop-start-function)
+  "Install Desktop's managed launch wrapper via public hook on capable clients."
+  (when (and (lispm-desktop-kernel-experimental-plan-supported-p)
+             (boundp 'lispm-kernel-desktop-start-function))
+    (add-hook 'lispm-kernel-program-obtained-functions
+              #'lispm-desktop-kernel--on-program-obtained)
     (add-function :around lispm-kernel-desktop-start-function
-                  #'lispm-desktop-kernel--around-start-runtime))
-   ((fboundp 'lispm-kernel-desktop--start-runtime)
-    (advice-add 'lispm-kernel-desktop--start-runtime :around
-                #'lispm-desktop-kernel--around-start-runtime))))
+                  #'lispm-desktop-kernel--around-start-runtime)))
 
 (defun lispm-desktop-kernel--remove-start-hook ()
   "Remove Desktop's managed launch wrapper."
@@ -1533,10 +1530,7 @@ Return `(PROGRAM . INJECTED-P)'.  Leaves nested `-S' commands untouched so
                #'lispm-desktop-kernel--on-program-obtained)
   (when (boundp 'lispm-kernel-desktop-start-function)
     (remove-function lispm-kernel-desktop-start-function
-                     #'lispm-desktop-kernel--around-start-runtime))
-  (when (fboundp 'lispm-kernel-desktop--start-runtime)
-    (advice-remove 'lispm-kernel-desktop--start-runtime
-                   #'lispm-desktop-kernel--around-start-runtime)))
+                     #'lispm-desktop-kernel--around-start-runtime)))
 
 (defun lispm-desktop-kernel--turn-on ()
   "Turn on the kernel's mode reading the agents' sessions, which gets the
