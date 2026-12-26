@@ -1067,30 +1067,29 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
               (push expanded (cdr load-path-pair))
             (push expanded (car load-path-pair))))))))
 
-(defun lispm-desktop-kernel--resolve-emacs-load (operand load-path-pair &optional env-load-path)
+(defun lispm-desktop-kernel--emacs-no-site-lisp-p (args)
+  "Return non-nil when Emacs ARGS disables site-lisp (e.g. `-Q')."
+  (let ((tail args)
+        (found nil))
+    (while (and tail (not found))
+      (let ((a (pop tail)))
+        (cond
+         ((not (stringp a)) (setq tail nil))
+         ((equal a "--") (setq tail nil))
+         ((member a '("-Q" "--quick" "-quick" "--no-site-lisp" "-no-site-lisp" "-nsl"))
+          (setq found t))
+         ((member a '("-L" "--directory" "-directory" "-l" "--load" "-load"
+                      "--chdir" "-chdir" "--script" "-script" "-x" "--eval" "-eval"
+                      "-f" "--funcall" "-funcall"))
+          (pop tail)))))
+    found))
+
+(defun lispm-desktop-kernel--resolve-emacs-load (operand load-path-pair
+                                                         &optional env-load-path
+                                                         no-site-lisp default-lp-box)
   "Resolve Emacs `-l'/`--load' OPERAND via `default-directory' and load paths."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
-    (let* ((direct (expand-file-name operand))
-           (default-emacs-lp
-            (cl-remove-if-not
-             (lambda (d)
-               (and (stringp d) (not (file-remote-p d))
-                    (or (and (boundp 'lisp-directory) (stringp lisp-directory)
-                             (file-in-directory-p d lisp-directory))
-                        (string-match-p "/site-lisp\\(?:/\\|\\'\\)" d))))
-             load-path))
-           (has-env-lp (and (stringp env-load-path) (> (length env-load-path) 0)))
-           (env-dirs
-            (if has-env-lp
-                (cl-loop for d in (split-string env-load-path path-separator nil)
-                         if (string-empty-p d)
-                           append default-emacs-lp
-                         else unless (file-remote-p d)
-                           collect (expand-file-name d default-directory))
-              default-emacs-lp))
-           (dirs (append (reverse (car load-path-pair))
-                         env-dirs
-                         (reverse (cdr load-path-pair)))))
+    (let ((direct (expand-file-name operand)))
       (if (or (file-name-absolute-p operand)
               (and (file-regular-p direct) (file-readable-p direct)))
           (let ((base (if (and (file-regular-p direct) (file-readable-p direct))
@@ -1100,13 +1099,42 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                        (let ((cand (concat base suffix)))
                          (and (file-regular-p cand) (file-readable-p cand) cand)))
                      '(".elc" ".elc.gz" ".el" ".el.gz" "")))
-        (cl-loop for dir in dirs
-                 for hit = (cl-some
-                            (lambda (suffix)
-                              (let ((cand (expand-file-name (concat operand suffix) dir)))
-                                (and (file-regular-p cand) (file-readable-p cand) cand)))
-                            '(".elc" ".elc.gz" ".el" ".el.gz" ""))
-                 when hit return hit)))))
+        (let* ((get-default-lp
+                (lambda ()
+                  (if (and (consp default-lp-box) (car default-lp-box))
+                      (cdr default-lp-box)
+                    (let ((res
+                           (cl-remove-if-not
+                            (lambda (d)
+                              (and (stringp d) (not (file-remote-p d))
+                                   (or (and (boundp 'lisp-directory) (stringp lisp-directory)
+                                            (file-in-directory-p d lisp-directory))
+                                       (and (not no-site-lisp)
+                                            (string-match-p "/site-lisp\\(?:/\\|\\'\\)" d)))))
+                            load-path)))
+                      (when (consp default-lp-box)
+                        (setcar default-lp-box t)
+                        (setcdr default-lp-box res))
+                      res))))
+               (has-env-lp (and (stringp env-load-path) (> (length env-load-path) 0)))
+               (env-dirs
+                (if has-env-lp
+                    (cl-loop for d in (split-string env-load-path path-separator nil)
+                             if (string-empty-p d)
+                               append (funcall get-default-lp)
+                             else unless (file-remote-p d)
+                               collect (expand-file-name d default-directory))
+                  (funcall get-default-lp)))
+               (dirs (append (reverse (car load-path-pair))
+                             env-dirs
+                             (reverse (cdr load-path-pair)))))
+          (cl-loop for dir in dirs
+                   for hit = (cl-some
+                              (lambda (suffix)
+                                (let ((cand (expand-file-name (concat operand suffix) dir)))
+                                  (and (file-regular-p cand) (file-readable-p cand) cand)))
+                              '(".elc" ".elc.gz" ".el" ".el.gz" ""))
+                   when hit return hit))))))
 
 (defun lispm-desktop-kernel--prescan-emacs-chdir (args base-dir)
   "Apply Emacs initial `--chdir'/`-chdir' options in ARGS to BASE-DIR."
@@ -1213,11 +1241,14 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
          (raw-rest (lispm-desktop-kernel--expand-env-args prog args))
          (rest (if (eq raw-rest 'oversized) nil raw-rest))
          (emacs-cmd-dir default-directory)
+         (emacs-no-site-lisp nil)
+         (emacs-default-lp-box (cons nil nil))
          (out (if (eq raw-rest 'oversized) (reverse args) '())))
     (when (equal interp-name "emacs")
       (setq default-directory
             (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)
-            emacs-cmd-dir default-directory))
+            emacs-cmd-dir default-directory
+            emacs-no-site-lisp (lispm-desktop-kernel--emacs-no-site-lisp-p rest)))
     (while rest
       (let ((arg (pop rest)))
         (cond
@@ -1354,7 +1385,9 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                 (when (equal canon "emacs")
                   (setq default-directory
                         (lispm-desktop-kernel--prescan-emacs-chdir rest default-directory)
-                        emacs-cmd-dir default-directory))))
+                        emacs-cmd-dir default-directory
+                        emacs-no-site-lisp (lispm-desktop-kernel--emacs-no-site-lisp-p rest)
+                        emacs-default-lp-box (cons nil nil)))))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
                            (file-regular-p resolved)
@@ -1381,7 +1414,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                (stringp arg) (string-prefix-p "--load=" arg))
           (let* ((operand (substring arg (length "--load=")))
                  (resolved (lispm-desktop-kernel--resolve-emacs-load
-                            operand emacs-load-path child-emacs-load-path)))
+                            operand emacs-load-path child-emacs-load-path
+                            emacs-no-site-lisp emacs-default-lp-box)))
             (push (if resolved
                       (lispm-desktop-kernel--fingerprint-file arg resolved)
                     arg)
@@ -1429,7 +1463,8 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                            (cond
                             ((and (eq kind 'load) (equal interp-name "emacs"))
                              (lispm-desktop-kernel--resolve-emacs-load
-                              operand emacs-load-path child-emacs-load-path))
+                              operand emacs-load-path child-emacs-load-path
+                              emacs-no-site-lisp emacs-default-lp-box))
                             ((and (memq kind '(script script-continue))
                                   (equal interp-name "emacs"))
                              (let* ((expanded (and (stringp operand) (> (length operand) 0)
@@ -2169,14 +2204,14 @@ modes off."
   "Return non-nil when the installed `lispm-kernel' natively supports Plan IR."
   (if (consp lispm-desktop-kernel--native-plan-cache)
       (car lispm-desktop-kernel--native-plan-cache)
-    (and (or (not (featurep 'lispm-kernel))
-             (custom-variable-p 'lispm-kernel-experimental-plan))
-         (or (featurep 'lispm-kernel-plan)
-             (let ((local-lp (cl-remove-if-not
-                              (lambda (d) (and (stringp d) (not (file-remote-p d))))
-                              load-path)))
-               (locate-library "lispm-kernel-plan" nil local-lp)))
-         t)))
+    (if (featurep 'lispm-kernel)
+        (and (custom-variable-p 'lispm-kernel-experimental-plan) t)
+      (and (or (featurep 'lispm-kernel-plan)
+               (let ((local-lp (cl-remove-if-not
+                                (lambda (d) (and (stringp d) (not (file-remote-p d))))
+                                load-path)))
+                 (locate-library "lispm-kernel-plan" nil local-lp)))
+           t))))
 
 (defun lispm-desktop-kernel--client-plan-api-p ()
   "Return non-nil when `lispm-kernel' exposes Plan IR and Desktop start hook."
