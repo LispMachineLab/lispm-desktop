@@ -1031,12 +1031,12 @@ Preserves JSON key declaration order for conditional export objects."
      ((> d 6) nil)
      ((stringp val) val)
      ((consp val)
-      (if-let* ((dot (assoc "." val)))
+      (if-let* ((dot (assq '\. val)))
           (lispm-desktop-kernel--node-pkg-export-target (cdr dot) esm-p (1+ d))
-        (let ((allowed (if esm-p '("node" "import" "default") '("node" "require" "default")))
+        (let ((allowed (if esm-p '(node import default) '(node require default)))
               (hit nil))
           (dolist (pair val)
-            (when (and (null hit) (consp pair) (member (car pair) allowed))
+            (when (and (null hit) (consp pair) (memq (car pair) allowed))
               (setq hit (lispm-desktop-kernel--node-pkg-export-target (cdr pair) esm-p (1+ d)))))
           hit))))))
 
@@ -1051,11 +1051,11 @@ Preserves JSON key declaration order for conditional export objects."
                  (fboundp 'json-parse-string))
         (let* ((data (with-temp-buffer
                        (insert-file-contents pkg-json)
-                       (json-parse-string (buffer-string) :object-type 'alist :key-type 'string)))
-               (exports (and (listp data) (cdr (assoc "exports" data))))
+                       (json-parse-string (buffer-string) :object-type 'alist)))
+               (exports (and (listp data) (cdr (assq 'exports data))))
                (target (or (lispm-desktop-kernel--node-pkg-export-target exports esm-p)
                            (and (listp data)
-                                (let ((m (cdr (assoc "main" data))))
+                                (let ((m (cdr (assq 'main data))))
                                   (and (stringp m) m))))))
           (when (and (stringp target) (> (length target) 0)
                      (not (file-remote-p target)))
@@ -1071,17 +1071,37 @@ Preserves JSON key declaration order for conditional export objects."
                        (expand-file-name "index.js" cand)
                        (expand-file-name "index.cjs" cand)))))))))))
 
+(defun lispm-desktop-kernel--decode-file-url (url)
+  "Decode a local `file://' URL to an unescaped filesystem path, or nil."
+  (when (and (stringp url) (string-prefix-p "file://" url))
+    (let* ((rest (substring url (length "file://")))
+           (path-part (cond
+                       ((string-prefix-p "/" rest) rest)
+                       ((string-prefix-p "localhost/" rest)
+                        (substring rest (length "localhost")))
+                       (t nil))))
+      (when path-part
+        (let* ((q (string-search "?" path-part))
+               (h (string-search "#" path-part))
+               (cut (cond ((and q h) (min q h)) (q q) (h h) (t nil)))
+               (trimmed (if cut (substring path-part 0 cut) path-part)))
+          (require 'url-util nil t)
+          (if (fboundp 'url-unhex-string)
+              (decode-coding-string (url-unhex-string trimmed) 'utf-8)
+            trimmed))))))
+
 (defun lispm-desktop-kernel--resolve-node-preload (operand dir &optional esm-p)
   "Resolve Node preload OPERAND under DIR using CJS or ESM (when ESM-P) rules."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
     (let* ((raw (if (and esm-p (string-prefix-p "file://" operand))
-                    (substring operand (length "file://"))
+                    (lispm-desktop-kernel--decode-file-url operand)
                   operand))
-           (path-spec-p (or (string-prefix-p "/" raw)
-                            (string-prefix-p "./" raw)
-                            (string-prefix-p "../" raw)
-                            (equal raw ".")
-                            (equal raw "..")))
+           (path-spec-p (and (stringp raw)
+                             (or (string-prefix-p "/" raw)
+                                 (string-prefix-p "./" raw)
+                                 (string-prefix-p "../" raw)
+                                 (equal raw ".")
+                                 (equal raw ".."))))
            (pick-file
             (lambda (base allow-ext)
               (or (and (file-directory-p base)
@@ -1100,23 +1120,24 @@ Preserves JSON key declaration order for conditional export objects."
                            (expand-file-name "index.js" base)
                            (expand-file-name "index.mjs" base)
                            (expand-file-name "package.json" base))))))))
-      (if path-spec-p
-          (funcall pick-file
-                   (lispm-desktop-kernel--resolve-local-path raw dir)
-                   (not esm-p))
-        ;; Bare module specifier: search upward through `node_modules'.
-        (let ((cur (and (stringp dir) (directory-file-name (expand-file-name dir))))
-              (found nil)
-              (depth 0))
-          (while (and cur (not found) (< depth 32))
-            (let* ((cand-base (expand-file-name raw (expand-file-name "node_modules" cur)))
-                   (hit (funcall pick-file cand-base (not esm-p))))
-              (if hit
-                  (setq found hit)
-                (let ((parent (directory-file-name (file-name-directory cur))))
-                  (setq cur (unless (equal parent cur) parent)
-                        depth (1+ depth))))))
-          found)))))
+      (when (stringp raw)
+        (if path-spec-p
+            (funcall pick-file
+                     (lispm-desktop-kernel--resolve-local-path raw dir)
+                     (not esm-p))
+          ;; Bare module specifier: search upward through `node_modules'.
+          (let ((cur (and (stringp dir) (directory-file-name (expand-file-name dir))))
+                (found nil)
+                (depth 0))
+            (while (and cur (not found) (< depth 32))
+              (let* ((cand-base (expand-file-name raw (expand-file-name "node_modules" cur)))
+                     (hit (funcall pick-file cand-base (not esm-p))))
+                (if hit
+                    (setq found hit)
+                  (let ((parent (directory-file-name (file-name-directory cur))))
+                    (setq cur (unless (equal parent cur) parent)
+                          depth (1+ depth))))))
+            found))))))
 
 (defun lispm-desktop-kernel--fingerprint-args (prog args)
   "Return fingerprinted copies of command ARGS for PROG, honoring wrapper PATH/cwd."
@@ -2209,7 +2230,10 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                                    lispm-desktop-kernel--plan-unmanaged-env)))
                     (and cmd-forced
                          (not (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
-                                   lispm-desktop-kernel--plan-unmanaged-cmd-flag)))))))
+                                   lispm-desktop-kernel--plan-unmanaged-cmd-flag)))
+                    (and native-ok (lispm-desktop-kernel--client-plan-value)
+                         (not (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+                                   lispm-desktop-kernel--plan-unmanaged-want)))))))
       (cond
        ((and env-forced rt-has-plan) 'env-forced)
        ((and (not want) cmd-forced rt-has-plan) 'command-forced)
