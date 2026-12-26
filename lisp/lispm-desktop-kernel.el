@@ -92,6 +92,7 @@
 (declare-function lispm-kernel-runtime-hello "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-exited "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-process "ext:lispm-kernel" (runtime))
+(declare-function lispm-kernel-runtime-program "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-stderr "ext:lispm-kernel" (runtime))
 (declare-function lispm-desktop-settings-refresh-kernel "lispm-desktop-settings" ())
 (declare-function lispm-kernel-desktop-peek-runtime "ext:lispm-kernel-desktop" (&optional root))
@@ -1458,6 +1459,12 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
       (setq lispm-desktop-kernel--plan-launched-rejected nil
             lispm-desktop-kernel--plan-launched-stderr ""))))
 
+(defun lispm-desktop-kernel--runtime-program-identity (rt)
+  "Return program identity for RT from its recorded program."
+  (when-let* ((prog (and rt (fboundp 'lispm-kernel-runtime-program)
+                         (lispm-kernel-runtime-program rt))))
+    (ignore-errors (lispm-desktop-kernel--program-identity prog))))
+
 (defun lispm-desktop-kernel--note-unmanaged-start ()
   "Record initial runtime and inherited Plan IR state on unmanaged start."
   (unless (lispm-desktop-kernel--client-plan-api-p)
@@ -1473,7 +1480,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             lispm-desktop-kernel--plan-unmanaged-cmd-flag
             (lispm-desktop-kernel--command-forces-plan-p)
             lispm-desktop-kernel--plan-unmanaged-id
-            (ignore-errors (lispm-desktop-kernel--program-identity))))))
+            (lispm-desktop-kernel--runtime-program-identity cur)))))
 
 (defun lispm-desktop-kernel--note-unmanaged-restart ()
   "Record inherited Plan IR state before an unmanaged replacement runtime starts."
@@ -1489,8 +1496,7 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
             (lispm-desktop-kernel--env-experimental-plan-p)
             lispm-desktop-kernel--plan-unmanaged-cmd-flag
             (lispm-desktop-kernel--command-forces-plan-p)
-            lispm-desktop-kernel--plan-unmanaged-id
-            (ignore-errors (lispm-desktop-kernel--program-identity))))))
+            lispm-desktop-kernel--plan-unmanaged-id nil))))
 
 (defun lispm-desktop-kernel--install-start-hook ()
   "Install Desktop's managed launch wrapper via public hook on capable clients."
@@ -1770,7 +1776,9 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                (not (eq rt lispm-desktop-kernel--plan-unmanaged-prev-rt)))
       (setq lispm-desktop-kernel--plan-unmanaged-rt rt
             lispm-desktop-kernel--plan-unmanaged-prev-rt nil
-            lispm-desktop-kernel--plan-unmanaged-pending nil))
+            lispm-desktop-kernel--plan-unmanaged-pending nil
+            lispm-desktop-kernel--plan-unmanaged-id
+            (lispm-desktop-kernel--runtime-program-identity rt)))
     (cond
      ((and env-forced rt-has-plan) 'env-forced)
      ((and (not want) cmd-forced rt-has-plan) 'command-forced)
@@ -1782,7 +1790,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
      ((and (not control-ok)
            (not (and cmd-forced rt-has-plan))
            (not (and inherit-p rt-has-plan))
-           (or want env-forced rt-has-plan (lispm-desktop-kernel--client-plan-value)))
+           (or want (and (not inherit-p) env-forced) rt-has-plan (lispm-desktop-kernel--client-plan-value)))
       'unsupported)
      ((and want (not inherit-p) (not client-ok) (not (and cmd-forced rt-has-plan)))
       'unsupported)
@@ -1814,10 +1822,15 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
         'restart-needed))
      (env-forced 'env-forced)
      ((and (or want cmd-forced) hello (not rt-has-plan)
-           (eq rt lispm-desktop-kernel--plan-launched-rt)
-           lispm-desktop-kernel--plan-launched-cmd-flag
-           (lispm-desktop-kernel--identity-still-matches-p
-            lispm-desktop-kernel--plan-launched-id))
+           (or (and (eq rt lispm-desktop-kernel--plan-launched-rt)
+                    lispm-desktop-kernel--plan-launched-cmd-flag
+                    (lispm-desktop-kernel--identity-still-matches-p
+                     lispm-desktop-kernel--plan-launched-id))
+               (and (not api-ok)
+                    (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
+                    lispm-desktop-kernel--plan-unmanaged-cmd-flag
+                    (lispm-desktop-kernel--identity-still-matches-p
+                     lispm-desktop-kernel--plan-unmanaged-id))))
       'unsupported-program)
      ((and want hello (not rt-has-plan)
            (eq rt lispm-desktop-kernel--plan-launched-rt)

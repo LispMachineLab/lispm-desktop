@@ -2186,19 +2186,19 @@ LispM runs on, which LispM.app switches."
    (lispm-desktop-tr "A change takes effect at once, and nothing needs restarting.  What it lacks, the Installer gets."))
   (insert "\n")
   (let* ((raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
-         (plan-on (lispm-desktop-kernel-experimental-plan-effective-p))
-         (label (if (eq raw-pref 'inherit)
-                    (concat (lispm-desktop-tr "Experimental: Algebraic Plan IR")
-                            " (" (lispm-desktop-tr "following lispm-kernel default") ")")
-                  (lispm-desktop-tr "Experimental: Algebraic Plan IR"))))
+         (plan-on (lispm-desktop-kernel-experimental-plan-effective-p)))
     (lispm-desktop-settings--check-box
-     label
+     (lispm-desktop-tr "Experimental: Algebraic Plan IR")
      plan-on
      (lambda ()
        (lispm-desktop-settings--save
         'lispm-desktop-kernel-experimental-plan
         (not plan-on))))
-    (unless (eq raw-pref 'inherit)
+    (if (eq raw-pref 'inherit)
+        (progn
+          (insert "\n")
+          (lispm-desktop-settings--paragraph
+           (lispm-desktop-tr "following lispm-kernel default")))
       (insert "\n" (lispm-desktop-settings--indent))
       (lispm-desktop-settings--button
        (lispm-desktop-tr "Follow lispm-kernel Default")
