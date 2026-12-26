@@ -1995,11 +1995,12 @@ as a check box does, without waiting for Apply."
 (ert-deftest lispm-desktop-test-kernel-experimental-plan-launch-and-recovery ()
   "Experimental Plan IR respects inherit/nil/t, binds launch preference,
 reconciles state from handshake, falls back on env-injection errors,
-and clears transient state on stop."
+drains pending responses before exit refresh, and clears state on stop."
   (let* ((lispm-desktop-kernel t)
          (orig-featurep (symbol-function 'featurep))
          (lispm-desktop-kernel--plan-launched-rt nil)
          (lispm-desktop-kernel--plan-launched-want nil)
+         (lispm-desktop-kernel--plan-launched-env nil)
          (lispm-desktop-kernel--plan-launched-fallback nil)
          (lispm-desktop-kernel--plan-launched-at nil)
          (lispm-desktop-kernel--plan-observed-rt nil)
@@ -2007,7 +2008,10 @@ and clears transient state on stop."
          (cur-rt nil)
          (rt-live nil)
          (rt-exited nil)
+         (rt-pending nil)
          (rt-hello nil)
+         (api-ok t)
+         (refreshes 0)
          (seen-flags '()))
     (unless (get 'lispm-kernel-state-error 'error-conditions)
       (define-error 'lispm-kernel-state-error "Kernel state error"))
@@ -2017,8 +2021,9 @@ and clears transient state on stop."
              (cl-remove-if (lambda (e) (string-prefix-p "LISPM_KERNEL_EXPERIMENTAL_PLAN=" e))
                            (copy-sequence process-environment))))
         (cl-letf (((symbol-function 'lispm-desktop-kernel--on-p) (lambda () t))
-                  ((symbol-function 'lispm-desktop-kernel--schedule-settings-refresh) #'ignore)
-                  ((symbol-function 'lispm-desktop-kernel--client-plan-api-p) (lambda () t))
+                  ((symbol-function 'lispm-desktop-kernel--schedule-settings-refresh)
+                   (lambda () (setq refreshes (1+ refreshes))))
+                  ((symbol-function 'lispm-desktop-kernel--client-plan-api-p) (lambda () api-ok))
                   ((symbol-function 'lispm-desktop-kernel--client-native-plan-p) (lambda () t))
                   ((symbol-function 'featurep)
                    (lambda (feature &optional subfeature)
@@ -2027,6 +2032,7 @@ and clears transient state on stop."
                   ((symbol-function 'lispm-kernel-desktop-peek-runtime) (lambda () cur-rt))
                   ((symbol-function 'lispm-kernel-runtime-p) (lambda (x) (eq x cur-rt)))
                   ((symbol-function 'lispm-kernel-live-p) (lambda (_rt) rt-live))
+                  ((symbol-function 'lispm-kernel-pending-p) (lambda (_rt) rt-pending))
                   ((symbol-function 'lispm-kernel-runtime-exited) (lambda (_rt) rt-exited))
                   ((symbol-function 'lispm-kernel-runtime-hello) (lambda (_rt) rt-hello)))
           ;; 1. inherit follows client value; explicit nil/t override it.
@@ -2036,26 +2042,39 @@ and clears transient state on stop."
           (setq lispm-desktop-kernel-experimental-plan t)
           (should (eq (lispm-desktop-kernel-experimental-plan-effective-p) t))
           ;; 2. Pending before handshake, active once hello advertises :experimental-plan.
-          (setq cur-rt (list 'rt-1) rt-live t rt-exited nil rt-hello nil)
+          (setq cur-rt (list 'rt-1) rt-live t rt-exited nil rt-pending nil rt-hello nil refreshes 0)
           (lispm-desktop-kernel--around-start-runtime
            (lambda (_p) (push lispm-kernel-experimental-plan seen-flags) cur-rt)
            "lispm-kernel")
           (should (equal (car seen-flags) t))
+          (should (= refreshes 1))
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'pending))
           (setq rt-hello '(:features (:experimental-plan)))
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'active))
           ;; Toggling preference off while running reports restart-needed.
           (setq lispm-desktop-kernel-experimental-plan nil)
           (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed))
-          (setq lispm-desktop-kernel-experimental-plan t)
-          ;; 3. Handshake without :experimental-plan after requesting it -> unsupported-program.
+          ;; Older client without launch hook sees launcher-forced instead of perpetual restart.
+          (setq api-ok nil)
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'launcher-forced))
+          (setq api-ok t lispm-desktop-kernel-experimental-plan t)
+          ;; 3. Handshake without :experimental-plan after requesting it -> not-activated.
           (setq cur-rt (list 'rt-2) rt-live t rt-exited nil rt-hello '(:features ()))
           (lispm-desktop-kernel--around-start-runtime
            (lambda (_p) (push lispm-kernel-experimental-plan seen-flags) cur-rt)
            "lispm-kernel")
           (should (equal (car seen-flags) t))
-          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'unsupported-program))
-          ;; 4. Sync env-injection error falls back and reports launcher-blocked;
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'not-activated))
+          ;; 4. Env-forced at launch -> env var removed while running -> restart-needed.
+          (setq lispm-desktop-kernel-experimental-plan nil
+                cur-rt (list 'rt-env) rt-live t rt-exited nil
+                rt-hello '(:features (:experimental-plan)))
+          (let ((process-environment (cons "LISPM_KERNEL_EXPERIMENTAL_PLAN=1" process-environment)))
+            (lispm-desktop-kernel--around-start-runtime (lambda (_p) cur-rt) "lispm-kernel")
+            (should (eq (lispm-desktop-kernel-experimental-plan-state) 'env-forced)))
+          (should (eq (lispm-desktop-kernel-experimental-plan-state) 'restart-needed))
+          (setq lispm-desktop-kernel-experimental-plan t)
+          ;; 5. Sync env-injection error falls back and reports launcher-blocked;
           ;; unrelated state errors still propagate.
           (let ((attempts 0))
             (setq cur-rt (list 'rt-3) rt-live t rt-exited nil rt-hello '(:features ()))
@@ -2077,9 +2096,18 @@ and clears transient state on stop."
                         (list "No kernel program to run: (env LISPM_KERNEL_EXPERIMENTAL_PLAN=1)")))
               (list "env" "FOO=1" "lispm-kernel"))
              :type 'lispm-kernel-state-error))
-          ;; 5. Stop hook clears transient launch state.
+          ;; 6. Exit transition waits until pending responses drain before refreshing.
+          (setq refreshes 0 rt-live nil rt-exited t rt-pending t)
+          (should (lispm-desktop-kernel--draining-p cur-rt))
+          (lispm-desktop-kernel--note-runtime-transition cur-rt)
+          (should (= refreshes 0))
+          (setq rt-pending nil)
+          (lispm-desktop-kernel--note-runtime-transition cur-rt)
+          (should (= refreshes 1))
+          ;; 7. Stop hook clears transient launch state.
           (lispm-desktop-kernel--on-stop)
           (should-not lispm-desktop-kernel--plan-launched-rt)
+          (should-not lispm-desktop-kernel--plan-launched-env)
           (should-not lispm-desktop-kernel--plan-launched-fallback))))))
 
 (ert-deftest lispm-desktop-test-directory ()
