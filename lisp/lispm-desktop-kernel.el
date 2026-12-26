@@ -1323,11 +1323,12 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                     (if (file-directory-p path)
                         (file-name-as-directory path)
                       (file-name-directory path))))))
-         ;; For non-Lisp launchers, fingerprint direct local regular file paths only (no module resolution).
-         ((and (not interp-name) (stringp arg) (> (length arg) 0)
+         ;; For non-Lisp launchers, fingerprint only the first positional local script file
+         ;; (excluding mutable later arguments such as log/output paths; no module resolution).
+         ((and (not interp-name) (not interp-script-seen) (stringp arg) (> (length arg) 0)
                (not (string-prefix-p "-" arg))
-               (not (file-remote-p arg))
-               (or (file-name-absolute-p arg) (string-match-p "/" arg)))
+               (not (file-remote-p arg)))
+          (setq interp-script-seen t)
           (let ((resolved (lispm-desktop-kernel--resolve-local-path arg default-directory)))
             (push (if (and (stringp resolved)
                            (not (file-remote-p resolved))
@@ -2070,8 +2071,16 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
          (env-forced (lispm-desktop-kernel--env-experimental-plan-p))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (native-ok (lispm-desktop-kernel--client-native-plan-p))
-         (api-ok (lispm-desktop-kernel--client-plan-api-p))
-         (client-ok (lispm-desktop-kernel-experimental-plan-supported-p))
+         (api-ok (and native-ok
+                      (or (not (featurep 'lispm-kernel-desktop))
+                          (boundp 'lispm-kernel-desktop-start-function))
+                      t))
+         (client-ok (and api-ok
+                         (or (not (lispm-desktop-kernel--opaque-inline-launcher-p
+                                   (bound-and-true-p lispm-kernel-desktop-program)))
+                             (not (featurep 'lispm-kernel))
+                             (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe))
+                         t))
          (control-ok (if inherit-p native-ok api-ok))
          (launch-ok (if inherit-p api-ok client-ok))
          (cmd-forced (lispm-desktop-kernel--command-forces-plan-p))
