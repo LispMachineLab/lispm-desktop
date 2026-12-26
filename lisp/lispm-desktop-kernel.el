@@ -506,13 +506,17 @@ so itself."
     (let ((sv (get 'lispm-kernel-experimental-plan 'saved-value)))
       (and (consp sv) (eq (car sv) t))))))
 
-(defun lispm-desktop-kernel--tokenize-env-s-spans (spec &optional lookup-fn)
+(defun lispm-desktop-kernel--tokenize-env-s-spans (spec &optional lookup-fn max-chars)
   "Tokenize `env -S' SPEC into `((START END . EXPANDED-TOKEN) ...)'.
-LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
+LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'.
+Returns `oversized' if expansion exceeds MAX-CHARS (default 65536)."
   (save-match-data
     (let ((i 0)
           (len (length spec))
           (stop nil)
+          (oversized nil)
+          (emitted 0)
+          (cap (or max-chars 65536))
           (tokens '())
           (lookup (or lookup-fn #'getenv)))
     (while (and (< i len) (not stop))
@@ -551,35 +555,50 @@ LOOKUP-FN resolves `${VAR}' names, defaulting to `getenv'."
                                  (match-string 1 sub)))
                        (adv (match-end 0))
                        (val (or (and var (funcall lookup var)) "")))
-                  (dotimes (j (length val))
-                    (push (aref val j) buf))
-                  (setq i (+ i 1 adv) end i)))
+                  (if (> (+ emitted (length val)) cap)
+                      (setq oversized t stop t tok-done t)
+                    (setq emitted (+ emitted (length val)))
+                    (dotimes (j (length val))
+                      (push (aref val j) buf))
+                    (setq i (+ i 1 adv) end i))))
                ((and (eq ch ?\\) (< (1+ i) len))
                 (let ((next (aref spec (1+ i))))
                   (setq i (+ i 2))
                   (cond
                    ((eq next ?c) (setq stop t))
                    ((and (eq next ?_) (null quote-ch)) (setq tok-done t))
-                   ((eq next ?_) (push ?\s buf) (setq end i))
-                   ((eq next ?t) (push ?\t buf) (setq end i))
-                   ((eq next ?n) (push ?\n buf) (setq end i))
-                   ((eq next ?r) (push ?\r buf) (setq end i))
-                   ((eq next ?f) (push ?\f buf) (setq end i))
-                   ((eq next ?v) (push ?\v buf) (setq end i))
-                   (t (push next buf) (setq end i)))))
+                   (t
+                    (setq emitted (1+ emitted))
+                    (if (> emitted cap)
+                        (setq oversized t stop t tok-done t)
+                      (cond
+                       ((eq next ?_) (push ?\s buf) (setq end i))
+                       ((eq next ?t) (push ?\t buf) (setq end i))
+                       ((eq next ?n) (push ?\n buf) (setq end i))
+                       ((eq next ?r) (push ?\r buf) (setq end i))
+                       ((eq next ?f) (push ?\f buf) (setq end i))
+                       ((eq next ?v) (push ?\v buf) (setq end i))
+                       (t (push next buf) (setq end i))))))))
                ((and (eq quote-ch ?\") (eq ch ?\"))
                 (setq quote-ch nil i (1+ i) end i))
                ((and (null quote-ch) (memq ch '(?' ?\")))
                 (setq quote-ch ch quoted-seen t i (1+ i) end i))
                (t
-                (push ch buf) (setq i (1+ i) end i)))))
-          (when (or buf quoted-seen)
+                (setq emitted (1+ emitted))
+                (if (> emitted cap)
+                    (setq oversized t stop t tok-done t)
+                  (push ch buf) (setq i (1+ i) end i))))))
+          (when (and (not oversized) (or buf quoted-seen))
             (push (cons start (cons end (apply #'string (nreverse buf)))) tokens))))))
-      (nreverse tokens))))
+      (if oversized 'oversized (nreverse tokens)))))
 
-(defun lispm-desktop-kernel--tokenize-env-s (spec &optional lookup-fn)
-  "Split `env -S' SPEC honoring quotes, comments, and `env -S' escapes."
-  (mapcar #'cddr (lispm-desktop-kernel--tokenize-env-s-spans spec lookup-fn)))
+(defun lispm-desktop-kernel--tokenize-env-s (spec &optional lookup-fn max-chars)
+  "Split `env -S' SPEC honoring quotes, comments, and `env -S' escapes.
+Returns `oversized' if expanded output exceeds MAX-CHARS (default 65536)."
+  (let ((spans (lispm-desktop-kernel--tokenize-env-s-spans spec lookup-fn max-chars)))
+    (if (eq spans 'oversized)
+        'oversized
+      (mapcar #'cddr spans))))
 
 (defconst lispm-desktop-kernel--env0-tracked-keys
   '("LISPM_KERNEL_EXPERIMENTAL_PLAN" "PATH" "EMACSLOADPATH" "HOME")
@@ -743,8 +762,23 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
                       stage-unsets nil
                       stage-assigns nil
                       stage-next-cwd nil)))
-             (out '()))
-        (while rest
+             (out '())
+             (remaining-chars 65536)
+             (oversized nil)
+             (expand-split
+              (lambda (spec)
+                (let ((toks (lispm-desktop-kernel--tokenize-env-s spec lookup remaining-chars)))
+                  (if (eq toks 'oversized)
+                      (setq oversized t rest nil)
+                    (let ((cost 0))
+                      (dolist (tok toks)
+                        (setq cost (+ cost 1 (length tok))))
+                      (if (> cost remaining-chars)
+                          (setq oversized t rest nil)
+                        (setq remaining-chars (- remaining-chars cost)
+                              expansions (1+ expansions)
+                              rest (append toks rest)))))))))
+        (while (and rest (not oversized))
           (let* ((raw-arg (pop rest))
                  (long-p (and (not opts-done) (stringp raw-arg)
                               (string-prefix-p "--" raw-arg) (> (length raw-arg) 2)))
@@ -765,16 +799,11 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
              ((and (not opts-done) (< expansions 16) (member arg '("-S" "--split-string")))
               (let ((spec (pop rest)))
                 (when (stringp spec)
-                  (setq expansions (1+ expansions)
-                        rest (append (lispm-desktop-kernel--tokenize-env-s spec lookup) rest)))))
+                  (funcall expand-split spec))))
              ((and (not opts-done) (< expansions 16) (string-prefix-p "-S" arg) (> (length arg) 2))
-              (let ((spec (substring arg 2)))
-                (setq expansions (1+ expansions)
-                      rest (append (lispm-desktop-kernel--tokenize-env-s spec lookup) rest))))
+              (funcall expand-split (substring arg 2)))
              ((and (not opts-done) (< expansions 16) (string-prefix-p "--split-string=" arg))
-              (let ((spec (substring arg (length "--split-string="))))
-                (setq expansions (1+ expansions)
-                      rest (append (lispm-desktop-kernel--tokenize-env-s spec lookup) rest))))
+              (funcall expand-split (substring arg (length "--split-string="))))
              ((and (not opts-done)
                    (string-prefix-p "-" arg)
                    (not (string-prefix-p "--" arg))
@@ -852,7 +881,7 @@ When FIRST-WINS is non-nil (as under `env -i'), return the first match."
               (setq opts-done t
                     cmd-seen t)
               (push arg out)))))
-        (nreverse out)))))
+        (if oversized (copy-sequence args) (nreverse out))))))
           (when ck
             (puthash ck result lispm-desktop-kernel--expand-env-cache))
           (copy-sequence result))))))
@@ -2231,16 +2260,6 @@ also require `lispm-kernel-experimental-plan-wrapper-safe'."
                   (member "--experimental-plan" (process-command proc))
                   t)))))
 
-(defun lispm-desktop-kernel--legacy-native-can-deliver-p (program)
-  "Return non-nil when a legacy native client can deliver Plan IR to PROGRAM."
-  (or (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe)
-      (not (consp program))
-      (let ((unwrapped (lispm-desktop-kernel--unwrap-env-command program)))
-        (and (consp unwrapped)
-             (stringp (car unwrapped))
-             (lispm-desktop-kernel--direct-kernel-basename-p
-              (file-name-nondirectory (car unwrapped)))))))
-
 (defun lispm-desktop-kernel-experimental-plan-state ()
   "Return current status of experimental Plan IR for Control Panels.
 Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
@@ -2285,8 +2304,6 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                          (not (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                                    lispm-desktop-kernel--plan-unmanaged-cmd-flag)))
                     (and want native-ok (lispm-desktop-kernel--client-plan-value)
-                         (lispm-desktop-kernel--legacy-native-can-deliver-p
-                          (bound-and-true-p lispm-kernel-desktop-program))
                          (not (and (eq rt lispm-desktop-kernel--plan-unmanaged-rt)
                                    lispm-desktop-kernel--plan-unmanaged-want)))))))
       (cond
@@ -2424,13 +2441,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                     (lispm-desktop-kernel--identity-still-matches-p
                      lispm-desktop-kernel--plan-launched-id))))
       'launcher-forced)
-     ((and hello (not (eq (and (or want cmd-forced) t) rt-has-plan)))
-      (if (and want (not rt-has-plan) (not api-ok)
-               (not env-forced) (not cmd-forced)
-               (not (lispm-desktop-kernel--legacy-native-can-deliver-p
-                     (bound-and-true-p lispm-kernel-desktop-program))))
-          'unsupported
-        'restart-needed))
+     ((and hello (not (eq (and (or want cmd-forced) t) rt-has-plan))) 'restart-needed)
      (rt-has-plan 'active)
      (t 'off)))))
 
