@@ -741,11 +741,20 @@ so itself."
               (push expanded (cdr load-path-pair))
             (push expanded (car load-path-pair))))))))
 
-(defun lispm-desktop-kernel--resolve-emacs-load (operand load-path-pair)
-  "Resolve Emacs `-l'/`--load' OPERAND via `default-directory' and LOAD-PATH-PAIR."
+(defun lispm-desktop-kernel--resolve-emacs-load (operand load-path-pair &optional env-load-path)
+  "Resolve Emacs `-l'/`--load' OPERAND via `default-directory' and load paths."
   (when (and (stringp operand) (> (length operand) 0) (not (file-remote-p operand)))
-    (let ((direct (expand-file-name operand))
-          (dirs (append (reverse (car load-path-pair)) (reverse (cdr load-path-pair)))))
+    (let* ((direct (expand-file-name operand))
+           (env-dirs (when (and (stringp env-load-path) (> (length env-load-path) 0))
+                       (delq nil
+                             (mapcar (lambda (d)
+                                       (and (> (length d) 0)
+                                            (not (file-remote-p d))
+                                            (expand-file-name d default-directory)))
+                                     (split-string env-load-path path-separator)))))
+           (dirs (append (reverse (car load-path-pair))
+                         env-dirs
+                         (reverse (cdr load-path-pair)))))
       (if (or (file-name-absolute-p operand)
               (and (file-regular-p direct) (file-readable-p direct)))
           (cl-some (lambda (suffix)
@@ -768,6 +777,7 @@ so itself."
          (interp-script-seen nil)
          (interp-opts-done nil)
          (emacs-load-path (cons '() '()))
+         (child-emacs-load-path (getenv "EMACSLOADPATH"))
          (env-wrapper-p (equal prog-base "env"))
          (env-opts-done nil)
          (env-cmd-seen nil)
@@ -813,18 +823,26 @@ so itself."
           (push arg out)
           (setq env-alt-path (parse-colon-path (substring arg 2))))
          ((and env-wrapper-p (not env-opts-done) (member arg '("-i" "-" "--ignore-environment")))
-          (setq child-exec-path '("/usr/bin" "/bin"))
+          (setq child-exec-path '("/usr/bin" "/bin")
+                child-emacs-load-path nil)
           (push arg out))
          ((and env-wrapper-p (not env-opts-done) (member arg '("-u" "--unset")))
           (push arg out)
           (when rest
             (let ((var (pop rest)))
               (push var out)
-              (when (equal var "PATH")
-                (setq child-exec-path '("/usr/bin" "/bin"))))))
+              (cond
+               ((equal var "PATH")
+                (setq child-exec-path '("/usr/bin" "/bin")))
+               ((equal var "EMACSLOADPATH")
+                (setq child-emacs-load-path nil))))))
          ((and env-wrapper-p (not env-opts-done)
                (member arg '("-uPATH" "--unset=PATH")))
           (setq child-exec-path '("/usr/bin" "/bin"))
+          (push arg out))
+         ((and env-wrapper-p (not env-opts-done)
+               (member arg '("-uEMACSLOADPATH" "--unset=EMACSLOADPATH")))
+          (setq child-emacs-load-path nil)
           (push arg out))
          ((and env-wrapper-p (not env-opts-done) (member arg '("-a" "--argv0" "--env0-from" "-L" "-U")))
           (push arg out)
@@ -835,8 +853,11 @@ so itself."
          ;; Assignments stay valid after `--' until the first non-assignment command.
          ;; Hash expanded assignments so env secrets are never retained in launch identities.
          ((and env-wrapper-p (not env-cmd-seen) (stringp arg) (string-match-p "=" arg))
-          (when (string-prefix-p "PATH=" arg)
+          (cond
+           ((string-prefix-p "PATH=" arg)
             (setq child-exec-path (parse-colon-path (substring arg 5))))
+           ((string-prefix-p "EMACSLOADPATH=" arg)
+            (setq child-emacs-load-path (substring arg (length "EMACSLOADPATH=")))))
           (push (cons 'env-assign (secure-hash 'sha256 arg)) out))
          ;; Child command after `env' options/assignments (including after `--').
          ((and env-wrapper-p (not env-cmd-seen) (stringp arg) (> (length arg) 0)
@@ -881,7 +902,8 @@ so itself."
          ((and (equal interp-name "emacs") (not interp-script-seen) (not interp-opts-done)
                (stringp arg) (string-prefix-p "--load=" arg))
           (let* ((operand (substring arg (length "--load=")))
-                 (resolved (lispm-desktop-kernel--resolve-emacs-load operand emacs-load-path)))
+                 (resolved (lispm-desktop-kernel--resolve-emacs-load
+                            operand emacs-load-path child-emacs-load-path)))
             (push (if resolved
                       (lispm-desktop-kernel--fingerprint-file arg resolved)
                     arg)
@@ -908,7 +930,8 @@ so itself."
                    ((memq kind '(script load))
                     (let ((resolved
                            (if (and (eq kind 'load) (equal interp-name "emacs"))
-                               (lispm-desktop-kernel--resolve-emacs-load operand emacs-load-path)
+                               (lispm-desktop-kernel--resolve-emacs-load
+                                operand emacs-load-path child-emacs-load-path)
                              (let ((direct (and (stringp operand)
                                                 (> (length operand) 0)
                                                 (not (file-remote-p operand))
@@ -927,7 +950,10 @@ so itself."
                     (push operand out))))))))
          ;; Interpreter's first positional script operand.
          ((and interp-name (not interp-script-seen) (stringp arg) (> (length arg) 0)
-               (or interp-opts-done (not (string-prefix-p "-" arg))))
+               (or interp-opts-done
+                   (and (not (string-prefix-p "-" arg))
+                        (not (and (member interp-name '("sh" "bash" "zsh" "dash" "ash" "ksh"))
+                                  (string-prefix-p "+" arg))))))
           (setq interp-script-seen t)
           (let* ((exec-path child-exec-path)
                  (resolved (and (not (file-remote-p arg))
@@ -1152,6 +1178,7 @@ so itself."
                    lispm-desktop-kernel--plan-launched-env)
                same-rt
                (not live)
+               (not (lispm-desktop-kernel--runtime-draining-p rt))
                (or exited (null rt))
                (null rt-hello)
                (or lispm-desktop-kernel--plan-launched-rejected
@@ -1160,12 +1187,11 @@ so itself."
                     (lispm-desktop-kernel--stderr-eof-p
                      (or rt lispm-desktop-kernel--plan-launched-rt)))))))
     (cond
-     ;; A live managed runtime that received Plan activation and advertised :experimental-plan proves support.
+     ;; A live managed runtime that received CLI/wrapper Plan activation and advertised :experimental-plan proves support.
      ((and live
            (eq rt lispm-desktop-kernel--plan-launched-rt)
            (or lispm-desktop-kernel--plan-launched-cmd-flag
-               lispm-desktop-kernel--plan-launched-inline
-               lispm-desktop-kernel--plan-launched-env)
+               lispm-desktop-kernel--plan-launched-inline)
            (lispm-desktop-kernel--hello-has-feature-p rt-hello :experimental-plan))
       (setq lispm-desktop-kernel--plan-rejected-program nil
             lispm-desktop-kernel--plan-launched-rejected nil
@@ -1438,6 +1464,7 @@ Returns `env-forced', `command-forced', `unsupported', `unsupported-program',
                                   (_ nil)))))))
     (cond
      ((and env-forced rt-has-plan) 'env-forced)
+     ((and (not want) cmd-forced rt-has-plan) 'command-forced)
      ((and live (null hello)
            (numberp started-at)
            (< (- (float-time) started-at) 10.0))
