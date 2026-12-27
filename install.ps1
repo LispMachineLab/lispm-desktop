@@ -470,7 +470,7 @@ function Install-StartMenuShortcut {
         $shortcut.Description = 'LispM Desktop on GNU Emacs'
         $shortcut.Save()
     } catch {
-        Write-Note "Could not create Start Menu shortcut at $shortcutPath: $_"
+        Write-Note "Could not create Start Menu shortcut at ${shortcutPath}: $_"
     }
 }
 
