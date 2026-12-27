@@ -102,8 +102,13 @@ function Test-EmacsVersionOk {
         return $false
     }
     try {
-        $out = & $EmacsPath -Q --batch --eval '(princ (if (version<= "30.1" emacs-version) "ok" "old"))' 2>$null
-        return ($LASTEXITCODE -eq 0 -and ($out -join '').Trim() -eq 'ok')
+        $out = (& $EmacsPath --version 2>$null) -join "`n"
+        if ($LASTEXITCODE -eq 0 -and $out -match 'GNU Emacs (\d+)\.(\d+)') {
+            $major = [int]$Matches[1]
+            $minor = [int]$Matches[2]
+            return ($major -gt 30 -or ($major -eq 30 -and $minor -ge 1))
+        }
+        return $false
     } catch {
         return $false
     }
@@ -373,7 +378,7 @@ function Install-Packages {
         '-L', $lispDir,
         '-l', 'lispm-desktop-deps',
         '-f', 'lispm-desktop-deps-batch-progress',
-        '--eval', '(setq user-init-file (expand-file-name "init.el" user-emacs-directory))',
+        '--eval', "(setq user-init-file (expand-file-name (symbol-name 'init.el) user-emacs-directory))",
         '-l', $initFile,
         '-f', 'lispm-desktop-store-install-defaults-batch'
     )
