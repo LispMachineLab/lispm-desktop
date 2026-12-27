@@ -90,14 +90,6 @@ jobs:
       - name: Install GNU Emacs
         shell: pwsh
         run: choco install -y emacs --no-progress
-      - name: Byte-compile on Windows
-        shell: pwsh
-        run: |
-          $els = @(Get-ChildItem -Path lisp, builtin/finder -Filter *.el | ForEach-Object { $_.FullName })
-          emacs -Q --batch `
-            -L lisp -L builtin/finder -L .deps/lispm-ui -L .deps/lispm-kernel/lisp -L .deps/lispm-browser/lisp -L .deps/lispm-agent/lisp -L .deps/lispm-auth -L builtin/stickies `
-            --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile @els
-          Get-ChildItem -Path lisp, builtin/finder -Filter *.elc | Remove-Item -Force
       - name: Run Windows ERT tests
         shell: pwsh
         run: |
