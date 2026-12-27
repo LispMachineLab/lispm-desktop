@@ -239,7 +239,20 @@ jobs:
         run: |
           $launcher = Join-Path $env:LOCALAPPDATA 'Programs\LispM\lispm.cmd'
           if (-not (Test-Path -LiteralPath $launcher)) { throw "Missing launcher: $launcher" }
-          & $launcher --batch --eval '(progn (unless (file-equal-p user-emacs-directory (expand-file-name "user" (getenv "LISPM_HOME"))) (error "Not the user profile: %s" user-emacs-directory)) (package-initialize) (dolist (package (quote (vertico consult magit))) (unless (package-installed-p package) (error "Not installed: %s" package))) (princ (format "LispM runs %s on Emacs %s (%s)\n" user-emacs-directory emacs-version system-type)))'
+          $checkEl = Join-Path $env:RUNNER_TEMP 'check-lispm.el'
+          @'
+          (unless (file-equal-p user-emacs-directory
+                                (expand-file-name "user" (getenv "LISPM_HOME")))
+            (error "Not the user profile: %s" user-emacs-directory))
+          (package-initialize)
+          (dolist (package '(vertico consult magit))
+            (unless (package-installed-p package)
+              (error "Not installed: %s" package)))
+          (princ (format "LispM runs %s on Emacs %s (%s)\n"
+                         user-emacs-directory emacs-version system-type))
+          '@ | Set-Content -LiteralPath $checkEl -Encoding utf8
+          & $launcher --batch -l $checkEl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Show what failed
         if: failure()
         shell: pwsh

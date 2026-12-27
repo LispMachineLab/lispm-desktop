@@ -434,13 +434,12 @@ function Install-Launcher {
 @echo off
 setlocal
 set "LISPM_USE_CONSOLE="
-for %%A in (%*) do (
-  if /I "%%~A"=="-nw" set "LISPM_USE_CONSOLE=1"
-  if /I "%%~A"=="--no-window-system" set "LISPM_USE_CONSOLE=1"
-  if /I "%%~A"=="--batch" set "LISPM_USE_CONSOLE=1"
-  if /I "%%~A"=="--version" set "LISPM_USE_CONSOLE=1"
-  if /I "%%~A"=="--help" set "LISPM_USE_CONSOLE=1"
-)
+set "LISPM_FIRST=%~1"
+if /I "%LISPM_FIRST%"=="-nw" set "LISPM_USE_CONSOLE=1"
+if /I "%LISPM_FIRST%"=="--no-window-system" set "LISPM_USE_CONSOLE=1"
+if /I "%LISPM_FIRST%"=="--batch" set "LISPM_USE_CONSOLE=1"
+if /I "%LISPM_FIRST%"=="--version" set "LISPM_USE_CONSOLE=1"
+if /I "%LISPM_FIRST%"=="--help" set "LISPM_USE_CONSOLE=1"
 if defined LISPM_USE_CONSOLE (
   "$($script:EmacsExe)" --init-directory="$($script:UserDir)" %*
   exit /b %ERRORLEVEL%
