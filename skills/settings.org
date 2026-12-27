@@ -83,8 +83,10 @@ for ~eval_elisp~.
     ~update-install-automatically~ (~true~ installs LispM's updates by themselves, as it quits;
     ~false~ asks first) and ~store-update-automatically~ (whether the App Store's applications
     update by themselves).
-  - ~kernel~: ~true~ to have LispM Kernel run LispM's background work; ~emacs-build~, the major
-    version of the Emacs LispM.app switches to, where LispM runs in LispM.app.
+  - ~kernel~: ~true~ to have LispM Kernel run LispM's background work; ~kernel-experimental-plan~:
+    ~true~, ~false~, or ~inherit~ (follow ~lispm-kernel-experimental-plan~) for experimental
+    algebraic Plan IR; ~emacs-build~, the major version of the Emacs LispM.app switches to, where
+    LispM runs in LispM.app.
 
 * The sandbox
 
@@ -794,7 +796,21 @@ does not change."
      ("kernel" kernel ,(lambda () lispm-desktop-kernel) "true, false"
       ,(lambda (value _ _)
          (lispm-desktop-skill-save 'lispm-desktop-kernel
-                                   (lispm-desktop-skill-boolean value)))))
+                                   (lispm-desktop-skill-boolean value))))
+     ("kernel-experimental-plan" kernel
+      ,(lambda ()
+         (let ((v (default-value 'lispm-desktop-kernel-experimental-plan)))
+           (cond ((eq v 'inherit) 'inherit)
+                 (v t)
+                 (t nil))))
+      "true, false, inherit"
+      ,(lambda (value _ _)
+         (let ((trimmed (downcase (string-trim value))))
+           (lispm-desktop-skill-save
+            'lispm-desktop-kernel-experimental-plan
+            (if (equal trimmed "inherit")
+                'inherit
+              (lispm-desktop-skill-boolean value)))))))
    (lispm-desktop-skill-kernel-settings)))
 
 (defun lispm-desktop-skill-setting (name)
