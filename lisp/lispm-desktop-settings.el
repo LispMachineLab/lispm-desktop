@@ -2090,15 +2090,25 @@ that a password given wrongly changes nothing."
 (defvar lispm-desktop-settings--kernel-timer nil
   "Timer drawing the Kernel panel again while it tells how far lispm-kernel is.")
 
-(defun lispm-desktop-settings--kernel-later ()
-  "Draw the Kernel panel again in a moment, while it is shown."
-  (unless (timerp lispm-desktop-settings--kernel-timer)
-    (setq lispm-desktop-settings--kernel-timer
-          (run-at-time 0.5 nil
-                       (lambda ()
-                         (setq lispm-desktop-settings--kernel-timer nil)
-                         (when (lispm-desktop-settings--shown-p 'kernel)
-                           (lispm-desktop-settings--render)))))))
+(defvar lispm-desktop-settings--kernel-timer-deadline nil
+  "Float-time deadline of `lispm-desktop-settings--kernel-timer'.")
+
+(defun lispm-desktop-settings--kernel-later (&optional delay)
+  "Draw the Kernel panel again after DELAY seconds (default 0.5), while shown."
+  (let* ((secs (or delay 0.5))
+         (target (+ (float-time) secs)))
+    (when (or (not (timerp lispm-desktop-settings--kernel-timer))
+              (null lispm-desktop-settings--kernel-timer-deadline)
+              (< target lispm-desktop-settings--kernel-timer-deadline))
+      (when (timerp lispm-desktop-settings--kernel-timer)
+        (cancel-timer lispm-desktop-settings--kernel-timer))
+      (setq lispm-desktop-settings--kernel-timer-deadline target
+            lispm-desktop-settings--kernel-timer
+            (run-at-time secs nil
+                         (lambda ()
+                           (setq lispm-desktop-settings--kernel-timer nil
+                                 lispm-desktop-settings--kernel-timer-deadline nil)
+                           (lispm-desktop-settings-refresh-kernel)))))))
 
 (defun lispm-desktop-settings--kernel-status ()
   "Insert how lispm-kernel stands, and the button doing what can be done
@@ -2106,6 +2116,15 @@ about it; keep drawing it while it changes by itself."
   (pcase (lispm-desktop-kernel-status)
     ('(off)
      (lispm-desktop-settings--paragraph (lispm-desktop-tr "Off: Emacs reads the sessions itself.")))
+    ('(draining)
+     (lispm-desktop-settings--paragraph (lispm-desktop-tr "Finishing pending work…"))
+     (insert "\n" (lispm-desktop-settings--indent))
+     (lispm-desktop-settings--button
+      (lispm-desktop-tr "Restart")
+      (lambda () (message "%s" (lispm-desktop-tr "Finishing pending work…")))
+      (lispm-desktop-tr "Finishing pending work…"))
+     (insert "\n")
+     (lispm-desktop-settings--kernel-later))
     (`(installing ,fraction)
      (lispm-desktop-settings--paragraph
       (if fraction
@@ -2166,6 +2185,68 @@ LispM runs on, which LispM.app switches."
   (insert "\n")
   (lispm-desktop-settings--paragraph
    (lispm-desktop-tr "A change takes effect at once, and nothing needs restarting.  What it lacks, the Installer gets."))
+  (insert "\n")
+  (let* ((raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
+         (plan-on (lispm-desktop-kernel-experimental-plan-effective-p)))
+    (lispm-desktop-settings--check-box
+     (lispm-desktop-tr "Experimental: Algebraic Plan IR")
+     plan-on
+     (lambda ()
+       (lispm-desktop-settings--save
+        'lispm-desktop-kernel-experimental-plan
+        (not plan-on))))
+    (if (eq raw-pref 'inherit)
+        (progn
+          (insert "\n")
+          (lispm-desktop-settings--paragraph
+           (lispm-desktop-tr "following lispm-kernel default")))
+      (insert "\n" (lispm-desktop-settings--indent))
+      (lispm-desktop-settings--button
+       (lispm-desktop-tr "Follow lispm-kernel Default")
+       (lambda ()
+         (lispm-desktop-settings--save
+          'lispm-desktop-kernel-experimental-plan
+          'inherit))
+       (lispm-desktop-tr "Stop overriding lispm-kernel-experimental-plan"))
+      (insert "\n")))
+  (insert "\n")
+  (lispm-desktop-settings--paragraph
+   (lispm-desktop-tr "Enables algebraic Plan IR, stamp caching, and opt-in agent wave scheduling in lispm-kernel (via LISPM_KERNEL_EXPERIMENTAL_PLAN or --experimental-plan).  Takes effect when lispm-kernel starts or restarts."))
+  (pcase (lispm-desktop-kernel-experimental-plan-state)
+    ('pending
+     (lispm-desktop-settings--kernel-later))
+    ('unconfirmed
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "Waiting for lispm-kernel handshake; restart if it stays unresponsive.")))
+    ('env-forced
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "LISPM_KERNEL_EXPERIMENTAL_PLAN is set in the environment and keeps Plan IR enabled.")))
+    ('launcher-forced
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "Plan IR is enabled by the configured kernel launcher.")))
+    ('launcher-blocked
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "The configured kernel launcher did not enable Plan IR.")))
+    ('unsupported
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "Experimental Plan IR requires a newer lispm-kernel client.")))
+    ('not-activated
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "lispm-kernel started without Plan IR enabled (check the kernel binary or launcher).")))
+    ('active
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "Active in lispm-kernel.")))
+    ('restart-needed
+     (insert "\n")
+     (lispm-desktop-settings--paragraph
+      (lispm-desktop-tr "Restart lispm-kernel to apply the Experimental Plan IR change."))))
   (lispm-desktop-settings--emacs-kernel))
 
 (defun lispm-desktop-settings--startup-added-p (item)
@@ -2663,7 +2744,27 @@ kept; with none of its panels showing here, leave it empty."
            (panels (lispm-desktop-settings--panels lispm-desktop-settings--category))
            (panel (or (assq lispm-desktop-settings--panel panels) (car panels))))
       (setq lispm-desktop-settings--panel (car panel))
-      (let ((control (lispm-desktop-settings--control-index)))
+      (let* ((control (lispm-desktop-settings--control-index))
+             (kernel-panel-p (eq (car panel) 'kernel))
+             (focus-label
+              (when-let* ((btn (and kernel-panel-p control (button-at (point)))))
+                (or (button-get btn 'lispm-ui-label)
+                    (buffer-substring-no-properties (button-start btn) (button-end btn)))))
+             (focus-occ
+              (when (and (stringp focus-label) (> (length focus-label) 0))
+                (let ((here (button-start (button-at (point))))
+                      (count 0))
+                  (save-excursion
+                    (goto-char (point-min))
+                    (let ((b (next-button (point) t)))
+                      (while (and b (< (button-start b) here))
+                        (let ((lbl (or (button-get b 'lispm-ui-label)
+                                       (buffer-substring-no-properties
+                                        (button-start b) (button-end b)))))
+                          (when (equal lbl focus-label)
+                            (setq count (1+ count))))
+                        (setq b (next-button b)))))
+                  count))))
         (erase-buffer)
         (when panel
           (insert (propertize " " 'display '(space :height (10))) "\n")
@@ -2671,13 +2772,47 @@ kept; with none of its panels showing here, leave it empty."
           (lispm-desktop-settings--frame-groups))
         (goto-char (point-min))
         (if control
-            ;; The keyboard stays on the control it was on.
-            (dotimes (_ (1+ control)) (forward-button 1 nil nil t))
+            ;; The keyboard stays on the control it was on, even if sibling controls appear or disappear.
+            (let ((matched nil))
+              (let ((find-label
+                     (lambda (target target-occ)
+                       (let ((want-lbl (string-trim target))
+                             (found nil)
+                             (seen 0)
+                             (b (next-button (point-min) t)))
+                         (while (and b (not found))
+                           (let ((lbl (string-trim
+                                       (or (button-get b 'lispm-ui-label)
+                                           (buffer-substring-no-properties
+                                            (button-start b) (button-end b))))))
+                             (when (equal lbl want-lbl)
+                               (if (= seen target-occ)
+                                   (setq found (button-start b))
+                                 (setq seen (1+ seen)))))
+                           (setq b (next-button b)))
+                         found))))
+                (when (and (stringp focus-label) (> (length focus-label) 0))
+                  (setq matched (funcall find-label focus-label focus-occ))
+                  (when (and (not matched)
+                             (equal focus-label (lispm-desktop-tr "Follow lispm-kernel Default")))
+                    (setq matched (funcall find-label
+                                           (lispm-desktop-tr "Experimental: Algebraic Plan IR")
+                                           0)))))
+              (if matched
+                  (goto-char matched)
+                (dotimes (_ (1+ control)) (forward-button 1 nil nil t))))
           (forward-line (1- line))))
       (setq lispm-ui-focus nil)
       (lispm-ui-show-focus)
       (run-hooks 'lispm-desktop-settings-after-fill-functions)
       (force-mode-line-update))))
+
+(defun lispm-desktop-settings-refresh-kernel ()
+  "Redraw only the Kernel panel buffer when it is currently shown."
+  (when (lispm-desktop-settings--shown-p 'kernel)
+    (when-let* ((buffer (get-buffer (lispm-desktop-settings--buffer-name
+                                     (lispm-desktop-settings-category 'kernel)))))
+      (lispm-desktop-settings--fill buffer))))
 
 (defun lispm-desktop-settings--render ()
   "Fill each control panel's window with the panel it shows, point kept."

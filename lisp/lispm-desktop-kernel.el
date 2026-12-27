@@ -76,6 +76,11 @@
 (defvar lispm-kernel-slice-seconds)
 (defvar lispm-kernel-desktop-program)
 (defvar lispm-kernel-desktop-last-error)
+(defvar lispm-kernel-desktop-start-function)
+(defvar lispm-kernel-desktop-start-hook)
+(defvar lispm-kernel-desktop-stop-hook)
+(defvar lispm-kernel-experimental-plan)
+(defvar lispm-kernel-experimental-plan-wrapper-safe)
 (defvar lispm-kernel-program-problem)
 (defvar lispm-kernel-program-progress)
 (defvar lispm-kernel-program-source)
@@ -84,7 +89,10 @@
 (defvar lispm-kernel-exec-timeout)
 (declare-function lispm-kernel-dispatch "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-live-p "ext:lispm-kernel" (runtime))
+(declare-function lispm-kernel-pending-p "ext:lispm-kernel" (runtime))
+(declare-function lispm-kernel-runtime-exited "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-runtime-hello "ext:lispm-kernel" (runtime))
+(declare-function lispm-kernel-runtime-p "ext:lispm-kernel" (object))
 (declare-function lispm-kernel-same-host-p "ext:lispm-kernel" (runtime path))
 (declare-function lispm-kernel-local-path "ext:lispm-kernel" (path))
 (declare-function lispm-kernel-submit "ext:lispm-kernel" (runtime job input &rest keys))
@@ -99,7 +107,9 @@
 (declare-function lispm-kernel-exec--finish "ext:lispm-kernel-exec" (program callback status value output))
 (declare-function lispm-kernel-exec--call "ext:lispm-kernel-exec" (callback &rest arguments))
 (declare-function lispm-kernel-desktop-status "ext:lispm-kernel-desktop" ())
+(declare-function lispm-kernel-desktop-peek-runtime "ext:lispm-kernel-desktop" ())
 (declare-function lispm-kernel-desktop-restart "ext:lispm-kernel-desktop" ())
+(declare-function lispm-desktop-settings-refresh-kernel "lispm-desktop-settings" ())
 (declare-function lispm-kernel-program-file "ext:lispm-kernel-program" ())
 (declare-function lispm-kernel-program-obtain "ext:lispm-kernel-program" ())
 (declare-function lispm-kernel-program-stop "ext:lispm-kernel-program" ())
@@ -122,6 +132,49 @@ default.  Until then, and where it cannot be, the sidebar reads the
 sessions, url.el downloads and Emacs runs the programs, as with nil."
   :type '(boolean :notify lispm-desktop-kernel--toggled)
   :group 'lispm-desktop)
+
+(defcustom lispm-desktop-kernel-experimental-plan 'inherit
+  "Experimental algebraic Plan IR preference for local `lispm-kernel'.
+When `inherit' (the default), follows `lispm-kernel-experimental-plan'
+(which defaults to nil).  Set to t to opt in, or nil to explicitly
+disable it.  Takes effect when lispm-kernel starts or restarts."
+  :type '(choice (const :tag "Follow lispm-kernel" inherit)
+                 (const :tag "Off" nil)
+                 (const :tag "On" t))
+  :group 'lispm-desktop)
+
+(defvar lispm-desktop-kernel--plan-launched-rt nil
+  "Managed local kernel runtime created by the latest launch.")
+
+(defvar lispm-desktop-kernel--plan-launched-want nil
+  "Effective Plan IR boolean requested for `--plan-launched-rt'.")
+
+(defvar lispm-desktop-kernel--plan-launched-env nil
+  "Non-nil when ambient `LISPM_KERNEL_EXPERIMENTAL_PLAN' was set at launch.")
+
+(defvar lispm-desktop-kernel--plan-launched-fallback nil
+  "Non-nil (`launcher-blocked') when launch fell back after env-injection error.")
+
+(defvar lispm-desktop-kernel--plan-launched-at nil
+  "Float timestamp of the latest managed local kernel launch.")
+
+(defvar lispm-desktop-kernel--plan-observed-rt nil
+  "Local kernel runtime whose handshake/exit transitions are being observed.")
+
+(defvar lispm-desktop-kernel--plan-observed-state nil
+  "Last observed runtime state (`pending', `hello', or `exited').")
+
+(defvar lispm-desktop-kernel--plan-observed-want nil
+  "Effective Plan IR preference when `--plan-observed-rt' was first seen.")
+
+(defvar lispm-desktop-kernel--plan-observed-env nil
+  "Ambient Plan IR env flag when `--plan-observed-rt' was first seen.")
+
+(defvar lispm-desktop-kernel--plan-last-env nil
+  "Last observed global boolean value of `LISPM_KERNEL_EXPERIMENTAL_PLAN'.")
+
+(defvar lispm-desktop-kernel--plan-env-timer nil
+  "Deferred timer reconciling global `LISPM_KERNEL_EXPERIMENTAL_PLAN' changes.")
 
 (defun lispm-desktop-kernel--asked-p ()
   "Return non-nil when `lispm-desktop-kernel' was set with Custom or
@@ -274,6 +327,68 @@ takes them.  This is `lispm-kernel-scheduler' while the kernel is on."
   (lispm-desktop-frame-request 'lispm-kernel)
   t)
 
+(defun lispm-desktop-kernel--schedule-settings-refresh ()
+  "Schedule an isolated Kernel panel refresh outside kernel dispatch."
+  (run-at-time 0 nil
+               (lambda ()
+                 (when (fboundp 'lispm-desktop-settings-refresh-kernel)
+                   (ignore-errors (lispm-desktop-settings-refresh-kernel))))))
+
+(defun lispm-desktop-kernel--hello-has-feature-p (hello feature)
+  "Return non-nil when handshake plist HELLO advertises FEATURE."
+  (and (listp hello)
+       (let ((features (ignore-errors (plist-get hello :features))))
+         (and (listp features)
+              (ignore-errors (and (memq feature features) t))))))
+
+(defun lispm-desktop-kernel--draining-p (&optional runtime)
+  "Return non-nil when RUNTIME (or current local runtime) exited with pending work."
+  (let ((rt (or runtime
+                (and (fboundp 'lispm-kernel-desktop-peek-runtime)
+                     (lispm-kernel-desktop-peek-runtime)))))
+    (and rt
+         (fboundp 'lispm-kernel-pending-p)
+         (lispm-kernel-pending-p rt)
+         (or (and (fboundp 'lispm-kernel-runtime-exited)
+                  (lispm-kernel-runtime-exited rt))
+             (and (fboundp 'lispm-kernel-live-p)
+                  (not (lispm-kernel-live-p rt))))
+         t)))
+
+(defun lispm-desktop-kernel--record-observed-rt (runtime)
+  "Snapshot preference and env the first time RUNTIME is observed."
+  (when (and runtime (not (eq runtime lispm-desktop-kernel--plan-observed-rt)))
+    (setq lispm-desktop-kernel--plan-observed-rt runtime
+          lispm-desktop-kernel--plan-observed-state nil
+          lispm-desktop-kernel--plan-observed-want (lispm-desktop-kernel-experimental-plan-effective-p)
+          lispm-desktop-kernel--plan-observed-env (lispm-desktop-kernel--env-plan-p))))
+
+(defun lispm-desktop-kernel--note-runtime-transition (runtime)
+  "Refresh the Kernel panel when local RUNTIME completes hello or drains exit."
+  (ignore-errors
+    (when (and runtime
+               (fboundp 'lispm-kernel-desktop-peek-runtime)
+               (eq runtime (lispm-kernel-desktop-peek-runtime)))
+      (lispm-desktop-kernel--record-observed-rt runtime)
+      (let* ((exited (or (and (fboundp 'lispm-kernel-runtime-exited)
+                              (lispm-kernel-runtime-exited runtime))
+                         (and (fboundp 'lispm-kernel-live-p)
+                              (not (lispm-kernel-live-p runtime)))))
+             (draining (and exited
+                            (fboundp 'lispm-kernel-pending-p)
+                            (lispm-kernel-pending-p runtime)))
+             (state (cond
+                     (draining 'draining)
+                     (exited 'exited)
+                     ((and (fboundp 'lispm-kernel-runtime-hello)
+                           (lispm-kernel-runtime-hello runtime))
+                      'hello)
+                     (t 'pending))))
+        (unless (eq state lispm-desktop-kernel--plan-observed-state)
+          (setq lispm-desktop-kernel--plan-observed-state state)
+          (when (memq state '(hello exited))
+            (lispm-desktop-kernel--schedule-settings-refresh)))))))
+
 (defun lispm-desktop-kernel--frame (deadline)
   "Take in the waiting kernels' messages until DEADLINE, a `float-time', at
 least one each; return non-nil while some wait still, for the clock to
@@ -283,7 +398,8 @@ come back.  This is the frame clock's client `lispm-kernel'."
     (dolist (runtime runtimes)
       ;; What is left over asks again, see `lispm-desktop-kernel--schedule'.
       (let ((lispm-kernel-slice-seconds (max 0 (- deadline (float-time)))))
-        (lispm-kernel-dispatch runtime)))
+        (lispm-kernel-dispatch runtime)
+        (lispm-desktop-kernel--note-runtime-transition runtime)))
     (and lispm-desktop-kernel--waiting t)))
 
 (defun lispm-desktop-kernel--clock-on ()
@@ -315,15 +431,275 @@ so itself."
   (or (bound-and-true-p lispm-kernel-sessions-mode)
       (bound-and-true-p lispm-kernel-desktop-mode)))
 
+;;;; Experimental Plan IR control
+
+(defun lispm-desktop-kernel--client-plan-value ()
+  "Return the effective boolean default of `lispm-kernel-experimental-plan'."
+  (cond
+   ((boundp 'lispm-kernel-experimental-plan)
+    (and (default-value 'lispm-kernel-experimental-plan) t))
+   (t
+    (let ((sv (get 'lispm-kernel-experimental-plan 'saved-value)))
+      (and (consp sv) (eq (car sv) t))))))
+
+(defun lispm-desktop-kernel-experimental-plan-effective-p ()
+  "Return the effective global experimental Plan IR boolean preference."
+  (let ((val (default-value 'lispm-desktop-kernel-experimental-plan)))
+    (if (eq val 'inherit)
+        (lispm-desktop-kernel--client-plan-value)
+      (and val t))))
+
+(defun lispm-desktop-kernel--client-native-plan-p ()
+  "Return non-nil when the installed `lispm-kernel' natively supports Plan IR."
+  (if (featurep 'lispm-kernel)
+      (and (custom-variable-p 'lispm-kernel-experimental-plan) t)
+    (and (or (featurep 'lispm-kernel-plan)
+             (let ((local-lp (cl-remove-if-not
+                              (lambda (d) (and (stringp d) (not (file-remote-p d))))
+                              load-path)))
+               (and local-lp
+                    (locate-library "lispm-kernel-plan" nil local-lp))))
+         t)))
+
+(defun lispm-desktop-kernel--client-start-hook-p ()
+  "Return non-nil when `lispm-kernel' exposes Plan IR and Desktop start hook."
+  (and (lispm-desktop-kernel--client-native-plan-p)
+       (or (not (featurep 'lispm-kernel-desktop))
+           (boundp 'lispm-kernel-desktop-start-function))
+       t))
+
+(defun lispm-desktop-kernel--client-plan-api-p ()
+  "Return non-nil when `lispm-kernel' exposes safe Plan IR opt-in via start hook."
+  (and (lispm-desktop-kernel--client-start-hook-p)
+       (or (not (featurep 'lispm-kernel))
+           (bound-and-true-p lispm-kernel-experimental-plan-wrapper-safe))
+       t))
+
+(defun lispm-desktop-kernel--env-plan-p (&optional env)
+  "Return non-nil when `LISPM_KERNEL_EXPERIMENTAL_PLAN' in ENV enables Plan IR.
+ENV defaults to `process-environment'."
+  (let ((raw (getenv-internal "LISPM_KERNEL_EXPERIMENTAL_PLAN"
+                              (or env process-environment))))
+    (and (stringp raw)
+         (> (length raw) 0)
+         (not (member (downcase raw) '("0" "false" "no" "off")))
+         t)))
+
+(defun lispm-desktop-kernel--plan-injection-error-p (err)
+  "Return non-nil when ERR is a Plan IR env-injection failure from the client."
+  (and (consp err)
+       (eq (car err) 'lispm-kernel-state-error)
+       (let ((msg (cadr err)))
+         (and (stringp msg)
+              (string-prefix-p "Cannot inject LISPM_KERNEL_EXPERIMENTAL_PLAN " msg)))))
+
+(defun lispm-desktop-kernel--around-start-runtime (orig program)
+  "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
+  (let* ((inherit-p (eq (default-value 'lispm-desktop-kernel-experimental-plan) 'inherit))
+         (want (lispm-desktop-kernel-experimental-plan-effective-p))
+         (env-on (lispm-desktop-kernel--env-plan-p))
+         (effective (and want
+                         (if (or inherit-p (lispm-desktop-kernel--client-plan-value))
+                             (lispm-desktop-kernel--client-native-plan-p)
+                           (lispm-desktop-kernel--client-plan-api-p))
+                         t))
+         (fallback nil)
+         (rt (condition-case err
+                 (let ((lispm-kernel-experimental-plan effective))
+                   (funcall orig program))
+               (error
+                (if (and effective (lispm-desktop-kernel--plan-injection-error-p err))
+                    (progn
+                      (setq fallback 'launcher-blocked)
+                      (let ((lispm-kernel-experimental-plan nil))
+                        (funcall orig program)))
+                  (signal (car err) (cdr err)))))))
+    (setq lispm-desktop-kernel--plan-launched-rt (and (fboundp 'lispm-kernel-runtime-p)
+                                                      (lispm-kernel-runtime-p rt)
+                                                      rt)
+          lispm-desktop-kernel--plan-launched-want effective
+          lispm-desktop-kernel--plan-launched-env env-on
+          lispm-desktop-kernel--plan-launched-fallback fallback
+          lispm-desktop-kernel--plan-launched-at (float-time))
+    (when lispm-desktop-kernel--plan-launched-rt
+      (lispm-desktop-kernel--schedule-settings-refresh))
+    rt))
+
+(defun lispm-desktop-kernel--on-stop ()
+  "Clear transient runtime state and refresh the Kernel panel on stop."
+  (setq lispm-desktop-kernel--plan-launched-rt nil
+        lispm-desktop-kernel--plan-launched-want nil
+        lispm-desktop-kernel--plan-launched-env nil
+        lispm-desktop-kernel--plan-launched-fallback nil
+        lispm-desktop-kernel--plan-observed-rt nil
+        lispm-desktop-kernel--plan-observed-state nil
+        lispm-desktop-kernel--plan-observed-want nil
+        lispm-desktop-kernel--plan-observed-env nil)
+  (lispm-desktop-kernel--schedule-settings-refresh))
+
+(defun lispm-desktop-kernel--on-start ()
+  "Record initial preference and env snapshot when a local runtime starts."
+  (when (fboundp 'lispm-kernel-desktop-peek-runtime)
+    (lispm-desktop-kernel--record-observed-rt (lispm-kernel-desktop-peek-runtime))))
+
+(defun lispm-desktop-kernel--install-start-hook ()
+  "Install Desktop's managed launch wrapper via public hook on capable clients."
+  (when (boundp 'lispm-kernel-desktop-start-hook)
+    (add-hook 'lispm-kernel-desktop-start-hook #'lispm-desktop-kernel--on-start))
+  (when (boundp 'lispm-kernel-desktop-stop-hook)
+    (add-hook 'lispm-kernel-desktop-stop-hook #'lispm-desktop-kernel--on-stop))
+  (when (and (lispm-desktop-kernel--client-start-hook-p)
+             (boundp 'lispm-kernel-desktop-start-function))
+    (add-function :around lispm-kernel-desktop-start-function
+                  #'lispm-desktop-kernel--around-start-runtime)))
+
+(defun lispm-desktop-kernel--remove-start-hook ()
+  "Remove Desktop's managed launch wrapper and stop hook."
+  (when (boundp 'lispm-kernel-desktop-start-hook)
+    (remove-hook 'lispm-kernel-desktop-start-hook #'lispm-desktop-kernel--on-start))
+  (when (boundp 'lispm-kernel-desktop-stop-hook)
+    (remove-hook 'lispm-kernel-desktop-stop-hook #'lispm-desktop-kernel--on-stop))
+  (when (boundp 'lispm-kernel-desktop-start-function)
+    (remove-function lispm-kernel-desktop-start-function
+                     #'lispm-desktop-kernel--around-start-runtime)))
+
+(defun lispm-desktop-kernel-experimental-plan-state ()
+  "Return current status of experimental Plan IR for Control Panels.
+Returns one of `env-forced', `unsupported', `not-activated',
+`launcher-blocked', `launcher-forced', `pending', `unconfirmed',
+`restart-needed', `active', or `off'."
+  (let* ((raw-pref (default-value 'lispm-desktop-kernel-experimental-plan))
+         (inherit-p (eq raw-pref 'inherit))
+         (env-forced (lispm-desktop-kernel--env-plan-p))
+         (want (lispm-desktop-kernel-experimental-plan-effective-p))
+         (native-ok (lispm-desktop-kernel--client-native-plan-p))
+         (hook-ok (lispm-desktop-kernel--client-start-hook-p))
+         (api-ok (lispm-desktop-kernel--client-plan-api-p))
+         (opt-in-ok (if (or inherit-p (lispm-desktop-kernel--client-plan-value))
+                        native-ok
+                      api-ok))
+         (opt-out-ok (if inherit-p native-ok hook-ok))
+         (rt (and lispm-desktop-kernel
+                  (lispm-desktop-kernel--on-p)
+                  (fboundp 'lispm-kernel-desktop-peek-runtime)
+                  (lispm-kernel-desktop-peek-runtime)))
+         (_ (lispm-desktop-kernel--record-observed-rt rt))
+         (live (and rt (fboundp 'lispm-kernel-live-p) (lispm-kernel-live-p rt)))
+         (hello (and live (fboundp 'lispm-kernel-runtime-hello)
+                     (lispm-kernel-runtime-hello rt)))
+         (rt-has-plan (lispm-desktop-kernel--hello-has-feature-p hello :experimental-plan))
+         (managed-rt-p (and rt (eq rt lispm-desktop-kernel--plan-launched-rt)))
+         (started-at (when (and live (null hello))
+                       (or (and managed-rt-p
+                                lispm-desktop-kernel--plan-launched-at)
+                           (and (fboundp 'lispm-kernel-desktop-status)
+                                (pcase (lispm-kernel-desktop-status)
+                                  (`(running ,_ ,since) since)
+                                  (_ nil)))))))
+    (cond
+     ((and env-forced rt-has-plan
+           (not (and (not want) managed-rt-p lispm-desktop-kernel--plan-launched-want)))
+      'env-forced)
+     ((and live (null hello)
+           (numberp started-at)
+           (< (- (float-time) started-at) 10.0))
+      'pending)
+     ((and live (null hello)) 'unconfirmed)
+     ((and (not opt-in-ok) (not rt-has-plan) want)
+      'unsupported)
+     ((and want hello (not rt-has-plan)
+           managed-rt-p
+           (eq lispm-desktop-kernel--plan-launched-fallback 'launcher-blocked))
+      'launcher-blocked)
+     ((and (or want env-forced) hello (not rt-has-plan)
+           (if managed-rt-p
+               (if want
+                   lispm-desktop-kernel--plan-launched-want
+                 lispm-desktop-kernel--plan-launched-env)
+             (and (not hook-ok)
+                  (if want
+                      lispm-desktop-kernel--plan-observed-want
+                    lispm-desktop-kernel--plan-observed-env))))
+      'not-activated)
+     ((and env-forced (null rt)) 'env-forced)
+     ((and (not want) hello rt-has-plan (not env-forced)
+           (not (if managed-rt-p
+                    lispm-desktop-kernel--plan-launched-env
+                  lispm-desktop-kernel--plan-observed-env))
+           (or (not opt-out-ok)
+               (and managed-rt-p (not lispm-desktop-kernel--plan-launched-want))
+               (and (not managed-rt-p) (not lispm-desktop-kernel--plan-observed-want))))
+      'launcher-forced)
+     ((and hello
+           (or (not (eq (and (or want env-forced) t) rt-has-plan))
+               (and (not want) rt-has-plan managed-rt-p
+                    lispm-desktop-kernel--plan-launched-want)))
+      'restart-needed)
+     (rt-has-plan 'active)
+     (t 'off))))
+
+(defun lispm-desktop-kernel--plan-pref-changed (_symbol _value operation _where)
+  "Refresh the Kernel control panel when Plan IR preferences change globally."
+  (when (eq operation 'set)
+    (lispm-desktop-kernel--schedule-settings-refresh)))
+
+(defun lispm-desktop-kernel--plan-env-changed (_symbol _newval operation where)
+  "Refresh the Kernel panel if global `LISPM_KERNEL_EXPERIMENTAL_PLAN' flips."
+  (when (and (null where)
+             (memq operation '(set unlet))
+             (not (timerp lispm-desktop-kernel--plan-env-timer))
+             (not (eq (lispm-desktop-kernel--env-plan-p
+                       (default-value 'process-environment))
+                      lispm-desktop-kernel--plan-last-env)))
+    (setq lispm-desktop-kernel--plan-env-timer
+          (run-at-time 0 nil
+                       (lambda ()
+                         (setq lispm-desktop-kernel--plan-env-timer nil)
+                         (let ((now (lispm-desktop-kernel--env-plan-p
+                                     (default-value 'process-environment))))
+                           (unless (eq now lispm-desktop-kernel--plan-last-env)
+                             (setq lispm-desktop-kernel--plan-last-env now)
+                             (lispm-desktop-kernel--schedule-settings-refresh))))))))
+
+(setq lispm-desktop-kernel--plan-last-env
+      (lispm-desktop-kernel--env-plan-p (default-value 'process-environment)))
+
+(add-variable-watcher 'lispm-desktop-kernel-experimental-plan
+                      #'lispm-desktop-kernel--plan-pref-changed)
+(add-variable-watcher 'lispm-kernel-experimental-plan
+                      #'lispm-desktop-kernel--plan-pref-changed)
+(add-variable-watcher 'process-environment
+                      #'lispm-desktop-kernel--plan-env-changed)
+
+(defun lispm-desktop-kernel-unload-function ()
+  "Remove Plan IR watchers and launch hooks when unloading."
+  (when (timerp lispm-desktop-kernel--plan-env-timer)
+    (cancel-timer lispm-desktop-kernel--plan-env-timer)
+    (setq lispm-desktop-kernel--plan-env-timer nil))
+  (remove-variable-watcher 'lispm-desktop-kernel-experimental-plan
+                           #'lispm-desktop-kernel--plan-pref-changed)
+  (remove-variable-watcher 'lispm-kernel-experimental-plan
+                           #'lispm-desktop-kernel--plan-pref-changed)
+  (remove-variable-watcher 'process-environment
+                           #'lispm-desktop-kernel--plan-env-changed)
+  (lispm-desktop-kernel--remove-start-hook)
+  nil)
+
 (defun lispm-desktop-kernel--turn-on ()
   "Turn on the kernel's mode reading the agents' sessions, which gets the
 kernel's program in the background, its messages on the frame clock,
 then `lispm-kernel-package-mode' and `lispm-kernel-exec-mode', where the
 kernel's Lisp has them."
   (lispm-desktop-kernel--load)
+  (lispm-desktop-kernel--install-start-hook)
   (lispm-desktop-kernel--clock-on)
   (unless (lispm-desktop-kernel--on-p)
-    (funcall (lispm-desktop-kernel--mode) 1))
+    (condition-case err
+        (funcall (lispm-desktop-kernel--mode) 1)
+      (error
+       (lispm-desktop-kernel--remove-start-hook)
+       (lispm-desktop-kernel--on-stop)
+       (signal (car err) (cdr err)))))
   (when (and (require 'lispm-kernel-package nil t) (not lispm-kernel-package-mode))
     (lispm-kernel-package-mode 1))
   (when (and (require 'lispm-kernel-exec nil t) (not lispm-kernel-exec-mode))
@@ -364,13 +740,24 @@ modes off."
       (lispm-kernel-package-mode -1))
     (when (lispm-desktop-kernel--on-p)
       (funcall (lispm-desktop-kernel--mode) -1))
-    (lispm-desktop-kernel--clock-off)))
+    (lispm-desktop-kernel--remove-start-hook)
+    (lispm-desktop-kernel--clock-off)
+    (setq lispm-desktop-kernel--plan-launched-rt nil
+          lispm-desktop-kernel--plan-launched-want nil
+          lispm-desktop-kernel--plan-launched-env nil
+          lispm-desktop-kernel--plan-launched-fallback nil
+          lispm-desktop-kernel--plan-observed-rt nil
+          lispm-desktop-kernel--plan-observed-state nil
+          lispm-desktop-kernel--plan-observed-want nil
+          lispm-desktop-kernel--plan-observed-env nil)))
 
 (defun lispm-desktop-kernel-restart ()
   "Start lispm-kernel again at once, or try again to turn it on."
   (interactive)
   (cond ((not lispm-desktop-kernel)
          (user-error (lispm-desktop-tr "lispm-kernel is off")))
+        ((lispm-desktop-kernel--draining-p)
+         (user-error (lispm-desktop-tr "Finishing pending work…")))
         ((not (lispm-desktop-kernel--on-p))
          (lispm-desktop-kernel-apply t t))
         ((fboundp 'lispm-kernel-desktop-restart)
@@ -402,6 +789,7 @@ modes off."
            (list 'stopped (or (nth 2 job)
                               (bound-and-true-p lispm-kernel-program-problem)
                               (lispm-desktop-kernel--why (bound-and-true-p lispm-kernel-desktop-last-error)))))
+          ((lispm-desktop-kernel--draining-p) '(draining))
           ((fboundp 'lispm-kernel-desktop-status)
            (pcase (lispm-kernel-desktop-status)
              (`(running ,process ,since) (list 'running (process-id process) since))
