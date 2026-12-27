@@ -317,7 +317,7 @@ mod windows_pty {
     use std::process::ExitStatus;
     use std::ptr::{null, null_mut};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Condvar, Mutex};
 
     use alacritty_terminal::event::{OnResize, WindowSize};
     use alacritty_terminal::tty::windows::{PTY_CHILD_EVENT_TOKEN, PTY_READ_WRITE_TOKEN};
@@ -369,21 +369,38 @@ mod windows_pty {
         }
     }
 
-    struct ReadBuffer {
+    const READ_BUFFER_CAPACITY: usize = 1024 * 1024;
+    const WRITE_BUFFER_CAPACITY: usize = 256 * 1024;
+
+    struct ReadBufferState {
         bytes: VecDeque<u8>,
         eof: bool,
+        closed: bool,
+    }
+
+    struct ReadQueue {
+        state: Mutex<ReadBufferState>,
+        space_available: Condvar,
+        eof_reached: Condvar,
     }
 
     /// Buffered ConPTY reader drained by alacritty's event loop.
     pub struct Output {
-        buffer: Arc<Mutex<ReadBuffer>>,
+        queue: Arc<ReadQueue>,
         poller: Arc<Mutex<Option<Arc<Poller>>>>,
         watch: Watch,
     }
 
     impl Read for Output {
         fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
-            let mut guard = self.buffer.lock().map_err(|_| io::Error::other("buffer lock poisoned"))?;
+            if dst.is_empty() {
+                return Ok(0);
+            }
+            let mut guard = self
+                .queue
+                .state
+                .lock()
+                .map_err(|_| io::Error::other("buffer lock poisoned"))?;
             if guard.bytes.is_empty() {
                 if guard.eof {
                     return Ok(0);
@@ -397,6 +414,7 @@ mod windows_pty {
                 }
             }
             let has_more = !guard.bytes.is_empty();
+            self.queue.space_available.notify_one();
             drop(guard);
             (self.watch)(&dst[..count]);
             if has_more {
@@ -410,9 +428,20 @@ mod windows_pty {
         }
     }
 
-    /// Synchronous ConPTY input pipe writer.
+    struct WriteBufferState {
+        bytes: VecDeque<u8>,
+        closed: bool,
+        writable_interest: bool,
+    }
+
+    struct WriteQueue {
+        state: Mutex<WriteBufferState>,
+        data_available: Condvar,
+    }
+
+    /// Non-blocking ConPTY input writer backed by a dedicated writer thread.
     pub struct Input {
-        handle: SendHandle,
+        queue: Arc<WriteQueue>,
     }
 
     impl Write for Input {
@@ -420,14 +449,25 @@ mod windows_pty {
             if buf.is_empty() {
                 return Ok(0);
             }
-            let mut written: u32 = 0;
-            let len = buf.len().min(u32::MAX as usize) as u32;
-            let ok = unsafe { WriteFile(self.handle.0, buf.as_ptr(), len, &mut written, null_mut()) };
-            if ok == 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(written as usize)
+            let mut guard = self
+                .queue
+                .state
+                .lock()
+                .map_err(|_| io::Error::other("write queue lock poisoned"))?;
+            if guard.closed {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
             }
+            let remaining = WRITE_BUFFER_CAPACITY.saturating_sub(guard.bytes.len());
+            if remaining == 0 {
+                return Err(io::Error::from(io::ErrorKind::WouldBlock));
+            }
+            let count = buf.len().min(remaining);
+            let was_empty = guard.bytes.is_empty();
+            guard.bytes.extend(&buf[..count]);
+            if was_empty {
+                self.queue.data_available.notify_one();
+            }
+            Ok(count)
         }
 
         fn flush(&mut self) -> io::Result<()> {
@@ -438,7 +478,7 @@ mod windows_pty {
     pub struct Pty {
         // Drop order: terminate process and close ConPTY before closing pipes.
         process: SendHandle,
-        hpc: ConptyHandle,
+        hpc: Arc<Mutex<Option<ConptyHandle>>>,
         output: Output,
         input: Input,
         poller: Arc<Mutex<Option<Arc<Poller>>>>,
@@ -630,9 +670,26 @@ mod windows_pty {
             let wait_process = SendHandle(wait_handle);
 
             let poller: Arc<Mutex<Option<Arc<Poller>>>> = Arc::new(Mutex::new(None));
-            let buffer = Arc::new(Mutex::new(ReadBuffer { bytes: VecDeque::new(), eof: false }));
+            let read_queue = Arc::new(ReadQueue {
+                state: Mutex::new(ReadBufferState {
+                    bytes: VecDeque::new(),
+                    eof: false,
+                    closed: false,
+                }),
+                space_available: Condvar::new(),
+                eof_reached: Condvar::new(),
+            });
+            let write_queue = Arc::new(WriteQueue {
+                state: Mutex::new(WriteBufferState {
+                    bytes: VecDeque::new(),
+                    closed: false,
+                    writable_interest: false,
+                }),
+                data_available: Condvar::new(),
+            });
+            let hpc = Arc::new(Mutex::new(Some(hpc)));
 
-            let reader_buf = buffer.clone();
+            let reader_queue = read_queue.clone();
             let reader_poller = poller.clone();
             std::thread::Builder::new().name(format!("lispm-desktop-term read {pid}")).spawn(move || {
                 let _handle = conout_read;
@@ -649,8 +706,9 @@ mod windows_pty {
                         )
                     };
                     if ok == 0 || read_bytes == 0 {
-                        if let Ok(mut guard) = reader_buf.lock() {
+                        if let Ok(mut guard) = reader_queue.state.lock() {
                             guard.eof = true;
+                            reader_queue.eof_reached.notify_all();
                         }
                         if let Ok(slot) = reader_poller.lock() {
                             if let Some(p) = slot.as_ref() {
@@ -659,13 +717,97 @@ mod windows_pty {
                         }
                         break;
                     }
-                    if let Ok(mut guard) = reader_buf.lock() {
-                        guard.bytes.extend(&chunk[..read_bytes as usize]);
-                    }
-                    if let Ok(slot) = reader_poller.lock() {
-                        if let Some(p) = slot.as_ref() {
-                            let _ = p.post(CompletionPacket::new(Event::readable(PTY_READ_WRITE_TOKEN)));
+                    let mut offset = 0usize;
+                    let total = read_bytes as usize;
+                    while offset < total {
+                        let mut guard = match reader_queue.state.lock() {
+                            Ok(g) => g,
+                            Err(_) => return,
+                        };
+                        while guard.bytes.len() >= READ_BUFFER_CAPACITY && !guard.closed {
+                            guard = match reader_queue.space_available.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
                         }
+                        if guard.closed {
+                            guard.eof = true;
+                            reader_queue.eof_reached.notify_all();
+                            return;
+                        }
+                        let was_empty = guard.bytes.is_empty();
+                        let avail = READ_BUFFER_CAPACITY - guard.bytes.len();
+                        let take = avail.min(total - offset);
+                        guard.bytes.extend(&chunk[offset..offset + take]);
+                        offset += take;
+                        drop(guard);
+                        if was_empty {
+                            if let Ok(slot) = reader_poller.lock() {
+                                if let Some(p) = slot.as_ref() {
+                                    let _ = p.post(CompletionPacket::new(Event::readable(PTY_READ_WRITE_TOKEN)));
+                                }
+                            }
+                        }
+                    }
+                }
+            })?;
+
+            let writer_queue = write_queue.clone();
+            let writer_poller = poller.clone();
+            std::thread::Builder::new().name(format!("lispm-desktop-term write {pid}")).spawn(move || {
+                let _handle = conin_write;
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let (count, notify_writable) = {
+                        let mut guard = match writer_queue.state.lock() {
+                            Ok(g) => g,
+                            Err(_) => return,
+                        };
+                        while guard.bytes.is_empty() && !guard.closed {
+                            guard = match writer_queue.data_available.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                        if guard.bytes.is_empty() && guard.closed {
+                            return;
+                        }
+                        let was_full = guard.bytes.len() >= WRITE_BUFFER_CAPACITY;
+                        let count = chunk.len().min(guard.bytes.len());
+                        for slot in &mut chunk[..count] {
+                            if let Some(byte) = guard.bytes.pop_front() {
+                                *slot = byte;
+                            }
+                        }
+                        let notify_writable = was_full && guard.writable_interest;
+                        (count, notify_writable)
+                    };
+                    if notify_writable {
+                        if let Ok(slot) = writer_poller.lock() {
+                            if let Some(p) = slot.as_ref() {
+                                let _ = p.post(CompletionPacket::new(Event::writable(PTY_READ_WRITE_TOKEN)));
+                            }
+                        }
+                    }
+                    let mut written_total = 0usize;
+                    while written_total < count {
+                        let mut written: u32 = 0;
+                        let ok = unsafe {
+                            WriteFile(
+                                _handle.0,
+                                chunk[written_total..count].as_ptr(),
+                                (count - written_total) as u32,
+                                &mut written,
+                                null_mut(),
+                            )
+                        };
+                        if ok == 0 || written == 0 {
+                            if let Ok(mut guard) = writer_queue.state.lock() {
+                                guard.closed = true;
+                            }
+                            return;
+                        }
+                        written_total += written as usize;
                     }
                 }
             })?;
@@ -675,6 +817,8 @@ mod windows_pty {
             let child_exited = Arc::new(AtomicBool::new(false));
             let waiter_flag = child_exited.clone();
             let waiter_poller = poller.clone();
+            let waiter_hpc = hpc.clone();
+            let waiter_read_queue = read_queue.clone();
             std::thread::Builder::new().name(format!("lispm-desktop-term wait {pid}")).spawn(move || {
                 let _proc = wait_process;
                 unsafe {
@@ -688,6 +832,29 @@ mod windows_pty {
                     *slot = Some(ExitStatus::from_raw(code));
                 }
                 waiter_exit.known.notify_all();
+                // Close ConPTY so the output pipe reaches EOF, then wait for
+                // the reader thread to drain all remaining bytes before
+                // reporting child exit.
+                let closed_hpc = waiter_hpc.lock().ok().and_then(|mut guard| guard.take());
+                drop(closed_hpc);
+                let has_unread = if let Ok(mut guard) = waiter_read_queue.state.lock() {
+                    while !guard.eof && !guard.closed {
+                        guard = match waiter_read_queue.eof_reached.wait(guard) {
+                            Ok(g) => g,
+                            Err(_) => break,
+                        };
+                    }
+                    !guard.bytes.is_empty()
+                } else {
+                    false
+                };
+                if has_unread {
+                    if let Ok(slot) = waiter_poller.lock() {
+                        if let Some(p) = slot.as_ref() {
+                            let _ = p.post(CompletionPacket::new(Event::readable(PTY_READ_WRITE_TOKEN)));
+                        }
+                    }
+                }
                 waiter_flag.store(true, Ordering::Release);
                 if let Ok(slot) = waiter_poller.lock() {
                     if let Some(p) = slot.as_ref() {
@@ -699,8 +866,8 @@ mod windows_pty {
             Ok(Pty {
                 process,
                 hpc,
-                output: Output { buffer, poller: poller.clone(), watch },
-                input: Input { handle: conin_write },
+                output: Output { queue: read_queue, poller: poller.clone(), watch },
+                input: Input { queue: write_queue },
                 poller,
                 child_exited,
                 child_reported: false,
@@ -720,9 +887,20 @@ mod windows_pty {
 
     impl Drop for Pty {
         fn drop(&mut self) {
+            if let Ok(mut guard) = self.output.queue.state.lock() {
+                guard.closed = true;
+                self.output.queue.space_available.notify_all();
+                self.output.queue.eof_reached.notify_all();
+            }
+            if let Ok(mut guard) = self.input.queue.state.lock() {
+                guard.closed = true;
+                self.input.queue.data_available.notify_all();
+            }
             unsafe {
                 TerminateProcess(self.process.0, 1);
             }
+            let closed_hpc = self.hpc.lock().ok().and_then(|mut guard| guard.take());
+            drop(closed_hpc);
         }
     }
 
@@ -734,10 +912,22 @@ mod windows_pty {
             if let Ok(mut slot) = self.poller.lock() {
                 *slot = Some(poll.clone());
             }
-            if interest.writable {
+            let can_write = if let Ok(mut guard) = self.input.queue.state.lock() {
+                guard.writable_interest = interest.writable;
+                interest.writable && !guard.closed && guard.bytes.len() < WRITE_BUFFER_CAPACITY
+            } else {
+                false
+            };
+            if can_write {
                 let _ = poll.post(CompletionPacket::new(Event::writable(PTY_READ_WRITE_TOKEN)));
             }
-            let has_output = self.output.buffer.lock().map(|b| !b.bytes.is_empty() || b.eof).unwrap_or(false);
+            let has_output = self
+                .output
+                .queue
+                .state
+                .lock()
+                .map(|b| !b.bytes.is_empty() || b.eof)
+                .unwrap_or(false);
             if interest.readable && has_output {
                 let _ = poll.post(CompletionPacket::new(Event::readable(PTY_READ_WRITE_TOKEN)));
             }
@@ -754,6 +944,9 @@ mod windows_pty {
         fn deregister(&mut self, _poll: &Arc<Poller>) -> io::Result<()> {
             if let Ok(mut slot) = self.poller.lock() {
                 *slot = None;
+            }
+            if let Ok(mut guard) = self.input.queue.state.lock() {
+                guard.writable_interest = false;
             }
             Ok(())
         }
@@ -781,8 +974,12 @@ mod windows_pty {
 
     impl OnResize for Pty {
         fn on_resize(&mut self, size: WindowSize) {
-            unsafe {
-                let _ = ResizePseudoConsole(self.hpc.0, coord(size));
+            if let Ok(guard) = self.hpc.lock() {
+                if let Some(hpc) = guard.as_ref() {
+                    unsafe {
+                        let _ = ResizePseudoConsole(hpc.0, coord(size));
+                    }
+                }
             }
         }
     }

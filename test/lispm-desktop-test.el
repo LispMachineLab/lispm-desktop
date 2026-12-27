@@ -9585,8 +9585,13 @@ for, and none is published for the others."
   (should (equal (lispm-desktop-term--target "arm64-unknown-freebsd15.2") "aarch64-unknown-freebsd"))
   (should-not (lispm-desktop-term--target "aarch64-unknown-linux-musl"))
   (should-not (lispm-desktop-term--target "x86_64-pc-linux-musl"))
-  (should (equal (lispm-desktop-term--target "x86_64-w64-mingw32") "x86_64-pc-windows-msvc"))
-  (should (equal (lispm-desktop-term--target "aarch64-w64-mingw32") "aarch64-pc-windows-msvc"))
+  (let ((system-configuration-options "--prefix=/ucrt64"))
+    (should (equal (lispm-desktop-term--target "x86_64-w64-mingw32") "x86_64-pc-windows-msvc"))
+    (should (equal (lispm-desktop-term--target "aarch64-w64-mingw32") "aarch64-pc-windows-msvc")))
+  (should (equal (lispm-desktop-term--target "x86_64-pc-windows-msvc") "x86_64-pc-windows-msvc"))
+  (let ((system-configuration-options "--prefix=/mingw64")
+        (system-configuration-features "NATIVE_COMP"))
+    (should-not (lispm-desktop-term--target "x86_64-w64-mingw32")))
   (should-not (lispm-desktop-term--target "sparc64-unknown-netbsd"))
   (should (equal (lispm-desktop-term--asset "aarch64-apple-darwin")
                  "liblispm_desktop_term-aarch64-apple-darwin.dylib"))
@@ -22477,13 +22482,39 @@ a cleanup prompt."
     (should (equal (lispm-desktop-needs-install-command need) "winget install ripgrep"))))
 
 (ert-deftest lispm-desktop-test-windows-term-target-and-asset ()
-  "Terminal module target and asset naming support Windows x86_64 and arm64."
-  (should (equal (lispm-desktop-term--target "x86_64-w64-mingw32") "x86_64-pc-windows-msvc"))
-  (should (equal (lispm-desktop-term--target "aarch64-w64-mingw32") "aarch64-pc-windows-msvc"))
+  "Terminal module target and asset naming support UCRT/MSVC Windows builds
+and reject MSVCRT-only MinGW builds."
+  (let ((system-configuration-options "--prefix=/ucrt64"))
+    (should (equal (lispm-desktop-term--target "x86_64-w64-mingw32") "x86_64-pc-windows-msvc"))
+    (should (equal (lispm-desktop-term--target "aarch64-w64-mingw32") "aarch64-pc-windows-msvc")))
+  (should (equal (lispm-desktop-term--target "x86_64-pc-windows-msvc") "x86_64-pc-windows-msvc"))
+  (should (equal (lispm-desktop-term--target "aarch64-pc-windows-msvc") "aarch64-pc-windows-msvc"))
+  (let ((system-configuration-options "--prefix=/mingw64")
+        (system-configuration-features "NATIVE_COMP"))
+    (should-not (lispm-desktop-term--target "x86_64-w64-mingw32"))
+    (should-not (lispm-desktop-term--target "aarch64-w64-mingw32")))
   (should (equal (lispm-desktop-term--asset "x86_64-pc-windows-msvc")
                  "lispm_desktop_term-x86_64-pc-windows-msvc.dll"))
   (should (equal (lispm-desktop-term--asset "aarch64-pc-windows-msvc")
                  "lispm_desktop_term-aarch64-pc-windows-msvc.dll")))
+
+(ert-deftest lispm-desktop-test-windows-update-needs-installer ()
+  "An update changing install.ps1 triggers the installer on Windows without
+requiring macOS LispM.app."
+  (skip-unless (executable-find "git"))
+  (lispm-desktop-test--with-update
+    (pcase-let ((`(,root ,checkout ,work) (lispm-desktop-test--update-repositories)))
+      (unwind-protect
+          (cl-letf (((symbol-function 'lispm-desktop-update--desktop-p) #'always)
+                    ((symbol-function 'lispm-desktop-update--app) #'ignore))
+            (lispm-desktop-test--update-push work "install.ps1" "Update Windows installer")
+            (lispm-desktop-test--update-release work "v0.2.0")
+            (let ((result (lispm-desktop-test--update-check checkout)))
+              (should (plist-get result :app))
+              (setq lispm-desktop-update--results (list result))
+              (let ((system-type 'windows-nt))
+                (should (lispm-desktop-update-needs-installer-p)))))
+        (delete-directory root t)))))
 
 (ert-deftest lispm-desktop-test-windows-startup-login-file ()
   "Windows login startup file uses the user's Startup folder under APPDATA."

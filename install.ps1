@@ -433,6 +433,7 @@ function Install-Launcher {
     $cmdBody = @"
 @echo off
 setlocal
+chcp 65001 >nul
 set "LISPM_USE_CONSOLE="
 set "LISPM_FIRST=%~1"
 if /I "%LISPM_FIRST%"=="-nw" set "LISPM_USE_CONSOLE=1"
@@ -440,14 +441,15 @@ if /I "%LISPM_FIRST%"=="--no-window-system" set "LISPM_USE_CONSOLE=1"
 if /I "%LISPM_FIRST%"=="--batch" set "LISPM_USE_CONSOLE=1"
 if /I "%LISPM_FIRST%"=="--version" set "LISPM_USE_CONSOLE=1"
 if /I "%LISPM_FIRST%"=="--help" set "LISPM_USE_CONSOLE=1"
-if defined LISPM_USE_CONSOLE (
-  "$($script:EmacsExe)" --init-directory="$($script:UserDir)" %*
-  exit /b %ERRORLEVEL%
-)
+if not defined LISPM_USE_CONSOLE goto :gui
+"$($script:EmacsExe)" --init-directory="$($script:UserDir)" %*
+exit /b %ERRORLEVEL%
+:gui
 start "" "$($script:RunEmacsExe)" --init-directory="$($script:UserDir)" %*
 "@
     $crlf = ($cmdBody -replace "`r`n", "`n") -replace "`n", "`r`n"
-    [System.IO.File]::WriteAllText($script:LauncherCmd, $crlf + "`r`n", [System.Text.Encoding]::ASCII)
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($script:LauncherCmd, $crlf + "`r`n", $utf8NoBom)
 
     $userPath = [System.Environment]::GetEnvironmentVariable('Path', 'User')
     $entries = if ($userPath) { $userPath -split ';' | Where-Object { $_ } } else { @() }

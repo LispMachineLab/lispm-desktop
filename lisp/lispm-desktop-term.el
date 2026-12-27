@@ -351,6 +351,20 @@ kept under it, so a library downloaded for the sources stays current for
 them whatever its time, and none is once they change."
   (substring (lispm-desktop-term-source-digest) 0 16))
 
+(defun lispm-desktop-term--windows-ucrt-p (configuration)
+  "Return non-nil when Windows Emacs CONFIGURATION uses UCRT or MSVC.
+On Windows, `emacs' 0.23.0 `Env::open_channel' passes CRT file descriptors
+across the module boundary, so an MSVC/UCRT-built DLL only matches an Emacs
+linked against UCRT (such as MSVC or MSYS2 UCRT64), not MSVCRT-only MinGW."
+  (let ((case-fold-search t))
+    (or (string-match-p "\\(?:windows\\|msvc\\|ucrt\\)" configuration)
+        (and (boundp 'system-configuration-options)
+             (stringp system-configuration-options)
+             (string-match-p "\\(?:ucrt\\|msvc\\)" system-configuration-options))
+        (and (boundp 'system-configuration-features)
+             (stringp system-configuration-features)
+             (string-match-p "\\(?:ucrt\\|msvc\\)" system-configuration-features)))))
+
 (defun lispm-desktop-term--target (&optional configuration)
   "Return the Rust target of the prebuilt module for an Emacs built for
 CONFIGURATION, by default this one's `system-configuration', or nil when
@@ -361,8 +375,11 @@ none is published for it."
           ((string-match-p "\\`aarch64-[^-]+-linux-gnu\\'" configuration) "aarch64-unknown-linux-gnu")
           ((string-match-p "\\`\\(?:x86_64\\|amd64\\)-[^-]+-freebsd" configuration) "x86_64-unknown-freebsd")
           ((string-match-p "\\`\\(?:aarch64\\|arm64\\)-[^-]+-freebsd" configuration) "aarch64-unknown-freebsd")
-          ((string-match-p "\\`x86_64-.*-\\(?:mingw\\|windows\\|msvc\\|nt\\)" configuration) "x86_64-pc-windows-msvc")
-          ((string-match-p "\\`\\(?:aarch64\\|arm64\\)-.*-\\(?:mingw\\|windows\\|msvc\\|nt\\)" configuration)
+          ((and (string-match-p "\\`x86_64-.*-\\(?:mingw\\|windows\\|msvc\\|nt\\)" configuration)
+                (lispm-desktop-term--windows-ucrt-p configuration))
+           "x86_64-pc-windows-msvc")
+          ((and (string-match-p "\\`\\(?:aarch64\\|arm64\\)-.*-\\(?:mingw\\|windows\\|msvc\\|nt\\)" configuration)
+                (lispm-desktop-term--windows-ucrt-p configuration))
            "aarch64-pc-windows-msvc"))))
 
 (defun lispm-desktop-term--asset (target)

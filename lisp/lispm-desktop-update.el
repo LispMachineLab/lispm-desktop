@@ -457,9 +457,9 @@ Matches both standalone `lispm-desktop' and the monorepo containing `desktop/'."
         (equal (expand-file-name "desktop/" dir) desktop))))
 
 (defconst lispm-desktop-update-app-files
-  '("install.sh" "macos" "desktop/install.sh" "desktop/macos")
-  "The files of lispm-desktop LispM.app is made of: install.sh, and macos/,
-its launcher and icon (at the root or under desktop/ in a monorepo).")
+  '("install.sh" "install.ps1" "macos" "desktop/install.sh" "desktop/install.ps1" "desktop/macos")
+  "The files of lispm-desktop the platform installer manages: install.sh,
+install.ps1, and macos/ (at the root or under desktop/ in a monorepo).")
 
 (defun lispm-desktop-update--check-checkout (name directory callback)
   "Fetch the branch the checkout DIRECTORY of the project NAME follows, and
@@ -757,12 +757,13 @@ releases once."
 ;;;; Installing
 
 (defun lispm-desktop-update-needs-installer-p (&optional updates)
-  "Return non-nil when UPDATES, by default those found, need install.sh:
-either a monorepo-to-split layout migration, or a change to LispM.app
-while this Emacs runs in it."
+  "Return non-nil when UPDATES, by default those found, need the installer:
+either a monorepo-to-split layout migration, a change to LispM.app while
+this Emacs runs in it on macOS, or an installer change on Windows."
   (let ((list (or updates (lispm-desktop-update-updates))))
     (or (seq-find (lambda (update) (plist-get update :split-migration)) list)
-        (and (lispm-desktop-update--app)
+        (and (or (eq system-type 'windows-nt)
+                 (lispm-desktop-update--app))
              (seq-find (lambda (update) (plist-get update :app)) list)))))
 
 (defun lispm-desktop-update-installs-on-quit-p ()
