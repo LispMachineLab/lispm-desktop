@@ -838,13 +838,17 @@ mod windows_pty {
                 let closed_hpc = waiter_hpc.lock().ok().and_then(|mut guard| guard.take());
                 drop(closed_hpc);
                 let has_unread = if let Ok(mut guard) = waiter_read_queue.state.lock() {
+                    let mut poisoned = false;
                     while !guard.eof && !guard.closed {
-                        guard = match waiter_read_queue.eof_reached.wait(guard) {
-                            Ok(g) => g,
-                            Err(_) => break,
-                        };
+                        match waiter_read_queue.eof_reached.wait(guard) {
+                            Ok(g) => guard = g,
+                            Err(_) => {
+                                poisoned = true;
+                                break;
+                            }
+                        }
                     }
-                    !guard.bytes.is_empty()
+                    !poisoned && !guard.bytes.is_empty()
                 } else {
                     false
                 };

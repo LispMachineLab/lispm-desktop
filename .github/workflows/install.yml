@@ -245,7 +245,7 @@ jobs:
                                 (expand-file-name "user" (getenv "LISPM_HOME")))
             (error "Not the user profile: %s" user-emacs-directory))
           (package-initialize)
-          (dolist (package '(vertico consult magit))
+          (dolist (package '(magit treemacs dirvish))
             (unless (package-installed-p package)
               (error "Not installed: %s" package)))
           (princ (format "LispM runs %s on Emacs %s (%s)\n"
