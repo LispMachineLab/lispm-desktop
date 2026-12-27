@@ -74,7 +74,7 @@
 (require 'lispm-desktop-i18n)
 
 (defconst lispm-desktop-glow-families
-  '("JetBrains Mono" "SF Mono" "Roboto Mono" "Menlo" "Monaco" "DejaVu Sans Mono")
+  '("JetBrains Mono" "SF Mono" "Roboto Mono" "Menlo" "Monaco" "Cascadia Mono" "Consolas" "DejaVu Sans Mono")
   "Font families of the glowing looks' titles, menus and lists, the first
 installed one winning.")
 

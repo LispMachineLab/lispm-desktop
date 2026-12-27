@@ -260,7 +260,8 @@ Agent terminals are named by their session title."
          (buffer (window-buffer window)))
     (or (lispm-agents-buffer-label buffer) (buffer-name buffer))))
 
-(defconst lispm-desktop-default-font-families '("Monaco" "Menlo" "DejaVu Sans Mono")
+(defconst lispm-desktop-default-font-families
+  '("Monaco" "Menlo" "Cascadia Mono" "Consolas" "DejaVu Sans Mono")
   "Font families for the default face, in order of preference.
 Mac OS Emacs (NS) draws in Monaco when nothing is set, but X Emacs asks
 fontconfig for \"monospace\", which on a Mac is Andale Mono; naming the
@@ -285,7 +286,8 @@ menu bar."
                (or (display-graphic-p frame) (lispm-desktop-tty-p frame)))
       (set-frame-parameter frame 'menu-bar-lines 0))))
 
-(defconst lispm-desktop-cjk-font-families (list lispm-desktop-terminal-font-family "PingFang SC")
+(defconst lispm-desktop-cjk-font-families
+  (list lispm-desktop-terminal-font-family "PingFang SC" "Microsoft YaHei" "Yu Gothic UI")
   "Font families for CJK scripts, in order of preference.
 Without a pinned family Emacs searches fallback fonts for each CJK glyph,
 which is slow on macOS and makes text-heavy terminals stutter.  The

@@ -312,7 +312,15 @@ returned by `lispm-desktop-store--orphan-bytecode-snapshot'."
                 (file-exists-p (string-remove-suffix "c" file)))
       (make-directory (file-name-directory file) t)
       (if link
-          (make-symbolic-link link file)
+          (condition-case err
+              (make-symbolic-link link file)
+            (file-error
+             (if (eq system-type 'windows-nt)
+                 (let ((target (expand-file-name link (file-name-directory file))))
+                   (if (file-exists-p target)
+                       (copy-file target file t)
+                     (signal (car err) (cdr err))))
+               (signal (car err) (cdr err)))))
         (let ((coding-system-for-write 'no-conversion))
           (write-region bytes nil file nil 'silent nil 'excl))
         (when mode (set-file-modes file mode))))))

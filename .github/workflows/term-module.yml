@@ -78,35 +78,46 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             extension: dylib
+            prefix: lib
           # The oldest glibc of the runners, 2.35: their libraries load
           # with any newer one.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             extension: so
+            prefix: lib
           - os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
             extension: so
+            prefix: lib
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            extension: dll
+            prefix: ''
     env:
       # The macOS LispM's installer and Emacs's builds support.
       MACOSX_DEPLOYMENT_TARGET: '11.0'
-      ASSET: liblispm_desktop_term-${{ matrix.target }}.${{ matrix.extension }}
+      ASSET: ${{ matrix.prefix }}lispm_desktop_term-${{ matrix.target }}.${{ matrix.extension }}
     steps:
       - uses: actions/checkout@v7
       - name: Test
-        run: make native-test
+        working-directory: native/lispm-desktop-term
+        run: cargo test --locked
       - name: Build
         working-directory: native/lispm-desktop-term
         run: cargo build --release --locked --target ${{ matrix.target }}
       - name: Name it by its target
+        shell: bash
         run: |
-          mkdir dist
-          cp "native/lispm-desktop-term/target/${{ matrix.target }}/release/liblispm_desktop_term.${{ matrix.extension }}" "dist/$ASSET"
-          file "dist/$ASSET"
+          mkdir -p dist
+          cp "native/lispm-desktop-term/target/${{ matrix.target }}/release/${{ matrix.prefix }}lispm_desktop_term.${{ matrix.extension }}" "dist/$ASSET"
+          if command -v file >/dev/null 2>&1; then file "dist/$ASSET"; fi
       # It loads here, the libraries it needs found, and has an Emacs
       # module's entry points.
       - name: Check it loads
+        shell: bash
         run: |
-          python3 -c 'import ctypes, sys; library = ctypes.CDLL(sys.argv[1]); library.emacs_module_init; library.plugin_is_GPL_compatible' "dist/$ASSET"
+          PYTHON=$(command -v python3 || command -v python)
+          "$PYTHON" -c 'import ctypes, sys; library = ctypes.CDLL(sys.argv[1]); library.emacs_module_init; library.plugin_is_GPL_compatible' "dist/$ASSET"
       - name: Check the macOS it needs
         if: runner.os == 'macOS'
         run: |
@@ -147,7 +158,7 @@ jobs:
       - name: Checksums
         working-directory: releases/term-module-${{ needs.version.outputs.version }}
         run: |
-          sha256sum liblispm_desktop_term-* > SHA256SUMS
+          sha256sum *lispm_desktop_term-* > SHA256SUMS
           cat SHA256SUMS
       # Pinned as a release of LispM pins it, then fetched as LispM
       # fetches it, from the release laid out here: the names are the ones

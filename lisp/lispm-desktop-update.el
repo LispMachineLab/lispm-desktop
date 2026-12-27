@@ -872,36 +872,58 @@ Only an application install.sh made carries LispMEmacsBuild."
              (search-forward "<key>LispMEmacsBuild</key>" nil t))
            app))))
 
+(defun lispm-desktop-update--ps-quote (value)
+  "Return VALUE quoted as a PowerShell single-quoted string literal."
+  (concat "'" (string-replace "'" "''" value) "'"))
+
 (defun lispm-desktop-update--installer-command (app reopen)
-  "Return the shell command running install.sh once this Emacs has quit,
+  "Return the shell command running the installer once this Emacs has quit,
 to make APP again (or migrate checkouts when APP is nil), opening APP
 after when REOPEN."
   (let ((home (lispm-desktop-home-directory))
-        (script (expand-file-name "install.sh" lispm-desktop-directory))
         (log (expand-file-name "update.log" (lispm-desktop-home-directory))))
-    (if app
-        (format (concat "while kill -0 %d 2>/dev/null; do sleep 0.5; done; "
-                        "LISPM_HOME=%s LISPM_APP_DIR=%s LISPM_OPEN=%d /bin/sh %s >%s 2>&1")
-                (emacs-pid)
-                (shell-quote-argument home)
-                (shell-quote-argument (directory-file-name (file-name-directory app)))
-                (if reopen 1 0)
-                (shell-quote-argument script)
-                (shell-quote-argument log))
-      (format (concat "while kill -0 %d 2>/dev/null; do sleep 0.5; done; "
-                      "LISPM_HOME=%s LISPM_OPEN=0 /bin/sh %s >%s 2>&1")
-              (emacs-pid)
-              (shell-quote-argument home)
-              (shell-quote-argument script)
-              (shell-quote-argument log)))))
+    (if (eq system-type 'windows-nt)
+        (let ((script (expand-file-name "install.ps1" lispm-desktop-directory)))
+          (format (concat "while (Get-Process -Id %d -ErrorAction SilentlyContinue) "
+                          "{ Start-Sleep -Milliseconds 500 }; "
+                          "$env:LISPM_HOME = %s; $env:LISPM_OPEN = '%d'; "
+                          "& %s *> %s")
+                  (emacs-pid)
+                  (lispm-desktop-update--ps-quote home)
+                  (if reopen 1 0)
+                  (lispm-desktop-update--ps-quote script)
+                  (lispm-desktop-update--ps-quote log)))
+      (let ((script (expand-file-name "install.sh" lispm-desktop-directory)))
+        (if app
+            (format (concat "while kill -0 %d 2>/dev/null; do sleep 0.5; done; "
+                            "LISPM_HOME=%s LISPM_APP_DIR=%s LISPM_OPEN=%d /bin/sh %s >%s 2>&1")
+                    (emacs-pid)
+                    (shell-quote-argument home)
+                    (shell-quote-argument (directory-file-name (file-name-directory app)))
+                    (if reopen 1 0)
+                    (shell-quote-argument script)
+                    (shell-quote-argument log))
+          (format (concat "while kill -0 %d 2>/dev/null; do sleep 0.5; done; "
+                          "LISPM_HOME=%s LISPM_OPEN=0 /bin/sh %s >%s 2>&1")
+                  (emacs-pid)
+                  (shell-quote-argument home)
+                  (shell-quote-argument script)
+                  (shell-quote-argument log)))))))
 
 (defun lispm-desktop-update--run-installer (app reopen)
-  "Run install.sh once this Emacs has quit, apart from it, to make APP
+  "Run the installer once this Emacs has quit, apart from it, to make APP
 again; it opens APP after when REOPEN."
-  (let ((process-environment (lispm-desktop-update--environment)))
-    (call-process "/bin/sh" nil 0 nil "-c"
-                  (format "(%s) </dev/null >/dev/null 2>&1 &"
-                          (lispm-desktop-update--installer-command app reopen)))))
+  (let ((process-environment (lispm-desktop-update--environment))
+        (command (lispm-desktop-update--installer-command app reopen)))
+    (if (eq system-type 'windows-nt)
+        (let ((ps (or (executable-find "pwsh")
+                      (executable-find "powershell")
+                      "powershell.exe")))
+          (call-process ps nil 0 nil
+                        "-NoProfile" "-ExecutionPolicy" "Bypass"
+                        "-WindowStyle" "Hidden" "-Command" command))
+      (call-process "/bin/sh" nil 0 nil "-c"
+                    (format "(%s) </dev/null >/dev/null 2>&1 &" command)))))
 
 (defun lispm-desktop-update--install-on-quit ()
   "Install the updates found, as Emacs quits, when they are to be.

@@ -161,9 +161,9 @@ writes it once the workflow has published the release.")
 target/release, or target/TRIPLE/release when a build target is set."
   (seq-filter (lambda (file) (member (file-name-extension file) '("dylib" "so" "dll")))
               (append (file-expand-wildcards
-                       (expand-file-name "target/release/liblispm_desktop_term.*" lispm-desktop-term-source-directory))
+                       (expand-file-name "target/release/*lispm_desktop_term.*" lispm-desktop-term-source-directory))
                       (file-expand-wildcards
-                       (expand-file-name "target/*/release/liblispm_desktop_term.*" lispm-desktop-term-source-directory)))))
+                       (expand-file-name "target/*/release/*lispm_desktop_term.*" lispm-desktop-term-source-directory)))))
 
 (defvar lispm-desktop-term--building nil
   "The Cargo process building the module, while it runs.")
@@ -360,11 +360,16 @@ none is published for it."
           ((string-match-p "\\`x86_64-[^-]+-linux-gnu\\'" configuration) "x86_64-unknown-linux-gnu")
           ((string-match-p "\\`aarch64-[^-]+-linux-gnu\\'" configuration) "aarch64-unknown-linux-gnu")
           ((string-match-p "\\`\\(?:x86_64\\|amd64\\)-[^-]+-freebsd" configuration) "x86_64-unknown-freebsd")
-          ((string-match-p "\\`\\(?:aarch64\\|arm64\\)-[^-]+-freebsd" configuration) "aarch64-unknown-freebsd"))))
+          ((string-match-p "\\`\\(?:aarch64\\|arm64\\)-[^-]+-freebsd" configuration) "aarch64-unknown-freebsd")
+          ((string-match-p "\\`x86_64-.*-\\(?:mingw\\|windows\\|msvc\\|nt\\)" configuration) "x86_64-pc-windows-msvc")
+          ((string-match-p "\\`\\(?:aarch64\\|arm64\\)-.*-\\(?:mingw\\|windows\\|msvc\\|nt\\)" configuration)
+           "aarch64-pc-windows-msvc"))))
 
 (defun lispm-desktop-term--asset (target)
   "Return the name the library for Rust TARGET is published under."
-  (format "liblispm_desktop_term-%s.%s" target (if (string-suffix-p "-darwin" target) "dylib" "so")))
+  (cond ((string-suffix-p "-darwin" target) (format "liblispm_desktop_term-%s.dylib" target))
+        ((string-search "-windows-" target) (format "lispm_desktop_term-%s.dll" target))
+        (t (format "liblispm_desktop_term-%s.so" target))))
 
 (defun lispm-desktop-term--prebuilt-directory ()
   "Return the directory downloaded libraries are kept in, by version."
@@ -1234,9 +1239,11 @@ A buffer of that name still running is returned as it is."
                            (unless (window-minibuffer-p) (selected-window))))
                (size (if window (lispm-desktop-term--window-size window) '(80 . 24)))
                ;; Backspace sends DEL, as the terminal's erase character.
-               (command (list "/bin/sh" "-c"
-                              (format "stty erase '^?' 2>/dev/null; exec %s"
-                                      (mapconcat #'shell-quote-argument (cons program args) " ")))))
+               (command (if (eq system-type 'windows-nt)
+                            (cons program args)
+                          (list "/bin/sh" "-c"
+                                (format "stty erase '^?' 2>/dev/null; exec %s"
+                                        (mapconcat #'shell-quote-argument (cons program args) " "))))))
           (setq default-directory (file-name-as-directory directory)
                 lispm-desktop-term--size size
                 lispm-desktop-term--exit-code nil
