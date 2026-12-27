@@ -176,6 +176,7 @@ of a LispM project the user keeps, or a project of the desktop's here
 without installing, see `lispm-desktop-deps-present-p'."
   (seq-remove (lambda (dep)
                 (or (eq (car dep) 'emacs)
+                    (and (eq system-type 'windows-nt) (eq (car dep) 'eat))
                     (package-installed-p (car dep) (cadr dep))
                     (locate-library (concat (symbol-name (car dep)) ".el") t)
                     (and (assq (car dep) lispm-desktop-deps)

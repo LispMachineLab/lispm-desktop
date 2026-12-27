@@ -376,27 +376,28 @@ terminal, the fonts, and neither splash screen nor bell."
 
 (defun lispm-desktop-setup-terminal-packages ()
   "Configure Eat terminals, Nerd Icons, and TRAMP."
-  (use-package eat
-    :commands (eat eat-project)
-    :bind ("C-c E" . eat-project)
-    :init
-    (setq eat-enable-auto-line-mode nil
-          eat-very-visible-cursor-type '(box nil nil)
-          eat-very-visible-vertical-bar-cursor-type '(bar nil nil)
-          eat-very-visible-horizontal-bar-cursor-type '(hbar nil nil)
-          eat-term-name "xterm-256color"
-          eat-term-terminfo-directory (cond
-                                       ((file-directory-p "/opt/local/share/terminfo")
-                                        "/opt/local/share/terminfo")
-                                       ((file-directory-p "/usr/share/terminfo")
-                                        "/usr/share/terminfo")))
-    :config
-    (advice-add 'eat-exec :filter-args #'lispm-desktop-eat-wrap-command-with-stty)
-    (add-hook 'eat-update-hook #'lispm-desktop-eat-mark-unmodified)
-    :hook ((eat-mode . lispm-desktop-terminal-display)
-           (eat-mode . lispm-desktop-eat-terminal-keys)
-           (eshell-load . eat-eshell-mode)
-           (eshell-load . eat-eshell-visual-command-mode)))
+  (unless (lispm-desktop-windows-p)
+    (use-package eat
+      :commands (eat eat-project)
+      :bind ("C-c E" . eat-project)
+      :init
+      (setq eat-enable-auto-line-mode nil
+            eat-very-visible-cursor-type '(box nil nil)
+            eat-very-visible-vertical-bar-cursor-type '(bar nil nil)
+            eat-very-visible-horizontal-bar-cursor-type '(hbar nil nil)
+            eat-term-name "xterm-256color"
+            eat-term-terminfo-directory (cond
+                                         ((file-directory-p "/opt/local/share/terminfo")
+                                          "/opt/local/share/terminfo")
+                                         ((file-directory-p "/usr/share/terminfo")
+                                          "/usr/share/terminfo")))
+      :config
+      (advice-add 'eat-exec :filter-args #'lispm-desktop-eat-wrap-command-with-stty)
+      (add-hook 'eat-update-hook #'lispm-desktop-eat-mark-unmodified)
+      :hook ((eat-mode . lispm-desktop-terminal-display)
+             (eat-mode . lispm-desktop-eat-terminal-keys)
+             (eshell-load . eat-eshell-mode)
+             (eshell-load . eat-eshell-visual-command-mode))))
 
   (use-package nerd-icons)
 
