@@ -176,6 +176,7 @@ of a LispM project the user keeps, or a project of the desktop's here
 without installing, see `lispm-desktop-deps-present-p'."
   (seq-remove (lambda (dep)
                 (or (eq (car dep) 'emacs)
+                    (and (eq system-type 'windows-nt) (eq (car dep) 'eat))
                     (package-installed-p (car dep) (cadr dep))
                     (locate-library (concat (symbol-name (car dep)) ".el") t)
                     (and (assq (car dep) lispm-desktop-deps)
@@ -1012,8 +1013,10 @@ anything else is an error saying what to update."
                 (error "LispM Auth client archive SHA256 mismatch"))
               (with-temp-buffer
                 (set-buffer-multibyte nil)
-                (let ((coding-system-for-read 'no-conversion))
-                  (unless (zerop (call-process "tar" nil (current-buffer) nil "-xOf" archive
+                (let ((coding-system-for-read 'no-conversion)
+                      (default-directory (file-name-directory archive)))
+                  (unless (zerop (call-process "tar" nil (current-buffer) nil "-xOf"
+                                              (file-name-nondirectory archive)
                                               (format "lispm-auth-client-%s/lispm-auth.el"
                                                       lispm-desktop-deps-auth-version)))
                     (error "Cannot read LispM Auth client archive")))

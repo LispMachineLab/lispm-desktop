@@ -37,6 +37,7 @@
 (declare-function lispm-desktop-terminal-make "lispm-desktop-term" (name program &rest args))
 (declare-function lispm-desktop-term-ready-p "lispm-desktop-term" ())
 (declare-function eat "eat" (&optional program arg))
+(declare-function eshell "eshell" (&optional arg))
 (defvar explicit-shell-file-name)
 
 (defconst lispm-desktop-shell-list-buffer-name "*Shells*"
@@ -48,6 +49,14 @@
        (not (lispm-agents-buffer-p buffer))
        (lispm-agents-running-p buffer)))
 
+(defun lispm-desktop-shell--windows-shell-p (program)
+  "Return non-nil when PROGRAM is a native Windows shell that rejects `-l'."
+  (and (eq system-type 'windows-nt)
+       (stringp program)
+       (member (downcase (file-name-nondirectory program))
+               '("cmdproxy.exe" "cmdproxy" "cmd.exe" "cmd"
+                 "powershell.exe" "powershell" "pwsh.exe" "pwsh"))))
+
 (defun lispm-desktop-shell-new (&optional directory)
   "Start a new shell in DIRECTORY, by default the main window's project root.
 The shell is the user's, run as an independent process in a terminal, see
@@ -57,17 +66,21 @@ The shell is the user's, run as an independent process in a terminal, see
          (default-directory (file-name-as-directory directory))
          (process-environment (lispm-agents-independent-environment process-environment))
          (program (or explicit-shell-file-name (getenv "ESHELL") shell-file-name)))
-    (lispm-desktop-sidebar-show-in-main
-     (lispm-desktop-terminal-make (lispm-agents-fresh-name 'shell directory) program "-l")))
+    (if (and (eq system-type 'windows-nt) (not (lispm-desktop-term-ready-p)))
+        (lispm-desktop-sidebar-show-in-main (eshell t))
+      (let ((args (unless (lispm-desktop-shell--windows-shell-p program) '("-l"))))
+        (lispm-desktop-sidebar-show-in-main
+         (apply #'lispm-desktop-terminal-make
+                (lispm-agents-fresh-name 'shell directory) program args)))))
   (lispm-desktop-shell-list-refresh))
 
 (defun lispm-desktop-eat-new ()
   "Start a new shell: in lispm-desktop-term once built, see
-`lispm-desktop-shell-new', else in Eat."
+`lispm-desktop-shell-new', else in Eat (or Eshell on Windows)."
   (interactive)
-  (if (lispm-desktop-term-ready-p)
-      (lispm-desktop-shell-new)
-    (eat nil '(4))))
+  (cond ((lispm-desktop-term-ready-p) (lispm-desktop-shell-new))
+        ((eq system-type 'windows-nt) (eshell t))
+        (t (eat nil '(4)))))
 
 (defun lispm-desktop-shell-list--render ()
   "Render the running shells into the current buffer."

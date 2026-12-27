@@ -119,15 +119,18 @@ shows it, as the Startup control panel, can follow.")
 
 (defun lispm-desktop-startup-login-file ()
   "Return the file that has the computer open LispM at login: a launch
-agent on macOS, an autostart entry on GNU/Linux and the BSDs, which the
-desktops of X and Wayland read; nil on any other system."
+agent on macOS, an autostart entry on GNU/Linux and the BSDs, a Startup
+folder launcher on Windows; nil on any other system."
   (pcase system-type
     ('darwin (expand-file-name (concat "Library/LaunchAgents/" lispm-desktop-startup-login-label ".plist")
                                "~"))
     ((or 'gnu/linux 'gnu/kfreebsd 'berkeley-unix)
      (expand-file-name "autostart/lispm.desktop"
                        (let ((config (getenv "XDG_CONFIG_HOME")))
-                         (if (and config (file-name-absolute-p config)) config "~/.config"))))))
+                         (if (and config (file-name-absolute-p config)) config "~/.config"))))
+    ('windows-nt
+     (when-let* ((appdata (getenv "APPDATA")))
+       (expand-file-name "Microsoft/Windows/Start Menu/Programs/Startup/LispM.vbs" appdata)))))
 
 (defun lispm-desktop-startup-login-p ()
   "Return non-nil when the computer opens LispM at login."
@@ -207,14 +210,29 @@ percent signs doubled, its backslashes escaped as the key's string."
           "Terminal=false\n"
           "X-GNOME-Autostart-enabled=true\n"))
 
+(defun lispm-desktop-startup--windows-vbs (command)
+  "Return a VBScript launcher running COMMAND silently at Windows login."
+  (let* ((program (car command))
+         (runemacs (and program (expand-file-name "runemacs.exe" (file-name-directory program))))
+         (exe (if (and runemacs (file-exists-p runemacs)) runemacs program))
+         (args (mapconcat (lambda (arg)
+                            (concat "\"\"" (string-replace "\"" "\"\"" arg) "\"\""))
+                          (cons exe (cdr command))
+                          " ")))
+    (format "CreateObject(\"WScript.Shell\").Run \"%s\", 0, False\n" args)))
+
 (defun lispm-desktop-startup--login-text ()
   "Return what the login file holds to open this LispM at login."
   (let ((command (lispm-desktop-startup-login-command)))
-    (if (eq system-type 'darwin)
-        (lispm-desktop-startup--launch-agent
-         command (when-let* ((app (lispm-desktop-startup--bundle)))
-                   (lispm-desktop-startup--bundle-identifier app)))
-      (lispm-desktop-startup--autostart-entry command))))
+    (pcase system-type
+      ('darwin
+       (lispm-desktop-startup--launch-agent
+        command (when-let* ((app (lispm-desktop-startup--bundle)))
+                  (lispm-desktop-startup--bundle-identifier app))))
+      ('windows-nt
+       (lispm-desktop-startup--windows-vbs command))
+      (_
+       (lispm-desktop-startup--autostart-entry command)))))
 
 (defun lispm-desktop-startup-login-description ()
   "Return what opens at login, as the Startup control panel tells it, in

@@ -35,8 +35,8 @@ SUMS = ROOT / "lisp" / "lispm-desktop-term-sums.eld"
 URL = "https://github.com/LispMachineLab/lispm-desktop/releases/download"
 # The targets lispm-desktop-term.el downloads for, as the workflow builds them.
 TARGETS = ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu",
-           "aarch64-unknown-linux-gnu")
-ASSET = re.compile(r"liblispm_desktop_term-(.+)\.(dylib|so)")
+           "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc")
+ASSET = re.compile(r"(?:lib)?lispm_desktop_term-(.+)\.(dylib|so|dll)")
 LINE = re.compile(r"([0-9a-f]{64}) [ *](\S+)")
 HEADER = """\
 ;;; lispm-desktop-term-sums.eld --- The terminal modules LispM downloads  -*- lisp-data -*-
@@ -83,7 +83,8 @@ def published(base, version):
             sys.exit("SHA256SUMS of term-module-{} lists {!r}, not a terminal module".format(version, line))
         sha256, name = match.groups()
         target = asset.group(1)
-        if asset.group(2) != ("dylib" if target.endswith("-darwin") else "so"):
+        expected_ext = "dylib" if target.endswith("-darwin") else ("dll" if "-windows-" in target else "so")
+        if asset.group(2) != expected_ext:
             sys.exit("{} is misnamed for {}".format(name, target))
         if hashlib.sha256(fetch(release + name)).hexdigest() != sha256:
             sys.exit("{} is not the library SHA256SUMS lists: refusing to pin it".format(name))

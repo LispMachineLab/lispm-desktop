@@ -112,13 +112,13 @@
   (setq lispm-ui-looks (cons entry (delq entry lispm-ui-looks))))
 
 (defcustom lispm-desktop-platinum-system-families
-  '("Charcoal" "Charcoal CY" "ChicagoFLF" "Chicago" "Geneva" "Lucida Grande")
+  '("Charcoal" "Charcoal CY" "ChicagoFLF" "Chicago" "Geneva" "Lucida Grande" "Segoe UI" "Tahoma")
   "Font families for title bars and menus, the first installed one winning.
 Mac OS 9 drew them in Charcoal."
   :type '(repeat string)
   :group 'lispm-desktop-platinum)
 
-(defcustom lispm-desktop-platinum-list-families '("Geneva" "Lucida Grande")
+(defcustom lispm-desktop-platinum-list-families '("Geneva" "Lucida Grande" "Segoe UI" "Tahoma")
   "Font families for list views, the first installed one winning.
 Mac OS 9's Finder listed files in Geneva."
   :type '(repeat string)

@@ -219,8 +219,9 @@ from the Dock may not have it there."
 directory goes on PATH, after what is there: a shell may not have put it
 there, and Emacs started from the Dock gets none of the shell's."
   (let* ((directory (lispm-desktop-needs-cargo-directory))
-         (file (expand-file-name name directory)))
-    (when (file-executable-p file)
+         (file (let ((exec-path (list directory)))
+                 (executable-find name))))
+    (when file
       (unless (member (directory-file-name directory) (mapcar #'directory-file-name exec-path))
         (setq exec-path (append exec-path (list directory)))
         (setenv "PATH" (concat (getenv "PATH") path-separator (directory-file-name directory))))
@@ -354,33 +355,46 @@ installs, Homebrew's formulae and Cargo run on macOS and GNU/Linux,
 Homebrew's casks and Apple's command line tools only on macOS.  On BSD
 systems without Homebrew, only LispM's own installs and Cargo (when
 available on PATH or in Cargo's bin directory) are auto-installed; other
-needs show `pkg' hints."
+needs show `pkg' hints.  On Native Windows, Homebrew is unavailable and
+needs show `winget' hints."
   (pcase (lispm-desktop-needs-provider need)
     ('nil nil)
     ((or '(xcode) `(cask ,_)) (eq system-type 'darwin))
-    (`(brew ,_) (or (not (lispm-desktop-bsd-p)) (and (lispm-desktop-needs-brew) t)))
-    (`(cargo ,_) (or (not (lispm-desktop-bsd-p))
+    (`(brew ,_) (and (not (eq system-type 'windows-nt))
+                     (or (not (lispm-desktop-bsd-p)) (and (lispm-desktop-needs-brew) t))))
+    (`(cargo ,_) (if (eq system-type 'windows-nt)
                      (and (lispm-desktop-needs--cargo-program) t)
-                     (and (lispm-desktop-needs-brew) t)))
+                   (or (not (lispm-desktop-bsd-p))
+                       (and (lispm-desktop-needs--cargo-program) t)
+                       (and (lispm-desktop-needs-brew) t))))
     (_ t)))
 
 (defun lispm-desktop-needs-install-command (need)
   "Return the command installing NEED, as a shell would read it, or nil,
 as for a cask off macOS.  On BSD systems without Homebrew, return a
-FreeBSD `pkg install' hint."
-  (let ((bsd-no-brew (and (lispm-desktop-bsd-p) (not (lispm-desktop-needs-brew)))))
+FreeBSD `pkg install' hint; on Native Windows, return a `winget install'
+hint."
+  (let ((bsd-no-brew (and (lispm-desktop-bsd-p) (not (lispm-desktop-needs-brew))))
+        (windows (eq system-type 'windows-nt)))
     (pcase (lispm-desktop-needs-provider need)
       (`(brew ,formula)
-       (if bsd-no-brew
-           (format "pkg install %s" (lispm-desktop-needs--pkg-name need))
-         (format "brew install %s%s" (if (lispm-desktop-needs-get need :head) "--HEAD " "") formula)))
+       (cond (windows
+              (format "winget install %s"
+                      (or (lispm-desktop-needs-get need :winget)
+                          (file-name-nondirectory formula))))
+             (bsd-no-brew
+              (format "pkg install %s" (lispm-desktop-needs--pkg-name need)))
+             (t
+              (format "brew install %s%s" (if (lispm-desktop-needs-get need :head) "--HEAD " "") formula))))
       (`(cargo ,crate)
        (if (and bsd-no-brew (not (lispm-desktop-needs--cargo-program)))
            (format "pkg install rust && cargo install --locked %s" crate)
          (format "cargo install --locked %s" crate)))
       ((guard (not (eq system-type 'darwin)))
-       (when (and bsd-no-brew (lispm-desktop-needs-get need :pkg))
-         (format "pkg install %s" (lispm-desktop-needs-get need :pkg))))
+       (cond ((and windows (lispm-desktop-needs-get need :winget))
+              (format "winget install %s" (lispm-desktop-needs-get need :winget)))
+             ((and bsd-no-brew (lispm-desktop-needs-get need :pkg))
+              (format "pkg install %s" (lispm-desktop-needs-get need :pkg)))))
       (`(cask ,cask) (format "brew install --cask %s" cask))
       ('(xcode) "xcode-select --install"))))
 

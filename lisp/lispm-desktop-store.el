@@ -656,13 +656,25 @@ skills that come with it go with it, and are not among them."
 Emacs started from the Dock may not have `~/.local/bin' or a macOS app
 bundle's `Contents/Helpers' on `PATH'.")
 
+(defun lispm-desktop-store--program-directories ()
+  "Return extra directories searched for an item's `:program'."
+  (append
+   (mapcar #'expand-file-name lispm-desktop-store-program-directories)
+   (when (eq system-type 'windows-nt)
+     (let ((local-app-data (getenv "LOCALAPPDATA"))
+           (app-data (getenv "APPDATA")))
+       (delq nil
+             (list (and local-app-data (expand-file-name "Programs" local-app-data))
+                   (and local-app-data (expand-file-name "Microsoft/WinGet/Links" local-app-data))
+                   (and app-data (expand-file-name "npm" app-data))
+                   (expand-file-name "~/scoop/shims")))))))
+
 (defun lispm-desktop-store--find-program (program)
   "Return the path to PROGRAM on `exec-path' or in
 `lispm-desktop-store-program-directories', or nil.  Found outside
 `exec-path', its directory is added to `exec-path' and `PATH'."
   (or (executable-find program)
-      (when-let* ((found (let ((exec-path (mapcar #'expand-file-name
-                                                  lispm-desktop-store-program-directories)))
+      (when-let* ((found (let ((exec-path (lispm-desktop-store--program-directories)))
                            (executable-find program)))
                   (directory (file-name-directory found)))
         (unless (member (directory-file-name directory)
@@ -878,18 +890,26 @@ changed since they were copied, as the catalogs list them now."
 
 (defun lispm-desktop-store--diff (old new)
   "Return the differences from OLD to NEW, files or directories, unified,
-two files named as installed and as the catalog has it; or NEW's text,
-a file's, where diff cannot be run."
-  (condition-case nil
+two files named as installed and as the catalog has it; falls back to
+`git diff --no-index' when `diff' is absent, or NEW's text, a file's,
+where neither can be run."
+  (let ((old-path (expand-file-name old))
+        (new-path (expand-file-name new)))
+    (cond
+     ((executable-find "diff")
       (with-temp-buffer
         (apply #'call-process "diff" nil t nil "-ru"
                `(,@(unless (or (file-directory-p old) (file-directory-p new))
                      '("--label" "installed" "--label" "catalog"))
-                 ,(expand-file-name old) ,(expand-file-name new)))
-        (buffer-string))
-    (file-missing (if (file-regular-p new)
-                      (with-temp-buffer (insert-file-contents new) (buffer-string))
-                    ""))))
+                 ,old-path ,new-path))
+        (buffer-string)))
+     ((executable-find "git")
+      (with-temp-buffer
+        (call-process "git" nil t nil "diff" "--no-index" "--" old-path new-path)
+        (buffer-string)))
+     ((file-regular-p new)
+      (with-temp-buffer (insert-file-contents new) (buffer-string)))
+     (t ""))))
 
 (defun lispm-desktop-store--skill-changes (id props)
   "Return what updating the skill ID to PROPS, as its catalog has it now,

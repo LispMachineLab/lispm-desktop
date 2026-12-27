@@ -58,6 +58,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(declare-function w32-shell-execute "w32fns.c" (operation document &optional parameters show-flag))
 (require 'color)
 (require 'face-remap)
 (require 'seq)
@@ -169,15 +170,18 @@ language LispM speaks."
 (defun lispm-desktop-open-trash ()
   "Open the Trash: in the file manager where Emacs may read it.
 macOS lets only programs with Full Disk Access read the Trash; without it,
-the system's own Trash window opens instead.  Readable, it opens in a
-Finder window."
+the system's own Trash window opens instead.  On Windows, open the Recycle
+Bin in Explorer.  Readable, it opens in a Finder window."
   (interactive)
-  (let ((directory (lispm-desktop--trash-directory)))
-    (if (ignore-errors (directory-files directory))
-        (lispm-desktop-finder-open-directory directory)
-      (if (lispm-desktop-macos-p)
-          (call-process "open" nil 0 nil directory)
-        (user-error (lispm-desktop-tr "The Trash cannot be read: %s") directory)))))
+  (if (lispm-desktop-windows-p)
+      (when (fboundp 'w32-shell-execute)
+        (w32-shell-execute "open" "explorer.exe" "shell:RecycleBinFolder"))
+    (let ((directory (lispm-desktop--trash-directory)))
+      (if (ignore-errors (directory-files directory))
+          (lispm-desktop-finder-open-directory directory)
+        (if (lispm-desktop-macos-p)
+            (call-process "open" nil 0 nil directory)
+          (user-error (lispm-desktop-tr "The Trash cannot be read: %s") directory))))))
 
 ;;;; The Trash
 
@@ -196,16 +200,17 @@ Where Emacs may read the Trash its items are counted.  macOS lets only
 programs with Full Disk Access read it, but it can still be measured: on
 APFS a folder's link count is two more than its entries, and the one
 hidden entry an emptied Trash keeps, Finder's .DS_Store, can be looked
-for by name."
-  (let ((directory (lispm-desktop--trash-directory)))
-    ;; Two names are enough: only one of them can be Finder's .DS_Store.
-    (if-let* ((names (ignore-errors
-                       (directory-files directory nil directory-files-no-dot-files-regexp t 2))))
-        (and (seq-remove (lambda (name) (equal name ".DS_Store")) names) t)
-      (when-let* ((attributes (file-attributes directory)))
-        (> (- (file-attribute-link-number attributes) 2
-              (if (file-exists-p (expand-file-name ".DS_Store" directory)) 1 0))
-           0)))))
+for by name.  On Windows, return nil."
+  (unless (lispm-desktop-windows-p)
+    (let ((directory (lispm-desktop--trash-directory)))
+      ;; Two names are enough: only one of them can be Finder's .DS_Store.
+      (if-let* ((names (ignore-errors
+                         (directory-files directory nil directory-files-no-dot-files-regexp t 2))))
+          (and (seq-remove (lambda (name) (equal name ".DS_Store")) names) t)
+        (when-let* ((attributes (file-attributes directory)))
+          (> (- (file-attribute-link-number attributes) 2
+                (if (file-exists-p (expand-file-name ".DS_Store" directory)) 1 0))
+             0))))))
 
 (defun lispm-desktop--trash-icon ()
   "Return the Trash's icon: full or empty, as it was last found."
@@ -613,7 +618,8 @@ COPY, or nil when no tool for it is installed."
            (list "sips" "-s" "format" "jpeg" "-s" "formatOptions" "90"
                  "-z" (number-to-string height) (number-to-string width) file "--out" copy))
           ((executable-find "magick") (list "magick" file "-resize" size "-quality" "90" copy))
-          ((executable-find "convert") (list "convert" file "-resize" size "-quality" "90" copy)))))
+          ((and (not (lispm-desktop-windows-p)) (executable-find "convert"))
+           (list "convert" file "-resize" size "-quality" "90" copy)))))
 
 (defun lispm-desktop--scale-picture (file time width height)
   "Start scaling picture FILE of modification TIME to WIDTH by HEIGHT pixels,

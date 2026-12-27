@@ -71,7 +71,7 @@
   "Depth in pixels of a Genera notification dialog's double-rule border.")
 
 (defconst lispm-desktop-genera-families
-  '("JetBrains Mono" "SF Mono" "Menlo" "Monaco" "DejaVu Sans Mono" "Courier")
+  '("JetBrains Mono" "SF Mono" "Menlo" "Monaco" "Cascadia Mono" "Consolas" "DejaVu Sans Mono" "Courier")
   "Font families of Genera's label bars, Command Menus and Who-Line.")
 
 (defconst lispm-desktop-genera-who-line-format

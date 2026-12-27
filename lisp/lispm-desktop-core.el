@@ -427,6 +427,10 @@ more than a third of it, so a small terminal keeps room for the rest."
   "Return non-nil on BSD systems (such as FreeBSD)."
   (memq system-type '(berkeley-unix gnu/kfreebsd)))
 
+(defun lispm-desktop-windows-p ()
+  "Return non-nil when running on Native Windows."
+  (eq system-type 'windows-nt))
+
 (defun lispm-desktop-gui-p ()
   "Return non-nil when Emacs is running with a graphical display."
   (display-graphic-p))
@@ -714,16 +718,18 @@ characters stay straight."
 
 (defun lispm-desktop-eat-wrap-command-with-stty (args)
   "Wrap Eat command ARGS to initialize tty erase."
-  (pcase-let ((`(,buffer ,name ,command ,startfile ,switches) args))
-    (list buffer
-          name
-          "/bin/sh"
-          startfile
-          (list "-lc"
-                (format "stty erase '^?'; exec %s"
-                        (mapconcat #'shell-quote-argument
-                                   (cons command switches)
-                                   " "))))))
+  (if (lispm-desktop-windows-p)
+      args
+    (pcase-let ((`(,buffer ,name ,command ,startfile ,switches) args))
+      (list buffer
+            name
+            "/bin/sh"
+            startfile
+            (list "-lc"
+                  (format "stty erase '^?'; exec %s"
+                          (mapconcat #'shell-quote-argument
+                                     (cons command switches)
+                                     " ")))))))
 
 (defun lispm-desktop-eat-send-backspace ()
   "Send a backward delete character to Eat."

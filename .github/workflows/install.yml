@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths:
       - install.sh
+      - install.ps1
       - macos/**
       - linux/**
       - early-init.el
@@ -24,6 +25,7 @@ on:
   pull_request:
     paths:
       - install.sh
+      - install.ps1
       - macos/**
       - linux/**
       - early-init.el
@@ -210,3 +212,51 @@ jobs:
                   (unless (package-installed-p package)
                     (error "Not installed: %s" package)))
                 (princ (format "LispM runs %s on Emacs %s (%s)\n" user-emacs-directory emacs-version system-type)))'
+
+  windows:
+    name: LispM on Windows
+    runs-on: windows-latest
+    env:
+      LISPM_HOME: ${{ github.workspace }}/../lispm
+      LISPM_OPEN: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install GNU Emacs
+        shell: pwsh
+        run: choco install -y emacs --no-progress
+      - name: Check out the change as LispM's
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:LISPM_HOME/sys" | Out-Null
+          git -c core.autocrlf=false clone -q "$env:GITHUB_WORKSPACE" "$env:LISPM_HOME/sys/lispm-desktop"
+          git -C "$env:LISPM_HOME/sys/lispm-desktop" checkout -q --detach "$env:GITHUB_SHA"
+      - name: Install
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 | Tee-Object -FilePath "$env:RUNNER_TEMP/install.out"
+      - name: Check LispM
+        shell: pwsh
+        run: |
+          $launcher = Join-Path $env:LOCALAPPDATA 'Programs\LispM\lispm.cmd'
+          if (-not (Test-Path -LiteralPath $launcher)) { throw "Missing launcher: $launcher" }
+          $checkEl = Join-Path $env:RUNNER_TEMP 'check-lispm.el'
+          @'
+          (unless (file-equal-p user-emacs-directory
+                                (expand-file-name "user" (getenv "LISPM_HOME")))
+            (error "Not the user profile: %s" user-emacs-directory))
+          (package-initialize)
+          (dolist (package '(treemacs dirvish nerd-icons))
+            (unless (package-installed-p package)
+              (error "Not installed: %s" package)))
+          (princ (format "LispM runs %s on Emacs %s (%s)\n"
+                         user-emacs-directory emacs-version system-type))
+          '@ | Set-Content -LiteralPath $checkEl -Encoding utf8
+          & $launcher --batch -l $checkEl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Show what failed
+        if: failure()
+        shell: pwsh
+        run: |
+          if (Test-Path "$env:LISPM_HOME/install.log") {
+            Get-Content "$env:LISPM_HOME/install.log" -Tail 40
+          }

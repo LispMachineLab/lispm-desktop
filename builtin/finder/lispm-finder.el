@@ -48,6 +48,7 @@
 (require 'lispm-finder-i18n)
 
 (declare-function image-size "image.c" (spec &optional pixels frame))
+(declare-function w32-shell-execute "w32fns.c" (operation document &optional parameters show-flag))
 (declare-function lispm-finder--choose-header "lispm-finder-choose" ())
 (declare-function lispm-finder--directory-only-p "lispm-finder-choose" ())
 (declare-function lispm-finder-choose-open-or-confirm "lispm-finder-choose" (&optional double-click))
@@ -475,6 +476,8 @@ Its value is `(DIRECTORY ITEMS SELECTED)'."
            (funcall lispm-finder-open-external-function expanded))
           ((eq system-type 'darwin)
            (call-process "open" nil 0 nil expanded))
+          ((and (eq system-type 'windows-nt) (fboundp 'w32-shell-execute))
+           (w32-shell-execute "open" expanded))
           ((executable-find "xdg-open")
            (call-process "xdg-open" nil 0 nil expanded))
           (t
