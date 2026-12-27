@@ -90,26 +90,22 @@ jobs:
       - name: Install GNU Emacs
         shell: pwsh
         run: choco install -y emacs --no-progress
-      - name: Run ERT tests
+      - name: Byte-compile on Windows
+        shell: pwsh
+        run: |
+          $els = @(Get-ChildItem -Path lisp, builtin/finder -Filter *.el | ForEach-Object { $_.FullName })
+          emacs -Q --batch `
+            -L lisp -L builtin/finder -L .deps/lispm-ui -L .deps/lispm-kernel/lisp -L .deps/lispm-browser/lisp -L .deps/lispm-agent/lisp -L .deps/lispm-auth -L builtin/stickies `
+            --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile @els
+          Get-ChildItem -Path lisp, builtin/finder -Filter *.elc | Remove-Item -Force
+      - name: Run Windows ERT tests
         shell: pwsh
         run: |
           emacs -Q --batch `
             --eval '(setq user-emacs-directory (file-name-as-directory (make-temp-file "lispm-desktop-test-profile-" t)) package-user-dir (expand-file-name "elpa" user-emacs-directory) package-directory-list nil package-alist nil native-comp-enable-subr-trampolines nil lispm-desktop-term-module-source (quote build))' `
             -L lisp -L builtin/finder -L .deps/lispm-ui -L .deps/lispm-kernel/lisp -L .deps/lispm-browser/lisp -L .deps/lispm-agent/lisp -L .deps/lispm-auth -L builtin/stickies `
             -l test/lispm-desktop-test.el `
-            -l test/lispm-desktop-installer-screen-test.el `
-            -l test/lispm-desktop-deps-refresh-test.el `
-            -l test/lispm-desktop-store-defaults-test.el `
-            -l test/lispm-desktop-store-dependency-test.el `
-            -l test/lispm-desktop-update-safety-test.el `
-            -l test/lispm-desktop-app-manager-test.el `
-            -l test/lispm-desktop-auth-test.el `
-            -l test/lispm-desktop-documents-test.el `
-            -l test/lispm-desktop-preview-test.el `
-            -l test/lispm-desktop-bundles-test.el `
-            -l test/lispm-desktop-split-compat-test.el `
-            -l test/lispm-desktop-agent-optional-test.el `
-            -f ert-run-tests-batch-and-exit
+            --eval '(ert-run-tests-batch-and-exit "^lispm-desktop-test-\\(windows-\\|term-target\\)")'
       - name: Test terminal module
         working-directory: native/lispm-desktop-term
         run: cargo test --locked
