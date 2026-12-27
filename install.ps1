@@ -125,11 +125,19 @@ function Find-Emacs {
 
     $globs = @(
         (Join-Path $env:ProgramFiles 'Emacs\*\bin\emacs.exe'),
+        (Join-Path $env:ProgramFiles 'Emacs\*\*\bin\emacs.exe'),
         (Join-Path $env:ProgramFiles 'Emacs\bin\emacs.exe'),
+        (Join-Path $env:ProgramFiles 'GNU Emacs\*\bin\emacs.exe'),
+        (Join-Path $env:ProgramFiles 'GNU Emacs\bin\emacs.exe'),
         (Join-Path $env:LOCALAPPDATA 'Programs\Emacs\*\bin\emacs.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Emacs\bin\emacs.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\GNU.Emacs*\*\bin\emacs.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\GNU.Emacs*\bin\emacs.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\emacs.exe'),
         (Join-Path $env:USERPROFILE 'scoop\apps\emacs\current\bin\emacs.exe'),
         (Join-Path $env:USERPROFILE 'scoop\shims\emacs.exe'),
         'C:\ProgramData\chocolatey\lib\emacs*\tools\bin\emacs.exe',
+        'C:\ProgramData\chocolatey\bin\emacs.exe',
         'C:\msys64\ucrt64\bin\emacs.exe',
         'C:\msys64\mingw64\bin\emacs.exe'
     )
