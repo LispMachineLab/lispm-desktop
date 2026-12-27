@@ -837,20 +837,17 @@ mod windows_pty {
                 // reporting child exit.
                 let closed_hpc = waiter_hpc.lock().ok().and_then(|mut guard| guard.take());
                 drop(closed_hpc);
-                let has_unread = if let Ok(mut guard) = waiter_read_queue.state.lock() {
-                    let mut poisoned = false;
+                let has_unread = 'drain: {
+                    let Ok(mut guard) = waiter_read_queue.state.lock() else {
+                        break 'drain false;
+                    };
                     while !guard.eof && !guard.closed {
                         match waiter_read_queue.eof_reached.wait(guard) {
                             Ok(g) => guard = g,
-                            Err(_) => {
-                                poisoned = true;
-                                break;
-                            }
+                            Err(_) => break 'drain false,
                         }
                     }
-                    !poisoned && !guard.bytes.is_empty()
-                } else {
-                    false
+                    !guard.bytes.is_empty()
                 };
                 if has_unread {
                     if let Ok(slot) = waiter_poller.lock() {
