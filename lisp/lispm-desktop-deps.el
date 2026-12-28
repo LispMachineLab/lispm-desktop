@@ -92,7 +92,7 @@ while LispM Kit, which translates them, is being installed."
     (lispm-finder :url "https://github.com/LispMachineLab/lispm-desktop" :checkout "lispm-finder"
                   :bundled-dir "builtin/finder"
                   :monorepo-dir "builtin/finder" :lisp-dir "builtin/finder"
-                  :version "0.2.0")
+                  :version "0.3.0")
     (lispm :url "https://github.com/LispMachineLab/lispm-agent" :checkout "lispm-agent"
            :monorepo-dir "agent/lisp" :lisp-dir "lisp"
            :alt-files ("lispm-agent.el")

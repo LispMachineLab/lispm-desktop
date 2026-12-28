@@ -916,10 +916,15 @@ listed an application's windows."
     ;; Run `New File…' (`find-file') via the minibuffer prompt so the user
     ;; can type a new file name cleanly; GUI modal actions (`Open Project…',
     ;; `New Agent') use their modal dialogs.
-    (lispm-ui-with-gui-action (not (eq key 'file))
-      (if (commandp command)
-          (call-interactively command)
-        (funcall command)))))
+    (if (eq key 'file)
+        (lispm-ui-without-gui-action
+          (if (commandp command)
+              (call-interactively command)
+            (funcall command)))
+      (let ((lispm-ui-in-gui-action t))
+        (if (commandp command)
+            (call-interactively command)
+          (funcall command))))))
 
 (defun lispm-desktop-editor-splash-click (event)
   "Activate the welcome screen quick-action button clicked by mouse EVENT."

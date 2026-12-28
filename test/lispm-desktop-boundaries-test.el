@@ -47,6 +47,9 @@
 (defvar lispm-auth-dialog-frame-predicate)
 (defvar lispm-auth-dialog-frame-parameters)
 (defvar lispm-auth-windowed-frame-predicate)
+(defvar lispm-auth-service-program)
+(defvar lispm-desktop-app-manager-open-function)
+(declare-function lispm-desktop-app-manager "lispm-desktop-app-manager" ())
 
 (defconst lispm-desktop-boundaries-test--root
   (file-name-directory
@@ -160,6 +163,37 @@
     (should (equal (lispm-finder-choose-title (current-buffer)) "Pick a File"))
     (should (lispm-finder-can-go-back-p (current-buffer)))
     (should (lispm-finder-can-go-forward-p (current-buffer)))))
+
+(ert-deftest lispm-desktop-boundaries-test-auth-compat-with-0-2-12-and-public-api ()
+  "`lispm-desktop-auth' works with both `lispm-auth' 0.2.12 and the new public API."
+  ;; New public API shape: `lispm-auth-service-program' is a function.
+  (cl-letf (((symbol-function 'lispm-auth-service-program) (lambda () "/public/service"))
+            ((symbol-function 'lispm-auth--service-program)
+             (lambda () (ert-fail "Should prefer public lispm-auth-service-program"))))
+    (should (equal (lispm-desktop-auth--service-program) "/public/service")))
+  ;; Pinned 0.2.12 shape: `lispm-auth-service-program' is only a variable (not fboundp).
+  (let ((saved-fn (and (fboundp 'lispm-auth-service-program)
+                       (symbol-function 'lispm-auth-service-program)))
+        (lispm-auth-service-program nil))
+    (unwind-protect
+        (progn
+          (fmakunbound 'lispm-auth-service-program)
+          (cl-letf (((symbol-function 'lispm-auth--service-program)
+                     (lambda () "/legacy/service")))
+            (should-not (fboundp 'lispm-auth-service-program))
+            (should (equal (lispm-desktop-auth--service-program) "/legacy/service"))))
+      (when saved-fn
+        (fset 'lispm-auth-service-program saved-fn)))))
+
+(ert-deftest lispm-desktop-boundaries-test-app-manager-autoloads-settings ()
+  "`lispm-desktop-app-manager' opens the Apps panel even before Settings registers its hook."
+  (require 'lispm-desktop-app-manager)
+  (let ((lispm-desktop-app-manager-open-function nil)
+        (opened nil))
+    (cl-letf (((symbol-function 'lispm-desktop-settings-show)
+               (lambda (panel) (setq opened panel))))
+      (lispm-desktop-app-manager)
+      (should (eq opened 'apps)))))
 
 (provide 'lispm-desktop-boundaries-test)
 ;;; lispm-desktop-boundaries-test.el ends here

@@ -35,18 +35,87 @@
 (declare-function lispm-ui-signal-set "lispm-ui-frp" (signal value))
 (declare-function lispm-ui-frp-begin-batch "lispm-ui-frp" ())
 (declare-function lispm-ui-frp-end-batch "lispm-ui-frp" (&optional commit))
+(declare-function lispm-ui-frp--begin-batch "lispm-ui-frp" ())
+(declare-function lispm-ui-frp--end-batch "lispm-ui-frp" (&optional commit))
+(declare-function lispm-ui-alert-wrap "lispm-ui-alert" (text width &optional face))
+(declare-function lispm-ui-alert--wrap "lispm-ui-alert" (text width &optional face))
+(declare-function lispm-ui-alert-text "lispm-ui-alert" (icon message detail buttons pressed focused))
+(declare-function lispm-ui-alert--text "lispm-ui-alert" (icon message detail buttons pressed focused))
+(declare-function lispm-ui-form-well "lispm-ui-form-dress" (file))
+(declare-function lispm-ui-form--well "lispm-ui-form-dress" (file))
+(declare-function lispm-ui-form-modal-show-default "lispm-ui-form-dress" (buffer))
+(declare-function lispm-ui-form--modal-show-default "lispm-ui-form-dress" (buffer))
+(declare-function lispm-ui-menu-submenu "lispm-ui-menu" (item))
+(declare-function lispm-ui-menu--submenu "lispm-ui-menu" (item))
+(declare-function lispm-ui-menu-rows "lispm-ui-menu" (items))
+(declare-function lispm-ui-menu--rows "lispm-ui-menu" (items))
+(declare-function lispm-ui-menu-run "lispm-ui-menu" (item))
+(declare-function lispm-ui-menu--run "lispm-ui-menu" (item))
 
 (defmacro lispm-desktop-core--frp-batch (&rest body)
   "Run BODY inside an FRP batch transaction when the FRP runtime is loaded."
   (declare (indent 0) (debug t))
-  `(if (fboundp 'lispm-ui-frp-begin-batch)
-       (let ((committed nil))
-         (lispm-ui-frp-begin-batch)
-         (unwind-protect
-             (prog1 (progn ,@body)
-               (setq committed t))
-           (lispm-ui-frp-end-batch committed)))
-     (progn ,@body)))
+  `(let ((begin-fn (cond ((fboundp 'lispm-ui-frp-begin-batch) #'lispm-ui-frp-begin-batch)
+                         ((fboundp 'lispm-ui-frp--begin-batch) #'lispm-ui-frp--begin-batch)))
+         (end-fn (cond ((fboundp 'lispm-ui-frp-end-batch) #'lispm-ui-frp-end-batch)
+                       ((fboundp 'lispm-ui-frp--end-batch) #'lispm-ui-frp--end-batch))))
+     (if (and begin-fn end-fn)
+         (let ((committed nil))
+           (funcall begin-fn)
+           (unwind-protect
+               (prog1 (progn ,@body)
+                 (setq committed t))
+             (funcall end-fn committed)))
+       (progn ,@body))))
+
+(defun lispm-desktop-core--ui-alert-wrap (text width &optional face)
+  "Wrap TEXT to pixel WIDTH using FACE via `lispm-ui-alert-wrap'.
+Falls back to `lispm-ui-alert--wrap' on older `lispm-ui' releases."
+  (if (fboundp 'lispm-ui-alert-wrap)
+      (lispm-ui-alert-wrap text width face)
+    (lispm-ui-alert--wrap text width face)))
+
+(defun lispm-desktop-core--ui-alert-text (icon message detail buttons pressed focused)
+  "Render a terminal alert box via `lispm-ui-alert-text'.
+Falls back to `lispm-ui-alert--text' on older `lispm-ui' releases."
+  (if (fboundp 'lispm-ui-alert-text)
+      (lispm-ui-alert-text icon message detail buttons pressed focused)
+    (lispm-ui-alert--text icon message detail buttons pressed focused)))
+
+(defun lispm-desktop-core--ui-form-well (file)
+  "Return the image well display spec for FILE via `lispm-ui-form-well'.
+Falls back to `lispm-ui-form--well' on older `lispm-ui' releases."
+  (if (fboundp 'lispm-ui-form-well)
+      (lispm-ui-form-well file)
+    (lispm-ui-form--well file)))
+
+(defun lispm-desktop-core--ui-form-modal-show-default (buffer)
+  "Display modal form BUFFER via `lispm-ui-form-modal-show-default'.
+Falls back to `lispm-ui-form--modal-show-default' on older `lispm-ui' releases."
+  (if (fboundp 'lispm-ui-form-modal-show-default)
+      (lispm-ui-form-modal-show-default buffer)
+    (lispm-ui-form--modal-show-default buffer)))
+
+(defun lispm-desktop-core--ui-menu-submenu (item)
+  "Return submenu items for ITEM via `lispm-ui-menu-submenu'.
+Falls back to `lispm-ui-menu--submenu' on older `lispm-ui' releases."
+  (if (fboundp 'lispm-ui-menu-submenu)
+      (lispm-ui-menu-submenu item)
+    (lispm-ui-menu--submenu item)))
+
+(defun lispm-desktop-core--ui-menu-rows (items)
+  "Return menu row geometry for ITEMS via `lispm-ui-menu-rows'.
+Falls back to `lispm-ui-menu--rows' on older `lispm-ui' releases."
+  (if (fboundp 'lispm-ui-menu-rows)
+      (lispm-ui-menu-rows items)
+    (lispm-ui-menu--rows items)))
+
+(defun lispm-desktop-core--ui-menu-run (item)
+  "Invoke chosen menu ITEM via `lispm-ui-menu-run'.
+Falls back to `lispm-ui-menu--run' on older `lispm-ui' releases."
+  (if (fboundp 'lispm-ui-menu-run)
+      (lispm-ui-menu-run item)
+    (lispm-ui-menu--run item)))
 
 (defun lispm-desktop-core--set-signal (sym value)
   "Update reactive signal stored in symbol SYM to VALUE when initialized."

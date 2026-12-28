@@ -49,12 +49,15 @@
 (require 'subr-x)
 (require 'svg)
 (require 'lispm-ui)
+(require 'lispm-desktop-core)
 (require 'lispm-desktop-platinum)
 (require 'lispm-desktop-i18n)
 
 (declare-function lispm-auth-install-service "lispm-auth" (&optional archive))
 (declare-function lispm-auth-service-program "lispm-auth" ())
+(declare-function lispm-auth--service-program "lispm-auth" ())
 (declare-function lispm-auth-service-platform "lispm-auth" ())
+(declare-function lispm-auth--service-platform "lispm-auth" ())
 (defvar lispm-auth-service-program)
 (declare-function lispm-auth-app-requires-password-p "lispm-auth" (app))
 (declare-function lispm-auth-start-app "lispm-auth" (app))
@@ -70,15 +73,20 @@
 (declare-function lispm-auth-reset-store "lispm-auth" (&optional confirm))
 (declare-function lispm-auth-set-app-requires-password "lispm-auth" (app required))
 (declare-function lispm-auth-page-logo-file "lispm-auth" ())
+(declare-function lispm-auth--page-logo-file "lispm-auth" ())
 (declare-function lispm-auth-page-read "lispm-auth" (prompt confirm message))
 (declare-function lispm-auth-page-redraw "lispm-auth" (page))
+(declare-function lispm-auth--page-redraw "lispm-auth" (page))
 (declare-function lispm-auth-page-windowed-p "lispm-auth" (page))
+(declare-function lispm-auth--page-windowed-p "lispm-auth" (page))
 (declare-function lispm-auth-read-password "lispm-auth" (prompt &optional confirm))
+(declare-function lispm-auth--read-password "lispm-auth" (prompt &optional confirm))
 (declare-function lispm-terminal-p "lispm-terminal" (&optional frame))
 (declare-function lispm-desktop-started-as-terminal-p "lispm-desktop-start-as" ())
 (declare-function lispm-desktop-apps-screen "lispm-desktop-apps" (&optional frame))
 (declare-function lispm-desktop-apps-hidden-p "lispm-desktop-apps" (&optional screen))
 (declare-function lispm-auth-dialog-minibuffer-window "lispm-auth" (&optional screen))
+(declare-function lispm-auth--dialog-minibuffer-window "lispm-auth" (&optional screen))
 (declare-function lispm-desktop-apps-windows "lispm-desktop-apps" (&optional screen))
 (declare-function lispm-desktop-coherence--minibuffer "lispm-desktop-coherence" (screen))
 (declare-function lispm-desktop-platinum-hide-window "lispm-desktop-platinum" (frame))
@@ -99,6 +107,7 @@
 (defvar lispm-auth-page-window-event-function)
 (defvar lispm-auth-page-windowed)
 (defvar lispm-auth-force-fullscreen)
+(defvar lispm-auth--force-fullscreen)
 (defvar lispm-auth-password-function)
 (defvar lispm-auth-translate-function)
 (defvar lispm-auth-hidden-predicate)
@@ -266,6 +275,55 @@ with."
   :type '(repeat symbol)
   :group 'lispm-desktop)
 
+(defun lispm-desktop-auth--service-program ()
+  "Resolve the Auth service executable, preferring the public API."
+  (if (fboundp 'lispm-auth-service-program)
+      (lispm-auth-service-program)
+    (lispm-auth--service-program)))
+
+(defun lispm-desktop-auth--service-platform ()
+  "Return the Auth service platform triple, preferring the public API."
+  (cond
+   ((fboundp 'lispm-auth-service-platform) (lispm-auth-service-platform))
+   ((fboundp 'lispm-auth--service-platform) (lispm-auth--service-platform))))
+
+(defun lispm-desktop-auth--page-logo-file ()
+  "Return the Auth page logo file, preferring the public API."
+  (cond
+   ((fboundp 'lispm-auth-page-logo-file) (lispm-auth-page-logo-file))
+   ((fboundp 'lispm-auth--page-logo-file) (lispm-auth--page-logo-file))))
+
+(defun lispm-desktop-auth--page-redraw (page)
+  "Redraw Auth PAGE, preferring the public API."
+  (cond
+   ((fboundp 'lispm-auth-page-redraw) (lispm-auth-page-redraw page))
+   ((fboundp 'lispm-auth--page-redraw) (lispm-auth--page-redraw page))))
+
+(defun lispm-desktop-auth--page-windowed-p (page)
+  "Return non-nil when Auth PAGE is windowed, preferring the public API."
+  (cond
+   ((fboundp 'lispm-auth-page-windowed-p) (lispm-auth-page-windowed-p page))
+   ((fboundp 'lispm-auth--page-windowed-p) (lispm-auth--page-windowed-p page))))
+
+(defun lispm-desktop-auth--dialog-minibuffer-window (screen)
+  "Return the dialog minibuffer window for SCREEN, preferring the public API."
+  (cond
+   ((fboundp 'lispm-auth-dialog-minibuffer-window)
+    (lispm-auth-dialog-minibuffer-window screen))
+   ((fboundp 'lispm-auth--dialog-minibuffer-window)
+    (lispm-auth--dialog-minibuffer-window screen))))
+
+(defun lispm-desktop-auth--read-password-fn ()
+  "Return the Auth password reader function, preferring the public API."
+  (if (fboundp 'lispm-auth-read-password)
+      #'lispm-auth-read-password
+    #'lispm-auth--read-password))
+
+(defun lispm-desktop-auth--force-fullscreen-p ()
+  "Return non-nil when Auth fullscreen unlock is forced."
+  (or (bound-and-true-p lispm-auth-force-fullscreen)
+      (bound-and-true-p lispm-auth--force-fullscreen)))
+
 (defun lispm-desktop-auth--terminal-mode-p ()
   "Return non-nil when LispM Desktop is running in terminal mode."
   (and (or (and (fboundp 'lispm-desktop-started-as-terminal-p)
@@ -340,8 +398,7 @@ non-nil when LispM Auth is loaded."
                (or (null lispm-auth-page-logo)
                    (not (and (stringp lispm-auth-page-logo)
                              (file-readable-p lispm-auth-page-logo))))
-               (not (and (fboundp 'lispm-auth-page-logo-file)
-                         (lispm-auth-page-logo-file))))
+               (not (lispm-desktop-auth--page-logo-file)))
       (let ((fallback (or (and (fboundp 'lispm-ui-icon-file)
                                (ignore-errors (lispm-ui-icon-file 'lambda)))
                           (expand-file-name "icons/lispm-lambda.png"
@@ -641,7 +698,7 @@ PAGE is a page asking for LispM's password; PALETTE colours it."
                        'face '(:height 1.4))
        (+ cx 68) (+ cy 12) 26 text 'lispm-ui-title)
       (let ((top (+ cy 42)))
-        (dolist (line (lispm-ui-alert-wrap
+        (dolist (line (lispm-desktop-core--ui-alert-wrap
                        (lispm-desktop-auth--setup-page-detail page)
                        (- cw 88) 'lispm-ui-list))
           (lispm-ui-svg-content svg line (+ cx 68) top 16 text 'lispm-ui-list)
@@ -658,7 +715,7 @@ PAGE is a page asking for LispM's password; PALETTE colours it."
         (let ((color (if (plist-get page :message)
                          (or (plist-get palette :alert-dark) "#CE3131")
                        muted)))
-          (dolist (line (lispm-ui-alert-wrap
+          (dolist (line (lispm-desktop-core--ui-alert-wrap
                          (lispm-desktop-auth--setup-page-answer page)
                          field-width 'lispm-ui-list))
             (lispm-ui-svg-content svg line (+ cx margin) top 16 color
@@ -726,7 +783,7 @@ PAGE is a page asking for LispM's password; PALETTE colours it."
   (let ((frame (selected-frame)))
     (and (not noninteractive)
          (display-graphic-p)
-         (not (bound-and-true-p lispm-auth-force-fullscreen))
+         (not (lispm-desktop-auth--force-fullscreen-p))
          (not (bound-and-true-p lispm-desktop-auth--locking))
          (not (and (fboundp 'lispm-desktop-started-as-terminal-p)
                    (lispm-desktop-started-as-terminal-p)))
@@ -895,15 +952,13 @@ window parameters, and zero fringes and margins when ZERO-MARGINS is non-nil."
                    (seq-some (lambda (w) (window-parameter w 'window-side)) windows)
                    (not (eq (window-buffer (car windows)) buf))))
       (lispm-desktop-auth--sole-window-on-frame frame buf t)
-      (when (fboundp 'lispm-auth-page-redraw)
-        (lispm-auth-page-redraw page)))))
+      (lispm-desktop-auth--page-redraw page))))
 
 (defun lispm-desktop-auth--around-page-show (orig page)
   "Ensure the window and frame are prepared before showing PAGE."
   (let* ((frame (selected-frame))
          (windowed (and (not noninteractive)
-                        (fboundp 'lispm-auth-page-windowed-p)
-                        (lispm-auth-page-windowed-p page)))
+                        (lispm-desktop-auth--page-windowed-p page)))
          (was-invisible (and (not noninteractive)
                              (frame-live-p frame)
                              (not (frame-visible-p frame))))
@@ -932,8 +987,7 @@ window parameters, and zero fringes and margins when ZERO-MARGINS is non-nil."
                        (when (and (plist-get page :buffer)
                                   (buffer-live-p (plist-get page :buffer))
                                   (zerop (buffer-size (plist-get page :buffer)))
-                                  (fboundp 'lispm-auth-page-windowed-p)
-                                  (lispm-auth-page-windowed-p page))
+                                  (lispm-desktop-auth--page-windowed-p page))
                          (with-current-buffer (plist-get page :buffer)
                            (let ((inhibit-read-only t))
                              (lispm-desktop-auth--setup-page-draw page))))
@@ -1042,8 +1096,9 @@ This is `lispm-auth-page-window-draw-function'."
   (when (and (boundp 'lispm-auth-service-directory)
              (stringp lispm-auth-service-directory)
              (file-directory-p lispm-auth-service-directory)
-             (fboundp 'lispm-auth-service-platform))
-    (let* ((platform (lispm-auth-service-platform))
+             (or (fboundp 'lispm-auth-service-platform)
+                 (fboundp 'lispm-auth--service-platform)))
+    (let* ((platform (lispm-desktop-auth--service-platform))
            (versions (and platform
                           (sort (directory-files lispm-auth-service-directory nil
                                                  "\\`v?[0-9]" t)
@@ -1067,7 +1122,7 @@ This is `lispm-auth-page-window-draw-function'."
 (defun lispm-desktop-auth-ensure-service ()
   "Install the Auth service when absent, without replacing a configured one."
   (condition-case err
-      (lispm-auth-service-program)
+      (lispm-desktop-auth--service-program)
     (lispm-auth-unavailable
      (when lispm-auth-service-program
        (signal (car err) (cdr err)))
@@ -1112,7 +1167,7 @@ This is `lispm-auth-page-window-draw-function'."
                         (not (bound-and-true-p lispm-desktop-first-start))
                         (fboundp 'lispm-desktop-assistant-close))
                (lispm-desktop-assistant-close)))
-           (lispm-auth-service-program)))))))
+           (lispm-desktop-auth--service-program)))))))
 
 (defun lispm-desktop-auth-prepare (&optional apps)
   "Load Auth and prepare its service when APPS require a password."
@@ -1243,9 +1298,8 @@ define them again, over any a caller has put in their place."
       (lispm-desktop-auth-dialog . t)
       (top-visible . ,z-order)
       ,@(unless parent '((z-group . above)))
-      (minibuffer . ,(when (and (not parent)
-                                (fboundp 'lispm-auth-dialog-minibuffer-window))
-                       (lispm-auth-dialog-minibuffer-window screen)))
+      (minibuffer . ,(when (not parent)
+                       (lispm-desktop-auth--dialog-minibuffer-window screen)))
       (undecorated . t)
       (visibility . nil)
       (no-accept-focus . nil)
@@ -1524,9 +1578,10 @@ everything once unlocked."
              (state nil)
              (lispm-auth-page-windowed nil)
              (lispm-auth-force-fullscreen t)
+             (lispm-auth--force-fullscreen t)
              (lispm-auth-password-function
               (if (lispm-desktop-auth--terminal-mode-p)
-                  #'read-passwd #'lispm-auth-read-password)))
+                  #'read-passwd (lispm-desktop-auth--read-password-fn))))
         (unwind-protect
             (progn
               (dolist (frame windows)

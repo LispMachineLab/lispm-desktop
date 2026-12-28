@@ -4,7 +4,7 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm-ui
-;; Version: 0.2.0
+;; Version: 0.3.0
 ;; Package-Requires: ((emacs "30.1"))
 ;; Keywords: files, convenience
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
@@ -992,10 +992,22 @@ DIRECTORY is a directory's name, or a key of `lispm-finder-folders'."
 (defalias 'lispm-finder-path-items #'lispm-finder--path-items)
 (defalias 'lispm-finder-keyboard-menu #'lispm-finder--keyboard-menu)
 
+(autoload 'lispm-finder-choose-mode "lispm-finder-choose"
+  "Major mode for modal Finder file and directory chooser buffers." t)
 (autoload 'lispm-finder-choose-file "lispm-finder-choose"
   "Choose a file or folder using a modal Finder icon-grid window.")
 (autoload 'lispm-finder-choose-directory "lispm-finder-choose"
   "Choose a directory using a modal Finder icon-grid window.")
+(autoload 'lispm-finder-choose-open-or-confirm "lispm-finder-choose"
+  "Open a selected folder or confirm the selected file in chooser mode.")
+(autoload 'lispm-finder-choose-cancel "lispm-finder-choose"
+  "Cancel the active modal Finder chooser." t)
+(autoload 'lispm-finder-choose-header "lispm-finder-choose"
+  "Return the header-line string for modal Finder chooser mode.")
+(autoload 'lispm-finder-choose-footer "lispm-finder-choose"
+  "Return the mode-line footer string for modal Finder chooser mode.")
+(autoload 'lispm-finder-modal-show-default "lispm-finder-choose"
+  "Display the modal Finder chooser buffer in a default popup window.")
 
 (setq lispm-ui-choose-file-function #'lispm-finder-choose-file)
 
