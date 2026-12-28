@@ -124,6 +124,13 @@ git clone https://github.com/LispMachineLab/lispm-desktop ~/lispm-desktop
 emacs --init-directory ~/lispm-desktop     # or make it your config: ln -s ~/lispm-desktop ~/.emacs.d
 #+end_src
 
+When started directly from a clean git checkout, =early-init.el= redirects runtime state
+(=elpa/=, =eln-cache/=, =custom.el=, caches, and session files) to an isolated profile directory
+(=~/Library/Application Support/LispM/dev-profile/= on macOS, =${XDG_STATE_HOME:-~/.local/state}/lispm-desktop/=
+on Linux/BSD, =%LOCALAPPDATA%/LispM/dev-profile/= on Windows) so the checkout stays clean.
+Set =LISPM_STATE_DIR=/path/to/profile= to choose a specific state directory, or =LISPM_INPLACE_STATE=1=
+to keep runtime state inside the checkout.
+
 The first start asks for Vim or Emacs keys and an appearance, installs the packages (a few
 minutes, once), then tours the desktop.  LispM Agent and LispM Browser are taken from
 ~load-path~, else from checkouts beside this one (=../lispm-agent=, =../lispm-browser=), else
@@ -547,6 +554,9 @@ desktop's in one way, the App Store's, at its install and at every start.
    =lisp/lispm-desktop-app-skins.el=, made of those public functions, as Rotom's skin there is; a
    skin's own ~:buttons~ and ~:keys~ still come before what the package declares.  An
    application running windows of its own, as Stickies (=builtin/stickies/=) does, gives a ~:feature~ instead of a command:
+   (Both =builtin/finder/= and =builtin/stickies/= are maintained here as their active canonical
+   homes, superseding the archived standalone =lispm-finder= and =lispm-stickies= repositories and
+   matching =lispm='s =components.eld=.)
    its library offers the variables and hooks a frontend sets, as Stickies'
    ~lispm-stickies-show-note-function~, and a file of the desktop's, as
    =lisp/lispm-desktop-app-stickies.el=, sets them once the library is loaded and makes it the desktop's
