@@ -48,7 +48,17 @@ pub fn pixels(rows: &str, scale: usize) -> Result<Pixels, String> {
     if width == 0 || scale == 0 {
         return Err("a pointer frame needs at least one pixel".into());
     }
-    let mut rgba = vec![0u8; width * scale * height * scale * 4];
+    let scaled_width = width
+        .checked_mul(scale)
+        .ok_or_else(|| "a pointer frame is too wide".to_string())?;
+    let scaled_height = height
+        .checked_mul(scale)
+        .ok_or_else(|| "a pointer frame is too tall".to_string())?;
+    let total_bytes = scaled_width
+        .checked_mul(scaled_height)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "a pointer frame is too large".to_string())?;
+    let mut rgba = vec![0u8; total_bytes];
     for (y, line) in lines.iter().enumerate() {
         for (x, c) in line.chars().enumerate() {
             let color = match c {
@@ -59,7 +69,7 @@ pub fn pixels(rows: &str, scale: usize) -> Result<Pixels, String> {
             };
             for dy in 0..scale {
                 for dx in 0..scale {
-                    let i = (((y * scale + dy) * width * scale) + x * scale + dx) * 4;
+                    let i = (((y * scale + dy) * scaled_width) + x * scale + dx) * 4;
                     rgba[i..i + 4].copy_from_slice(&color);
                 }
             }
@@ -70,6 +80,23 @@ pub fn pixels(rows: &str, scale: usize) -> Result<Pixels, String> {
         height,
         rgba,
     })
+}
+
+/// Encode an optional busy delay in seconds for `BUSY_DELAY`: 0 when disabled,
+/// otherwise milliseconds plus one (saturating, never overflowing).
+pub fn encode_busy_delay(seconds: Option<f64>) -> u64 {
+    match seconds {
+        None => 0,
+        Some(seconds) if seconds.is_nan() => 0,
+        Some(seconds) if !seconds.is_finite() => {
+            if seconds.is_sign_positive() {
+                u64::MAX
+            } else {
+                0
+            }
+        }
+        Some(seconds) => ((seconds.max(0.0) * 1000.0) as u64).saturating_add(1),
+    }
 }
 
 /// What decides whether the watch is up.
@@ -119,15 +146,16 @@ mod mac {
     use objc2::runtime::{AnyObject, Imp, Sel};
     use objc2::{msg_send, sel, AllocAnyThread, ClassType, MainThreadMarker};
     use objc2_app_kit::{
-        NSApplication, NSBitmapImageRep, NSCursor, NSDeviceRGBColorSpace, NSEvent, NSImage,
-        NSWindow,
+        NSBitmapImageRep, NSCursor, NSDeviceRGBColorSpace, NSEvent, NSImage, NSWindow,
     };
     use objc2_core_foundation::{
         kCFRunLoopCommonModes, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver,
     };
     use objc2_foundation::{NSInteger, NSPoint, NSSize};
 
-    use super::{next_frame, pixels, wanted, Situation};
+    use super::{encode_busy_delay, next_frame, pixels, wanted, Situation};
+    use crate::macos::objc::{application, main_thread, swizzle_instance_method};
+    use crate::macos::SwizzleError;
 
     /// The watch's frames, which live as long as Emacs: `CURRENT' points
     /// into them from any thread.
@@ -145,8 +173,8 @@ mod mac {
     /// Nanoseconds after `epoch' at which Emacs's thread left its event
     /// loop; 0 while it waits there.
     static BUSY_SINCE: AtomicU64 = AtomicU64::new(0);
-    /// The original -[NSCursor set].
-    static ORIGINAL_SET: OnceLock<Imp> = OnceLock::new();
+    /// The original -[NSCursor set], or None if swizzling failed.
+    static ORIGINAL_SET: OnceLock<Option<Imp>> = OnceLock::new();
     /// Held around every -[NSCursor set], from whichever thread.
     static SET_LOCK: Mutex<()> = Mutex::new(());
     /// Set, with `WAKE' notified, to have the module's thread look at once.
@@ -187,7 +215,7 @@ mod mac {
     /// -[NSCursor set], for every cursor of the process: the watch's frame
     /// instead of any other while it is up, one set at a time.
     unsafe extern "C-unwind" fn set_cursor(this: *mut AnyObject, command: Sel) {
-        let Some(original) = ORIGINAL_SET.get() else {
+        let Some(Some(original)) = ORIGINAL_SET.get() else {
             return;
         };
         let original = std::mem::transmute::<Imp, Set>(*original);
@@ -201,15 +229,29 @@ mod mac {
         original(shown, command);
     }
 
-    fn install_set() {
-        ORIGINAL_SET.get_or_init(|| {
-            let method = NSCursor::class()
-                .instance_method(sel!(set))
-                .expect("NSCursor has -set");
+    fn install_set() -> std::result::Result<(), SwizzleError> {
+        let installed = ORIGINAL_SET.get_or_init(|| {
             let ours: Set = set_cursor;
             // SAFETY: `set_cursor' has -set's signature.
-            unsafe { method.set_implementation(std::mem::transmute::<Set, Imp>(ours)) }
+            unsafe {
+                swizzle_instance_method(
+                    NSCursor::class(),
+                    "NSCursor",
+                    sel!(set),
+                    "set",
+                    std::mem::transmute::<Set, Imp>(ours),
+                )
+                .ok()
+            }
         });
+        if installed.is_some() {
+            Ok(())
+        } else {
+            Err(SwizzleError {
+                class: "NSCursor",
+                selector: "set",
+            })
+        }
     }
 
     fn show(cursor: *mut AnyObject) {
@@ -234,7 +276,9 @@ mod mac {
         );
         FRAME.store(frame, Ordering::Release);
         TURNS.fetch_add(1, Ordering::Relaxed);
-        show(frames[frame] as *mut AnyObject);
+        if let Some(&cursor) = frames.get(frame) {
+            show(cursor as *mut AnyObject);
+        }
     }
 
     /// Take the watch down: the arrow, until AppKit sets the pointer of
@@ -255,15 +299,6 @@ mod mac {
                 }
             }
         });
-    }
-
-    /// Emacs's application object, if there is one: a batch Emacs has none.
-    fn application(_: MainThreadMarker) -> Option<Retained<NSApplication>> {
-        extern "C" {
-            static NSApp: *mut NSApplication;
-        }
-        // SAFETY: AppKit's own global, read on Emacs's thread.
-        unsafe { Retained::retain(NSApp) }
     }
 
     /// For tests of a test Emacs in the background: the watch shows
@@ -376,16 +411,6 @@ mod mac {
         }
     }
 
-    fn main_thread(env: &Env) -> Result<MainThreadMarker> {
-        match MainThreadMarker::new() {
-            Some(mtm) => Ok(mtm),
-            None => env.signal(
-                env.intern("error")?,
-                ("The pointer is Emacs's thread's to change",),
-            ),
-        }
-    }
-
     fn cursor(
         rows: &str,
         hot_x: f64,
@@ -404,12 +429,16 @@ mod mac {
                     8, 4, true, false, NSDeviceRGBColorSpace, (wide * 4) as NSInteger, 32)
             }
             .ok_or("AppKit made no bitmap for a pointer frame")?;
+            let bitmap_data = representation.bitmapData();
+            if bitmap_data.is_null() {
+                return Err("AppKit made a null bitmap buffer for a pointer frame".into());
+            }
             // SAFETY: the representation holds WIDE * HIGH RGBA pixels;
             // clear ones are 0, so their premultiplied form is the same.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     frame.rgba.as_ptr(),
-                    representation.bitmapData(),
+                    bitmap_data,
                     frame.rgba.len(),
                 )
             };
@@ -429,16 +458,22 @@ mod mac {
     /// (white) and " " (clear).
     #[defun(mod_in_name = false, name = "cursor-define")]
     fn define(env: &Env, frames: Vector, hot_x: i64, hot_y: i64, interval: i64) -> Result<()> {
-        main_thread(env)?;
-        let mut cursors = Vec::with_capacity(frames.len());
+        main_thread(env, "The pointer is Emacs's thread's to change")?;
+        let mut retained = Vec::with_capacity(frames.len());
         for i in 0..frames.len() {
             match cursor(&frames.get::<String>(i)?, hot_x as f64, hot_y as f64) {
-                // Never released: `CURRENT' may point at it from any thread.
-                Ok(cursor) => cursors.push(Retained::into_raw(cursor) as usize),
+                Ok(cursor) => retained.push(cursor),
                 Err(message) => return env.signal(env.intern("error")?, (message,)),
             }
         }
-        install_set();
+        if let Err(err) = install_set() {
+            return env.signal(env.intern("error")?, (err.to_string(),));
+        }
+        // Never released: `CURRENT' may point at them from any thread.
+        let cursors: Vec<usize> = retained
+            .into_iter()
+            .map(|cursor| Retained::into_raw(cursor) as usize)
+            .collect();
         *lock(&FRAMES) = cursors;
         INTERVAL.store(interval.max(10) as u64, Ordering::Release);
         static THREAD: OnceLock<()> = OnceLock::new();
@@ -455,7 +490,7 @@ mod mac {
     /// being in front.
     #[defun(mod_in_name = false, name = "cursor-loading")]
     fn loading(env: &Env, flag: Value) -> Result<()> {
-        let mtm = main_thread(env)?;
+        let mtm = main_thread(env, "The pointer is Emacs's thread's to change")?;
         LOADING.store(flag.is_not_nil(), Ordering::Release);
         note_windows(mtm);
         wake();
@@ -466,7 +501,7 @@ mod mac {
     /// loop for SECONDS, a number; nil never does.
     #[defun(mod_in_name = false, name = "cursor-busy-delay")]
     fn busy_delay(env: &Env, seconds: Option<f64>) -> Result<()> {
-        let mtm = main_thread(env)?;
+        let mtm = main_thread(env, "The pointer is Emacs's thread's to change")?;
         static OBSERVER: OnceLock<()> = OnceLock::new();
         OBSERVER.get_or_init(|| {
             let activities = CFRunLoopActivity::BeforeWaiting.0 | CFRunLoopActivity::AfterWaiting.0;
@@ -489,8 +524,7 @@ mod mac {
                 std::mem::forget(observer);
             }
         });
-        let delay = seconds.map_or(0, |seconds| (seconds.max(0.0) * 1000.0) as u64 + 1);
-        BUSY_DELAY.store(delay, Ordering::Release);
+        BUSY_DELAY.store(encode_busy_delay(seconds), Ordering::Release);
         note_windows(mtm);
         Ok(())
     }
@@ -501,11 +535,10 @@ mod mac {
     /// and whether AppKit's current cursor is a watch frame.
     #[defun(mod_in_name = false, name = "cursor-state")]
     fn state(env: &Env) -> Result<Value<'_>> {
-        main_thread(env)?;
-        let current = Retained::into_raw(NSCursor::currentCursor());
-        let is_watch = lock(&FRAMES).contains(&(current as usize));
-        // SAFETY: balances `into_raw' above.
-        unsafe { drop(Retained::from_raw(current)) };
+        main_thread(env, "The pointer is Emacs's thread's to change")?;
+        // SAFETY: class method of NSCursor, called on Emacs's thread.
+        let current: *mut AnyObject = unsafe { msg_send![NSCursor::class(), currentCursor] };
+        let is_watch = !current.is_null() && lock(&FRAMES).contains(&(current as usize));
         env.list((
             SHOWING.load(Ordering::Acquire),
             FRAME.load(Ordering::Acquire) as i64,
@@ -547,6 +580,20 @@ mod tests {
     fn pixels_refuse_other_characters_and_nothing() {
         assert!(pixels("#x", 1).is_err());
         assert!(pixels("", 1).is_err());
+        assert!(pixels("#", 0).is_err());
+        assert!(pixels("#.", usize::MAX).is_err());
+    }
+
+    #[test]
+    fn encode_busy_delay_handles_edge_values_without_panicking() {
+        assert_eq!(encode_busy_delay(None), 0);
+        assert_eq!(encode_busy_delay(Some(0.0)), 1);
+        assert_eq!(encode_busy_delay(Some(-5.0)), 1);
+        assert_eq!(encode_busy_delay(Some(1.5)), 1501);
+        assert_eq!(encode_busy_delay(Some(f64::NAN)), 0);
+        assert_eq!(encode_busy_delay(Some(f64::NEG_INFINITY)), 0);
+        assert_eq!(encode_busy_delay(Some(f64::INFINITY)), u64::MAX);
+        assert_eq!(encode_busy_delay(Some(1e30)), u64::MAX);
     }
 
     #[test]
