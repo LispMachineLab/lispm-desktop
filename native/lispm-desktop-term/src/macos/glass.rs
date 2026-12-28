@@ -47,10 +47,12 @@ mod mac {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
     use objc2::{class, msg_send, sel, ClassType, MainThreadMarker};
-    use objc2_app_kit::{NSApplication, NSView, NSWindow};
+    use objc2_app_kit::{NSView, NSWindow};
     use objc2_foundation::NSString;
 
     use super::color_matrix;
+    use crate::macos::objc::{application, lookup_instance_method, main_thread};
+    use crate::macos::SwizzleError;
 
     /// The type encoding of Core Animation's `CAColorMatrix', twenty floats.
     const MATRIX_TYPE: &std::ffi::CStr = c"{CAColorMatrix=ffffffffffffffffffff}";
@@ -62,29 +64,13 @@ mod mac {
     type SetColor = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject);
 
     /// AppKit's own -[NSWindow setOpaque:] and -setBackgroundColor:.
-    static ORIGINAL_OPAQUE: OnceLock<Imp> = OnceLock::new();
-    static ORIGINAL_BACKGROUND: OnceLock<Imp> = OnceLock::new();
+    static ORIGINAL_OPAQUE: OnceLock<Option<Imp>> = OnceLock::new();
+    static ORIGINAL_BACKGROUND: OnceLock<Option<Imp>> = OnceLock::new();
+    /// Cached outcome of installing the NSWindow swizzles.
+    static INSTALL_RESULT: OnceLock<std::result::Result<(), SwizzleError>> = OnceLock::new();
 
     fn key() -> *const c_void {
         &GAIN_KEY as *const u8 as *const c_void
-    }
-
-    fn main_thread(env: &Env) -> Result<MainThreadMarker> {
-        match MainThreadMarker::new() {
-            Some(mtm) => Ok(mtm),
-            None => env.signal(
-                env.intern("error")?,
-                ("Windows are Emacs's thread's to change",),
-            ),
-        }
-    }
-
-    fn application(_: MainThreadMarker) -> Option<Retained<NSApplication>> {
-        extern "C" {
-            static NSApp: *mut NSApplication;
-        }
-        // SAFETY: AppKit's own global, read on Emacs's thread.
-        unsafe { Retained::retain(NSApp) }
     }
 
     /// Return the gain of WINDOW's glass, or None while it has none.
@@ -106,13 +92,15 @@ mod mac {
     }
 
     unsafe extern "C-unwind" fn set_opaque(this: *mut AnyObject, cmd: Sel, flag: Bool) {
+        let Some(Some(original)) = ORIGINAL_OPAQUE.get() else {
+            return;
+        };
         let flag = if gain_of(this).is_some() {
             Bool::NO
         } else {
             flag
         };
-        let original: SetOpaque =
-            std::mem::transmute::<Imp, SetOpaque>(*ORIGINAL_OPAQUE.get().unwrap_unchecked());
+        let original = std::mem::transmute::<Imp, SetOpaque>(*original);
         original(this, cmd, flag)
     }
 
@@ -121,36 +109,55 @@ mod mac {
         cmd: Sel,
         color: *mut AnyObject,
     ) {
+        let Some(Some(original)) = ORIGINAL_BACKGROUND.get() else {
+            return;
+        };
         let color = if gain_of(this).is_some() {
             clear_color()
         } else {
             color
         };
-        let original: SetColor =
-            std::mem::transmute::<Imp, SetColor>(*ORIGINAL_BACKGROUND.get().unwrap_unchecked());
+        let original = std::mem::transmute::<Imp, SetColor>(*original);
         original(this, cmd, color)
     }
 
     /// Keep windows of glass non-opaque and clear, whatever Emacs sets: a
-    /// window without glass is passed through as it was.
-    fn install() {
-        let class = AnyClass::get(c"EmacsWindow").unwrap_or(NSWindow::class());
-        ORIGINAL_OPAQUE.get_or_init(|| {
-            let method = class
-                .instance_method(sel!(setOpaque:))
-                .expect("NSWindow has -setOpaque:");
-            let ours: SetOpaque = set_opaque;
-            // SAFETY: `set_opaque' has -setOpaque:'s signature.
-            unsafe { method.set_implementation(std::mem::transmute::<SetOpaque, Imp>(ours)) }
-        });
-        ORIGINAL_BACKGROUND.get_or_init(|| {
-            let method = class
-                .instance_method(sel!(setBackgroundColor:))
-                .expect("NSWindow has -setBackgroundColor:");
-            let ours: SetColor = set_background;
-            // SAFETY: `set_background' has -setBackgroundColor:'s signature.
-            unsafe { method.set_implementation(std::mem::transmute::<SetColor, Imp>(ours)) }
-        });
+    /// window without glass is passed through as it was.  Returns an error
+    /// instead of panicking if either selector is unavailable.
+    fn install() -> std::result::Result<(), SwizzleError> {
+        INSTALL_RESULT
+            .get_or_init(|| {
+                let (class, class_name) = match AnyClass::get(c"EmacsWindow") {
+                    Some(cls) => (cls, "EmacsWindow"),
+                    None => (NSWindow::class(), "NSWindow"),
+                };
+                // Verify both selectors exist before swizzling either so window
+                // methods are never left half-swizzled.
+                let opaque_method =
+                    lookup_instance_method(class, class_name, sel!(setOpaque:), "setOpaque:")?;
+                let background_method = lookup_instance_method(
+                    class,
+                    class_name,
+                    sel!(setBackgroundColor:),
+                    "setBackgroundColor:",
+                )?;
+                let ours_opaque: SetOpaque = set_opaque;
+                let ours_background: SetColor = set_background;
+                // SAFETY: `set_opaque' has -setOpaque:'s signature, and
+                // `set_background' has -setBackgroundColor:'s signature.
+                let orig_opaque = unsafe {
+                    opaque_method
+                        .set_implementation(std::mem::transmute::<SetOpaque, Imp>(ours_opaque))
+                };
+                let _ = ORIGINAL_OPAQUE.set(Some(orig_opaque));
+                let orig_background = unsafe {
+                    background_method
+                        .set_implementation(std::mem::transmute::<SetColor, Imp>(ours_background))
+                };
+                let _ = ORIGINAL_BACKGROUND.set(Some(orig_background));
+                Ok(())
+            })
+            .clone()
     }
 
     /// Return the window of the frame whose record is at ADDRESS: the one
@@ -196,30 +203,35 @@ mod mac {
         let Some(layer) = layer_of(window) else {
             return false;
         };
-        install();
+        if install().is_err() {
+            return false;
+        }
         let raw = window as *const NSWindow as *mut AnyObject;
         let matrix = color_matrix(gain as f32);
         // SAFETY: AppKit and Core Animation objects, made and set on
         // Emacs's thread; the matrix outlives the call copying it.
         unsafe {
             let number: *mut AnyObject = msg_send![class!(NSNumber), numberWithDouble: gain];
-            objc_setAssociatedObject(raw, key(), number, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if number.is_null() {
+                return false;
+            }
             let name = NSString::from_str("colorMatrix");
             let filter: *mut AnyObject = msg_send![filter_class, filterWithType: &*name];
             if filter.is_null() {
-                objc_setAssociatedObject(
-                    raw,
-                    key(),
-                    std::ptr::null_mut(),
-                    OBJC_ASSOCIATION_RETAIN_NONATOMIC,
-                );
                 return false;
             }
             let value: *mut AnyObject = msg_send![class!(NSValue), valueWithBytes: matrix.as_ptr() as *const c_void,
                                                   objCType: MATRIX_TYPE.as_ptr()];
+            if value.is_null() {
+                return false;
+            }
             let input = NSString::from_str("inputColorMatrix");
             let _: () = msg_send![filter, setValue: value, forKey: &*input];
             let filters: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: filter];
+            if filters.is_null() {
+                return false;
+            }
+            objc_setAssociatedObject(raw, key(), number, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             let _: () = msg_send![layer, setFilters: filters];
             // Set through `install''s own methods, which make them so.
             let _: () = msg_send![raw, setOpaque: Bool::NO];
@@ -256,7 +268,7 @@ mod mac {
     /// window is the frame's, or the system draws no glass.
     #[defun(mod_in_name = false, name = "glass-apply")]
     fn glass_apply(env: &Env, address: i64, gain: f64) -> Result<bool> {
-        let mtm = main_thread(env)?;
+        let mtm = main_thread(env, "Windows are Emacs's thread's to change")?;
         Ok(match window_of(mtm, address as usize) {
             Some(window) => {
                 gain_of(&*window as *const NSWindow as *const AnyObject) == Some(gain)
@@ -270,7 +282,7 @@ mod mac {
     /// again.  Return non-nil when it had glass.
     #[defun(mod_in_name = false, name = "glass-clear")]
     fn glass_clear(env: &Env, address: i64) -> Result<bool> {
-        let mtm = main_thread(env)?;
+        let mtm = main_thread(env, "Windows are Emacs's thread's to change")?;
         Ok(match window_of(mtm, address as usize) {
             Some(window) => {
                 let had = gain_of(&*window as *const NSWindow as *const AnyObject).is_some();
@@ -285,7 +297,7 @@ mod mac {
     /// is at ADDRESS, or nil.
     #[defun(mod_in_name = false, name = "glass-gain")]
     fn glass_gain(env: &Env, address: i64) -> Result<Option<f64>> {
-        let mtm = main_thread(env)?;
+        let mtm = main_thread(env, "Windows are Emacs's thread's to change")?;
         Ok(window_of(mtm, address as usize)
             .and_then(|window| gain_of(&*window as *const NSWindow as *const AnyObject)))
     }
@@ -305,5 +317,11 @@ mod tests {
         // Alpha is the gain times red, green and blue, nothing of the
         // pixel's own alpha and no bias: pure black is clear.
         assert_eq!(&m[15..20], &[4.0, 4.0, 4.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn glass_zero_gain_yields_clear_alpha_row() {
+        let m = color_matrix(0.0);
+        assert_eq!(&m[15..20], &[0.0, 0.0, 0.0, 0.0, 0.0]);
     }
 }

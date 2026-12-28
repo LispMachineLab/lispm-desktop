@@ -20,12 +20,11 @@
 // Emacs whether shown or not.
 //
 // In the Mac build the module also draws the desktop's watch on the
-// pointer (cursor.rs) and makes the windows of a look of glass
-// see-through (glass.rs), which Emacs cannot: LispM loads it anyway, and
-// it can reach AppKit.
+// pointer (macos/cursor.rs) and makes the windows of a look of glass
+// see-through (macos/glass.rs), which Emacs cannot: LispM loads it anyway,
+// and it can reach AppKit.
 
-mod cursor;
-mod glass;
+mod macos;
 mod pty;
 mod status;
 
@@ -684,7 +683,7 @@ fn render<'e>(env: &'e Env, terminal: &Terminal, full: Option<Value>) -> Result<
         // Leave out the blank tail, and the runs past it or in the defaults.
         text.truncate(last_visible_byte);
         let mut kept: Vec<Value> = Vec::with_capacity(runs.len());
-        for run in runs.chunks(5) {
+        for run in runs.chunks_exact(5) {
             let (start, end) = (run[0], run[1].min(last_visible));
             if start >= end || (run[2] == -1 && run[3] == -1 && run[4] == 0) {
                 continue;
