@@ -213,9 +213,18 @@ computer's screen as Spotlight's field, and hides again once done."
         (setf (alist-get screen lispm-desktop-coherence--minibuffers) frame)
         frame))))
 
+(defun lispm-desktop-coherence--legacy-auth-minibuffer-frame ()
+  "Return `lispm-auth--minibuffer-frame' when pinned `lispm-auth' owns one.
+Newer `lispm-auth' delegates via `lispm-auth-minibuffer-frame-function' to
+Coherence's own minibuffer frames; older `lispm-auth 0.2.12' allocates a
+standalone `lispm-auth--minibuffer-frame' that Coherence still keeps parked."
+  (let ((frame (bound-and-true-p lispm-auth--minibuffer-frame)))
+    (and (frame-live-p frame) frame)))
+
 (defun lispm-desktop-coherence--minibuffer-frame-p (frame)
   "Return non-nil when FRAME is the minibuffer of a screen's windows out."
-  (rassq frame lispm-desktop-coherence--minibuffers))
+  (or (rassq frame lispm-desktop-coherence--minibuffers)
+      (and frame (eq frame (lispm-desktop-coherence--legacy-auth-minibuffer-frame)))))
 
 (defun lispm-desktop-coherence--field (window screen)
   "Return the field WINDOW, a window out on SCREEN, reads and echoes in,
@@ -320,12 +329,12 @@ This is a `minibuffer-exit-hook' function."
   "Park all shared minibuffer frames off-screen and invisible when no
 interactive minibuffer read is active."
   (when (zerop (minibuffer-depth))
-    (dolist (entry lispm-desktop-coherence--minibuffers)
-      (let ((f (cdr entry)))
-        (when (frame-live-p f)
-          (ignore-errors (set-frame-position f -10000 -10000))
-          (when (frame-visible-p f)
-            (ignore-errors (make-frame-invisible f t))))))))
+    (dolist (f (delq nil (cons (lispm-desktop-coherence--legacy-auth-minibuffer-frame)
+                               (mapcar #'cdr lispm-desktop-coherence--minibuffers))))
+      (when (frame-live-p f)
+        (ignore-errors (set-frame-position f -10000 -10000))
+        (when (frame-visible-p f)
+          (ignore-errors (make-frame-invisible f t)))))))
 
 (defun lispm-desktop-coherence--guard-make-frame-visible (orig &optional frame)
   "Prevent shared minibuffer frames from becoming visible windows when no

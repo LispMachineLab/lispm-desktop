@@ -49,6 +49,7 @@
 (defvar lispm-auth-windowed-frame-predicate)
 (defvar lispm-auth-service-program)
 (defvar lispm-desktop-app-manager-open-function)
+(defvar native-comp-jit-compilation)
 (declare-function lispm-desktop-app-manager "lispm-desktop-app-manager" ())
 
 (defconst lispm-desktop-boundaries-test--root
@@ -96,7 +97,8 @@
       (should (symbolp fn))
       (should (fboundp fn))))
   (let ((lispm-desktop-store-installer--reporting nil)
-        (package-vc-register-as-project t))
+        (package-vc-register-as-project t)
+        (native-comp-jit-compilation (bound-and-true-p native-comp-jit-compilation)))
     (unwind-protect
         (progn
           (cl-letf (((symbol-function 'lispm-desktop-native-comp-mend) #'ignore)

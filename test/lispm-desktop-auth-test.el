@@ -417,7 +417,7 @@ it puts the terminal on the frame."
                  (lambda () (setq reader lispm-auth-password-function locked nil)))
                 ((symbol-function 'select-frame-set-input-focus) #'ignore))
         (lispm-desktop-auth--lock-screen)
-        (should (eq reader (if focus #'read-passwd #'lispm-auth-read-password)))))))
+        (should (eq reader (if focus #'read-passwd (lispm-desktop-auth--read-password-fn))))))))
 
 (ert-deftest lispm-desktop-auth-test-field-caret-is-snug ()
   (let ((fills nil))
@@ -915,7 +915,8 @@ even from Coherence or non-screen frames, while fullscreen lock stays fullscreen
       (should (= dialog-calls 1))
       ;; Fullscreen lock (`lispm-auth--force-fullscreen' or `lispm-desktop-auth--locking')
       ;; bypasses the 520x240 dialog.
-      (let ((lispm-auth-force-fullscreen t))
+      (let ((lispm-auth-force-fullscreen t)
+            (lispm-auth--force-fullscreen t))
         (lispm-desktop-auth--around-page-read
          (lambda (&rest _) "pw") "Prompt: " nil nil))
       (should (= dialog-calls 1)))))

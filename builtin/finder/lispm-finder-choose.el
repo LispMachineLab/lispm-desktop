@@ -410,21 +410,9 @@
   (interactive)
   (lispm-finder--go "~/" t))
 
-(defvar-keymap lispm-finder-choose-mode-map
-  :doc "Keymap of the modal Finder chooser."
-  :parent lispm-finder-mode-map
-  "RET" #'lispm-finder-choose-confirm
-  "C-c C-c" #'lispm-finder-choose-confirm
-  "C-c C-k" #'lispm-finder-choose-cancel
-  "M-o" #'lispm-finder-choose-open-selected
-  "M-<down>" #'lispm-finder-choose-open-selected
-  "^" #'lispm-finder-up
-  "/" #'lispm-finder-choose-path-menu
-  "~" #'lispm-finder-choose-go-home
-  "q" #'lispm-finder-choose-cancel
-  "M-w" #'lispm-finder-choose-cancel
-  "<escape>" #'lispm-finder-choose-cancel
-  "C-g" #'lispm-finder-choose-cancel)
+;; `lispm-finder-choose-mode-map' is defined in `lispm-finder.el' so
+;; standalone `(require 'lispm-finder)' exposes the chooser keymap without
+;; creating a circular require.
 
 (define-derived-mode lispm-finder-choose-mode lispm-finder-mode "Finder-Choose"
   "Major mode for choosing a file or folder in a modal Finder window.

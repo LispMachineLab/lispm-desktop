@@ -998,16 +998,40 @@ DIRECTORY is a directory's name, or a key of `lispm-finder-folders'."
   "Choose a file or folder using a modal Finder icon-grid window.")
 (autoload 'lispm-finder-choose-directory "lispm-finder-choose"
   "Choose a directory using a modal Finder icon-grid window.")
+(autoload 'lispm-finder-choose-confirm "lispm-finder-choose"
+  "Confirm the selected file or current directory in chooser mode." t)
+(autoload 'lispm-finder-choose-open-selected "lispm-finder-choose"
+  "Open the selected folder in chooser mode." t)
 (autoload 'lispm-finder-choose-open-or-confirm "lispm-finder-choose"
   "Open a selected folder or confirm the selected file in chooser mode.")
 (autoload 'lispm-finder-choose-cancel "lispm-finder-choose"
   "Cancel the active modal Finder chooser." t)
+(autoload 'lispm-finder-choose-path-menu "lispm-finder-choose"
+  "Show the enclosing path menu in chooser mode." t)
+(autoload 'lispm-finder-choose-go-home "lispm-finder-choose"
+  "Navigate to the user's home directory in chooser mode." t)
 (autoload 'lispm-finder-choose-header "lispm-finder-choose"
   "Return the header-line string for modal Finder chooser mode.")
 (autoload 'lispm-finder-choose-footer "lispm-finder-choose"
   "Return the mode-line footer string for modal Finder chooser mode.")
 (autoload 'lispm-finder-modal-show-default "lispm-finder-choose"
   "Display the modal Finder chooser buffer in a default popup window.")
+
+(defvar-keymap lispm-finder-choose-mode-map
+  :doc "Keymap of the modal Finder chooser."
+  :parent lispm-finder-mode-map
+  "RET" #'lispm-finder-choose-confirm
+  "C-c C-c" #'lispm-finder-choose-confirm
+  "C-c C-k" #'lispm-finder-choose-cancel
+  "M-o" #'lispm-finder-choose-open-selected
+  "M-<down>" #'lispm-finder-choose-open-selected
+  "^" #'lispm-finder-up
+  "/" #'lispm-finder-choose-path-menu
+  "~" #'lispm-finder-choose-go-home
+  "q" #'lispm-finder-choose-cancel
+  "M-w" #'lispm-finder-choose-cancel
+  "<escape>" #'lispm-finder-choose-cancel
+  "C-g" #'lispm-finder-choose-cancel)
 
 (setq lispm-ui-choose-file-function #'lispm-finder-choose-file)
 
