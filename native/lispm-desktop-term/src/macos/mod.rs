@@ -8,6 +8,8 @@
 // `status.rs') so all macOS-specific ObjC method swizzling and AppKit FFI live
 // behind one fallible, panic-free boundary.
 
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 pub mod cursor;
 pub mod glass;
 

@@ -429,12 +429,16 @@ mod mac {
                     8, 4, true, false, NSDeviceRGBColorSpace, (wide * 4) as NSInteger, 32)
             }
             .ok_or("AppKit made no bitmap for a pointer frame")?;
+            let bitmap_data = representation.bitmapData();
+            if bitmap_data.is_null() {
+                return Err("AppKit made a null bitmap buffer for a pointer frame".into());
+            }
             // SAFETY: the representation holds WIDE * HIGH RGBA pixels;
             // clear ones are 0, so their premultiplied form is the same.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     frame.rgba.as_ptr(),
-                    representation.bitmapData(),
+                    bitmap_data,
                     frame.rgba.len(),
                 )
             };
@@ -455,17 +459,21 @@ mod mac {
     #[defun(mod_in_name = false, name = "cursor-define")]
     fn define(env: &Env, frames: Vector, hot_x: i64, hot_y: i64, interval: i64) -> Result<()> {
         main_thread(env, "The pointer is Emacs's thread's to change")?;
-        let mut cursors = Vec::with_capacity(frames.len());
+        let mut retained = Vec::with_capacity(frames.len());
         for i in 0..frames.len() {
             match cursor(&frames.get::<String>(i)?, hot_x as f64, hot_y as f64) {
-                // Never released: `CURRENT' may point at it from any thread.
-                Ok(cursor) => cursors.push(Retained::into_raw(cursor) as usize),
+                Ok(cursor) => retained.push(cursor),
                 Err(message) => return env.signal(env.intern("error")?, (message,)),
             }
         }
         if let Err(err) = install_set() {
             return env.signal(env.intern("error")?, (err.to_string(),));
         }
+        // Never released: `CURRENT' may point at them from any thread.
+        let cursors: Vec<usize> = retained
+            .into_iter()
+            .map(|cursor| Retained::into_raw(cursor) as usize)
+            .collect();
         *lock(&FRAMES) = cursors;
         INTERVAL.store(interval.max(10) as u64, Ordering::Release);
         static THREAD: OnceLock<()> = OnceLock::new();
