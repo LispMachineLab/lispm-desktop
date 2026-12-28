@@ -200,6 +200,10 @@
 
 (ert-deftest lispm-desktop-boundaries-test-deps-prefers-bundled-finder-over-legacy-ui ()
   "`lispm-desktop-deps-ensure' prefers bundled `builtin/finder/' over older `lispm-finder' 0.2.0."
+  ;; Keep `:version' at 0.2.0 so Software Update preflight does not block
+  ;; existing Desktop installations bundling Finder 0.2.0.
+  (should (equal (plist-get (alist-get 'lispm-finder lispm-desktop-deps) :version)
+                 "0.2.0"))
   (let* ((legacy-dir (make-temp-file "lispm-legacy-ui-" t))
          (load-path (cons legacy-dir (copy-sequence load-path))))
     (unwind-protect
@@ -217,6 +221,21 @@
                                         lispm-desktop-boundaries-test--root))
                      (file-truename resolved)))))
       (delete-directory legacy-dir t))))
+
+(ert-deftest lispm-desktop-boundaries-test-deps-reloads-already-loaded-legacy-finder ()
+  "`lispm-desktop-deps-ensure' reloads bundled Finder if an older `lispm-finder' was already loaded."
+  (let ((saved-choosing-p (and (fboundp 'lispm-finder-choosing-p)
+                               (symbol-function 'lispm-finder-choosing-p)))
+        (load-path (copy-sequence load-path)))
+    (unwind-protect
+        (progn
+          (should (featurep 'lispm-finder))
+          (fmakunbound 'lispm-finder-choosing-p)
+          (should-not (fboundp 'lispm-finder-choosing-p))
+          (lispm-desktop-deps-ensure 'lispm-finder)
+          (should (fboundp 'lispm-finder-choosing-p)))
+      (when (and saved-choosing-p (not (fboundp 'lispm-finder-choosing-p)))
+        (fset 'lispm-finder-choosing-p saved-choosing-p)))))
 
 (provide 'lispm-desktop-boundaries-test)
 ;;; lispm-desktop-boundaries-test.el ends here

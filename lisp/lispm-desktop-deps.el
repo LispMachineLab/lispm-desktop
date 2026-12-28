@@ -92,7 +92,7 @@ while LispM Kit, which translates them, is being installed."
     (lispm-finder :url "https://github.com/LispMachineLab/lispm-desktop" :checkout "lispm-finder"
                   :bundled-dir "builtin/finder"
                   :monorepo-dir "builtin/finder" :lisp-dir "builtin/finder"
-                  :version "0.3.0")
+                  :version "0.2.0")
     (lispm :url "https://github.com/LispMachineLab/lispm-agent" :checkout "lispm-agent"
            :monorepo-dir "agent/lisp" :lisp-dir "lisp"
            :alt-files ("lispm-agent.el")
@@ -1093,13 +1093,17 @@ its :version, is brought up to date, see `lispm-desktop-deps--catch-up'."
                                               (plist-get spec :lisp-dir))))
     (when-let* ((bundled (plist-get spec :bundled-dir))
                 (bundled-dir (expand-file-name bundled lispm-desktop-deps--directory))
-                ((file-directory-p bundled-dir))
-                (existing (lispm-desktop-deps--locate-main feature spec))
-                ((lispm-desktop-deps--behind existing spec)))
-      ;; Prefer the desktop's bundled component (e.g. `builtin/finder') when
-      ;; an older copy (such as `lispm-finder.el' in `lispm-ui' 0.14.5) sits
-      ;; ahead on `load-path'.
-      (setq load-path (cons bundled-dir (delete bundled-dir load-path))))
+                ((file-directory-p bundled-dir)))
+      ;; Always prefer the desktop's bundled component (e.g. `builtin/finder')
+      ;; over an older copy shipped in another package such as `lispm-ui' 0.14.5.
+      (setq load-path (cons bundled-dir (delete bundled-dir load-path)))
+      (when (and (eq feature 'lispm-finder)
+                 (featurep 'lispm-finder)
+                 (not (fboundp 'lispm-finder-choosing-p)))
+        ;; If an older `lispm-finder' (e.g. from `lispm-ui' 0.14.5) was already
+        ;; loaded before `lispm-desktop-deps-ensure', reload the bundled copy so
+        ;; its public accessors are available in this session.
+        (load (expand-file-name "lispm-finder" bundled-dir) nil t)))
     (when-let* ((monorepo (lispm-desktop-deps--monorepo-dir feature))
                 (existing (lispm-desktop-deps--locate-main feature spec))
                 ((lispm-desktop-deps--clean-elpa-p existing))
