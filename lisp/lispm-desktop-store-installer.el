@@ -804,7 +804,7 @@ Each entry is `(SYMBOL HOW FUNCTION)' and is removed symmetrically by
   "Remove all global advices installed by `lispm-desktop-store-installer--prepare'.
 Safe to call multiple times or when advices are not currently installed."
   (dolist (spec lispm-desktop-store-installer--advices)
-    (pcase-let ((`(,sym _how ,fn) spec))
+    (pcase-let ((`(,sym ,_how ,fn) spec))
       (advice-remove sym fn)))
   (setq lispm-desktop-store-installer--reporting nil))
 

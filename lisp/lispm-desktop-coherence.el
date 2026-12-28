@@ -223,7 +223,13 @@ standalone `lispm-auth--minibuffer-frame' that Coherence still keeps parked."
 
 (defun lispm-desktop-coherence--minibuffer-frame-p (frame)
   "Return non-nil when FRAME is the minibuffer of a screen's windows out."
-  (or (rassq frame lispm-desktop-coherence--minibuffers)
+  (rassq frame lispm-desktop-coherence--minibuffers))
+
+(defun lispm-desktop-coherence--suppressed-minibuffer-frame-p (frame)
+  "Return non-nil when FRAME is an external minibuffer frame to keep parked.
+Includes Coherence's shared minibuffer frames and, for compatibility with
+pinned `lispm-auth 0.2.12', any standalone `lispm-auth--minibuffer-frame'."
+  (or (lispm-desktop-coherence--minibuffer-frame-p frame)
       (and frame (eq frame (lispm-desktop-coherence--legacy-auth-minibuffer-frame)))))
 
 (defun lispm-desktop-coherence--field (window screen)
@@ -341,7 +347,7 @@ interactive minibuffer read is active."
 minibuffer prompt is active."
   (let ((target (or frame (selected-frame))))
     (if (and (zerop (minibuffer-depth))
-             (lispm-desktop-coherence--minibuffer-frame-p target))
+             (lispm-desktop-coherence--suppressed-minibuffer-frame-p target))
         (progn
           (ignore-errors (set-frame-position target -10000 -10000))
           (when (frame-visible-p target)
@@ -363,7 +369,7 @@ whenever no interactive minibuffer prompt is active."
       (lispm-desktop-coherence--stop-echo)
       (lispm-desktop-coherence--hide-minibuffer-frames)
       (run-at-time 0 nil #'lispm-desktop-coherence--hide-minibuffer-frames)
-      (when (or (and frame (lispm-desktop-coherence--minibuffer-frame-p frame))
+      (when (or (and frame (lispm-desktop-coherence--suppressed-minibuffer-frame-p frame))
                 (lispm-desktop-apps-out-p asking))
         'inhibit-message)))))
 
@@ -379,7 +385,7 @@ no interactive minibuffer prompt is active, while still logging to *Messages*."
            (mframe (and mini (window-frame mini)))
            (external-mini-p (and (zerop (minibuffer-depth))
                                  (or (lispm-desktop-apps-out-p asking)
-                                     (and mframe (lispm-desktop-coherence--minibuffer-frame-p mframe)))))
+                                     (and mframe (lispm-desktop-coherence--suppressed-minibuffer-frame-p mframe)))))
            (inhibit-message (or inhibit-message external-mini-p)))
       (prog1 (apply msg-fn format-string args)
         (when external-mini-p

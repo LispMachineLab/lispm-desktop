@@ -35,6 +35,7 @@
 (require 'cl-lib)
 (require 'package-vc)
 (require 'lispm-finder)
+(require 'lispm-desktop-deps)
 (require 'lispm-desktop-auth)
 (require 'lispm-desktop-store-installer)
 
@@ -106,12 +107,12 @@
             (lispm-desktop-store-installer--prepare))
           (should lispm-desktop-store-installer--reporting)
           (dolist (spec lispm-desktop-store-installer--advices)
-            (pcase-let ((`(,sym _how ,fn) spec))
+            (pcase-let ((`(,sym ,_how ,fn) spec))
               (should (advice-member-p fn sym))))
           (lispm-desktop-store-installer--teardown)
           (should-not lispm-desktop-store-installer--reporting)
           (dolist (spec lispm-desktop-store-installer--advices)
-            (pcase-let ((`(,sym _how ,fn) spec))
+            (pcase-let ((`(,sym ,_how ,fn) spec))
               (should-not (advice-member-p fn sym))))
           ;; Idempotent second teardown.
           (lispm-desktop-store-installer--teardown)
@@ -196,6 +197,26 @@
                (lambda (panel) (setq opened panel))))
       (lispm-desktop-app-manager)
       (should (eq opened 'apps)))))
+
+(ert-deftest lispm-desktop-boundaries-test-deps-prefers-bundled-finder-over-legacy-ui ()
+  "`lispm-desktop-deps-ensure' prefers bundled `builtin/finder/' over older `lispm-finder' 0.2.0."
+  (let* ((legacy-dir (make-temp-file "lispm-legacy-ui-" t))
+         (load-path (cons legacy-dir (copy-sequence load-path))))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "lispm-finder.el" legacy-dir)
+            (insert ";;; lispm-finder.el --- Legacy Finder  -*- lexical-binding: t; -*-\n"
+                    ";; Version: 0.2.0\n"
+                    "(provide 'lispm-finder)\n"))
+          (lispm-desktop-deps-ensure 'lispm-finder)
+          (let ((resolved (locate-library "lispm-finder")))
+            (should resolved)
+            (should (string-prefix-p
+                     (file-truename
+                      (expand-file-name "builtin/finder"
+                                        lispm-desktop-boundaries-test--root))
+                     (file-truename resolved)))))
+      (delete-directory legacy-dir t))))
 
 (provide 'lispm-desktop-boundaries-test)
 ;;; lispm-desktop-boundaries-test.el ends here

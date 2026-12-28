@@ -1091,6 +1091,15 @@ its :version, is brought up to date, see `lispm-desktop-deps--catch-up'."
   (pcase-let* ((spec (alist-get feature lispm-desktop-deps))
                (`(,url ,checkout ,lisp) (list (plist-get spec :url) (plist-get spec :checkout)
                                               (plist-get spec :lisp-dir))))
+    (when-let* ((bundled (plist-get spec :bundled-dir))
+                (bundled-dir (expand-file-name bundled lispm-desktop-deps--directory))
+                ((file-directory-p bundled-dir))
+                (existing (lispm-desktop-deps--locate-main feature spec))
+                ((lispm-desktop-deps--behind existing spec)))
+      ;; Prefer the desktop's bundled component (e.g. `builtin/finder') when
+      ;; an older copy (such as `lispm-finder.el' in `lispm-ui' 0.14.5) sits
+      ;; ahead on `load-path'.
+      (setq load-path (cons bundled-dir (delete bundled-dir load-path))))
     (when-let* ((monorepo (lispm-desktop-deps--monorepo-dir feature))
                 (existing (lispm-desktop-deps--locate-main feature spec))
                 ((lispm-desktop-deps--clean-elpa-p existing))
