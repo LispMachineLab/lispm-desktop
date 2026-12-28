@@ -1003,7 +1003,7 @@ DIRECTORY is a directory's name, or a key of `lispm-finder-folders'."
 (autoload 'lispm-finder-choose-open-selected "lispm-finder-choose"
   "Open the selected folder in chooser mode." t)
 (autoload 'lispm-finder-choose-open-or-confirm "lispm-finder-choose"
-  "Open a selected folder or confirm the selected file in chooser mode.")
+  "Open a selected folder or confirm the selected file in chooser mode." t)
 (autoload 'lispm-finder-choose-cancel "lispm-finder-choose"
   "Cancel the active modal Finder chooser." t)
 (autoload 'lispm-finder-choose-path-menu "lispm-finder-choose"

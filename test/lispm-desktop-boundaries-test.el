@@ -223,19 +223,50 @@
       (delete-directory legacy-dir t))))
 
 (ert-deftest lispm-desktop-boundaries-test-deps-reloads-already-loaded-legacy-finder ()
-  "`lispm-desktop-deps-ensure' reloads bundled Finder if an older `lispm-finder' was already loaded."
-  (let ((saved-choosing-p (and (fboundp 'lispm-finder-choosing-p)
-                               (symbol-function 'lispm-finder-choosing-p)))
-        (load-path (copy-sequence load-path)))
+  "`lispm-desktop-deps-ensure' reloads bundled Finder and preserves custom chooser."
+  (let* ((saved-choosing-p (and (fboundp 'lispm-finder-choosing-p)
+                                (symbol-function 'lispm-finder-choosing-p)))
+         (custom-chooser (lambda (&rest _) "/custom/file"))
+         (lispm-ui-choose-file-function custom-chooser)
+         (load-path (copy-sequence load-path)))
     (unwind-protect
         (progn
           (should (featurep 'lispm-finder))
           (fmakunbound 'lispm-finder-choosing-p)
           (should-not (fboundp 'lispm-finder-choosing-p))
           (lispm-desktop-deps-ensure 'lispm-finder)
-          (should (fboundp 'lispm-finder-choosing-p)))
+          (should (fboundp 'lispm-finder-choosing-p))
+          (should (eq lispm-ui-choose-file-function custom-chooser)))
       (when (and saved-choosing-p (not (fboundp 'lispm-finder-choosing-p)))
         (fset 'lispm-finder-choosing-p saved-choosing-p)))))
+
+(ert-deftest lispm-desktop-boundaries-test-deps-prefers-monorepo-bundled-finder ()
+  "`lispm-desktop-deps-ensure' resolves monorepo `../builtin/finder' ahead of legacy Finder."
+  (let* ((tmp (make-temp-file "lispm-monorepo-" t))
+         (desktop-dir (file-name-as-directory (expand-file-name "desktop" tmp)))
+         (mono-finder (expand-file-name "builtin/finder" tmp))
+         (legacy-dir (make-temp-file "lispm-legacy-ui-" t))
+         (lispm-desktop-deps--directory desktop-dir)
+         (load-path (cons legacy-dir (copy-sequence load-path))))
+    (unwind-protect
+        (progn
+          (make-directory desktop-dir t)
+          (make-directory mono-finder t)
+          (with-temp-file (expand-file-name "lispm-finder.el" mono-finder)
+            (insert ";;; lispm-finder.el --- Monorepo Finder  -*- lexical-binding: t; -*-\n"
+                    ";; Version: 0.3.0\n"
+                    "(provide 'lispm-finder)\n"))
+          (with-temp-file (expand-file-name "lispm-finder.el" legacy-dir)
+            (insert ";;; lispm-finder.el --- Legacy Finder  -*- lexical-binding: t; -*-\n"
+                    ";; Version: 0.2.0\n"
+                    "(provide 'lispm-finder)\n"))
+          (lispm-desktop-deps-ensure 'lispm-finder)
+          (let ((resolved (locate-library "lispm-finder")))
+            (should resolved)
+            (should (string-prefix-p (file-truename mono-finder)
+                                     (file-truename resolved)))))
+      (delete-directory tmp t)
+      (delete-directory legacy-dir t))))
 
 (provide 'lispm-desktop-boundaries-test)
 ;;; lispm-desktop-boundaries-test.el ends here

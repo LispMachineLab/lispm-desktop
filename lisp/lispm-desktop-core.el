@@ -55,18 +55,21 @@
 (defmacro lispm-desktop-core--frp-batch (&rest body)
   "Run BODY inside an FRP batch transaction when the FRP runtime is loaded."
   (declare (indent 0) (debug t))
-  `(let ((begin-fn (cond ((fboundp 'lispm-ui-frp-begin-batch) #'lispm-ui-frp-begin-batch)
-                         ((fboundp 'lispm-ui-frp--begin-batch) #'lispm-ui-frp--begin-batch)))
-         (end-fn (cond ((fboundp 'lispm-ui-frp-end-batch) #'lispm-ui-frp-end-batch)
-                       ((fboundp 'lispm-ui-frp--end-batch) #'lispm-ui-frp--end-batch))))
-     (if (and begin-fn end-fn)
-         (let ((committed nil))
-           (funcall begin-fn)
-           (unwind-protect
-               (prog1 (progn ,@body)
-                 (setq committed t))
-             (funcall end-fn committed)))
-       (progn ,@body))))
+  (let ((begin-sym (make-symbol "begin-fn"))
+        (end-sym (make-symbol "end-fn"))
+        (committed-sym (make-symbol "committed")))
+    `(let ((,begin-sym (cond ((fboundp 'lispm-ui-frp-begin-batch) #'lispm-ui-frp-begin-batch)
+                             ((fboundp 'lispm-ui-frp--begin-batch) #'lispm-ui-frp--begin-batch)))
+           (,end-sym (cond ((fboundp 'lispm-ui-frp-end-batch) #'lispm-ui-frp-end-batch)
+                           ((fboundp 'lispm-ui-frp--end-batch) #'lispm-ui-frp--end-batch))))
+       (if (and ,begin-sym ,end-sym)
+           (let ((,committed-sym nil))
+             (funcall ,begin-sym)
+             (unwind-protect
+                 (prog1 (progn ,@body)
+                   (setq ,committed-sym t))
+               (funcall ,end-sym ,committed-sym)))
+         (progn ,@body)))))
 
 (defun lispm-desktop-core--ui-alert-wrap (text width &optional face)
   "Wrap TEXT to pixel WIDTH using FACE via `lispm-ui-alert-wrap'.
