@@ -552,7 +552,6 @@ when PREDICATE is `file-directory-p').  Starts in FILE's directory with FILE
 selected, else in DIRECTORY (by default `default-directory').  When PREVIEW
 is non-nil on a graphic display, delegates to `lispm-ui-file-dialog'; when
 not on a graphic display with a palette, falls back to the minibuffer."
-  (require 'lispm-finder)
   (let* ((dir-only (eq predicate #'file-directory-p))
          (title (or title (if dir-only
                               (lispm-finder-tr "Choose a Folder")
@@ -621,7 +620,6 @@ not on a graphic display with a palette, falls back to the minibuffer."
 ;;;###autoload
 (cl-defun lispm-finder-choose-directory (&key title directory)
   "Choose a directory using a modal Finder icon-grid window."
-  (require 'lispm-finder)
   (lispm-finder-choose-file :title (or title (lispm-finder-tr "Choose a Folder"))
                             :directory directory
                             :predicate #'file-directory-p))

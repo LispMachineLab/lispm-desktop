@@ -1,0 +1,165 @@
+;;; lispm-desktop-boundaries-test.el --- Tests for module boundaries, circular requires, and advice hygiene  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Ryan.K
+
+;; This file is not part of GNU Emacs.
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU Affero General Public License as published
+;; by the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU Affero General Public License for more details.
+
+;; You should have received a copy of the GNU Affero General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;; Regression tests verifying:
+;; 1. Zero circular `require' edges between `lispm-desktop-app-manager' and
+;;    `lispm-desktop-settings', and between `lispm-finder' and
+;;    `lispm-finder-choose'.
+;; 2. Named, removable, idempotent advice setup and teardown in
+;;    `lispm-desktop-store-installer'.
+;; 3. Host-integration hook wiring between `lispm-desktop-auth' and
+;;    `lispm-auth'.
+;; 4. Public `lispm-finder-*' state accessors.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'package-vc)
+(require 'lispm-finder)
+(require 'lispm-desktop-auth)
+(require 'lispm-desktop-store-installer)
+
+(defvar lispm-auth-translate-function)
+(defvar lispm-auth-hidden-predicate)
+(defvar lispm-auth-terminal-mode-predicate)
+(defvar lispm-auth-screen-frame-function)
+(defvar lispm-auth-minibuffer-frame-function)
+(defvar lispm-auth-window-sync-functions)
+(defvar lispm-auth-dialog-frame-predicate)
+(defvar lispm-auth-dialog-frame-parameters)
+(defvar lispm-auth-windowed-frame-predicate)
+
+(defconst lispm-desktop-boundaries-test--root
+  (file-name-directory
+   (directory-file-name
+    (file-name-directory (or load-file-name buffer-file-name))))
+  "Root directory of the `lispm-desktop' checkout.")
+
+(defun lispm-desktop-boundaries-test--file-requires (relative-path)
+  "Return the list of feature symbols passed to `require' in RELATIVE-PATH."
+  (let ((path (expand-file-name relative-path lispm-desktop-boundaries-test--root))
+        (features nil))
+    (with-temp-buffer
+      (insert-file-contents path)
+      (goto-char (point-min))
+      (while (re-search-forward "(require[ \t\n]+'\\([a-zA-Z0-9_-]+\\)" nil t)
+        (push (intern (match-string 1)) features)))
+    (nreverse features)))
+
+(ert-deftest lispm-desktop-boundaries-test-no-app-manager-settings-cycle ()
+  "`lispm-desktop-app-manager' does not `require' `lispm-desktop-settings'."
+  (let ((app-manager-reqs (lispm-desktop-boundaries-test--file-requires
+                           "lisp/lispm-desktop-app-manager.el"))
+        (settings-reqs (lispm-desktop-boundaries-test--file-requires
+                        "lisp/lispm-desktop-settings.el")))
+    (should-not (memq 'lispm-desktop-settings app-manager-reqs))
+    (should (memq 'lispm-desktop-app-manager settings-reqs))))
+
+(ert-deftest lispm-desktop-boundaries-test-no-finder-choose-cycle ()
+  "`lispm-finder' does not `require' `lispm-finder-choose'."
+  (let ((finder-reqs (lispm-desktop-boundaries-test--file-requires
+                      "builtin/finder/lispm-finder.el"))
+        (choose-reqs (lispm-desktop-boundaries-test--file-requires
+                      "builtin/finder/lispm-finder-choose.el")))
+    (should-not (memq 'lispm-finder-choose finder-reqs))
+    (should (memq 'lispm-finder choose-reqs))))
+
+(ert-deftest lispm-desktop-boundaries-test-installer-advices-named-and-removable ()
+  "Store installer advices are named symbols, installed by prepare and removed by teardown."
+  (should (consp lispm-desktop-store-installer--advices))
+  (dolist (spec lispm-desktop-store-installer--advices)
+    (pcase-let ((`(,sym ,how ,fn) spec))
+      (should (symbolp sym))
+      (should (keywordp how))
+      (should (symbolp fn))
+      (should (fboundp fn))))
+  (let ((lispm-desktop-store-installer--reporting nil)
+        (package-vc-register-as-project t))
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 'lispm-desktop-native-comp-mend) #'ignore)
+                    ((symbol-function 'lispm-desktop-dir-locals-mend) #'ignore))
+            (lispm-desktop-store-installer--prepare))
+          (should lispm-desktop-store-installer--reporting)
+          (dolist (spec lispm-desktop-store-installer--advices)
+            (pcase-let ((`(,sym _how ,fn) spec))
+              (should (advice-member-p fn sym))))
+          (lispm-desktop-store-installer--teardown)
+          (should-not lispm-desktop-store-installer--reporting)
+          (dolist (spec lispm-desktop-store-installer--advices)
+            (pcase-let ((`(,sym _how ,fn) spec))
+              (should-not (advice-member-p fn sym))))
+          ;; Idempotent second teardown.
+          (lispm-desktop-store-installer--teardown)
+          (should-not lispm-desktop-store-installer--reporting))
+      (lispm-desktop-store-installer--teardown))))
+
+(ert-deftest lispm-desktop-boundaries-test-auth-binds-host-hooks ()
+  "`lispm-desktop-auth--bind-host-hooks' wires all `lispm-auth' host hooks."
+  (let ((lispm-auth-translate-function nil)
+        (lispm-auth-hidden-predicate nil)
+        (lispm-auth-terminal-mode-predicate nil)
+        (lispm-auth-screen-frame-function nil)
+        (lispm-auth-minibuffer-frame-function nil)
+        (lispm-auth-window-sync-functions nil)
+        (lispm-auth-dialog-frame-predicate nil)
+        (lispm-auth-dialog-frame-parameters nil)
+        (lispm-auth-windowed-frame-predicate nil))
+    (lispm-desktop-auth--bind-host-hooks)
+    (should (eq lispm-auth-translate-function #'lispm-desktop-auth--tr))
+    (should (eq lispm-auth-hidden-predicate #'lispm-desktop-auth-started-hidden-p))
+    (should (eq lispm-auth-terminal-mode-predicate #'lispm-desktop-auth--terminal-mode-p))
+    (should (eq lispm-auth-screen-frame-function #'lispm-desktop-auth--screen))
+    (should (eq lispm-auth-minibuffer-frame-function #'lispm-desktop-auth--minibuffer-window))
+    (should (memq #'lispm-desktop-auth--sync-window lispm-auth-window-sync-functions))
+    (should (eq lispm-auth-dialog-frame-predicate #'lispm-desktop-auth--dialog-frame-p))
+    (should (member '(lispm-desktop-auth-dialog . t) lispm-auth-dialog-frame-parameters))
+    (should (eq lispm-auth-windowed-frame-predicate #'lispm-desktop-auth--windowed-frame-p))))
+
+(ert-deftest lispm-desktop-boundaries-test-finder-public-accessors ()
+  "Public `lispm-finder-*' accessors read and update Finder state cleanly."
+  (let ((saved-focus (lispm-finder-had-focus-p)))
+    (unwind-protect
+        (progn
+          (lispm-finder-set-focus t)
+          (should (lispm-finder-had-focus-p))
+          (lispm-finder-set-focus nil)
+          (should-not (lispm-finder-had-focus-p)))
+      (lispm-finder-set-focus saved-focus)))
+  (with-temp-buffer
+    (setq-local lispm-finder--directory "/tmp"
+                lispm-finder--selected "notes.org"
+                lispm-finder--selected-app 'editor
+                lispm-finder--choosing t
+                lispm-finder--choose-title "Pick a File"
+                lispm-finder--back '("/")
+                lispm-finder--forward '("/var"))
+    (should (equal (lispm-finder-directory (current-buffer)) "/tmp"))
+    (should (equal (lispm-finder-selected-item (current-buffer)) "notes.org"))
+    (should (eq (lispm-finder-selected-app (current-buffer)) 'editor))
+    (should (lispm-finder-choosing-p (current-buffer)))
+    (should (equal (lispm-finder-choose-title (current-buffer)) "Pick a File"))
+    (should (lispm-finder-can-go-back-p (current-buffer)))
+    (should (lispm-finder-can-go-forward-p (current-buffer)))))
+
+(provide 'lispm-desktop-boundaries-test)
+;;; lispm-desktop-boundaries-test.el ends here

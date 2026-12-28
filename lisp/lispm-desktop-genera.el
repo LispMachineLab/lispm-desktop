@@ -50,6 +50,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'svg)
+(require 'lispm-ui-base)
 (require 'lispm-ui-look-genera)
 (require 'lispm-desktop-look)
 (require 'lispm-desktop-platinum)
@@ -1173,17 +1174,12 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
               ("  ▄█▀██▄" "#ee312f")
               (" ██▀  ██" "#00aeef")))))
 
-(defvar lispm-ui-in-gui-action)
-(defvar lispm-ui--command-from-mouse)
-
 (defun lispm-desktop-genera--text-button (key label command shortcut focused bg fg chrome)
   "Return an interactive text button for KEY running COMMAND."
   (let* ((map (make-sparse-keymap))
          (run (lambda ()
                 (interactive)
-                (let ((lispm-ui-in-gui-action (not (eq key 'file)))
-                      (lispm-ui--command-from-mouse (and (not (eq key 'file))
-                                                         lispm-ui--command-from-mouse)))
+                (lispm-ui-with-gui-action (not (eq key 'file))
                   (if (commandp command)
                       (call-interactively command)
                     (funcall command)))))

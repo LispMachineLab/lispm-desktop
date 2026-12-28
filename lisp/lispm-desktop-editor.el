@@ -53,6 +53,7 @@
 (require 'project)
 (require 'seq)
 (require 'subr-x)
+(require 'lispm-ui-base)
 (require 'lispm-desktop-core)
 (require 'lispm-desktop-platinum)
 (require 'lispm-desktop-apps)
@@ -908,9 +909,6 @@ listed an application's windows."
 (defvar-local lispm-desktop-editor--splash-state nil
   "Last rendered state (WIDTH HEIGHT FOCUSED LOOK THEME GRAPHIC-P) of splash.")
 
-(defvar lispm-ui-in-gui-action)
-(defvar lispm-ui--command-from-mouse)
-
 (defun lispm-desktop-editor--splash-run-action (key)
   "Run the welcome page quick-action command associated with KEY."
   (when-let* ((spec (assq key (lispm-desktop-genera-welcome-actions)))
@@ -918,9 +916,7 @@ listed an application's windows."
     ;; Run `New File…' (`find-file') via the minibuffer prompt so the user
     ;; can type a new file name cleanly; GUI modal actions (`Open Project…',
     ;; `New Agent') use their modal dialogs.
-    (let ((lispm-ui-in-gui-action (not (eq key 'file)))
-          (lispm-ui--command-from-mouse (and (not (eq key 'file))
-                                             lispm-ui--command-from-mouse)))
+    (lispm-ui-with-gui-action (not (eq key 'file))
       (if (commandp command)
           (call-interactively command)
         (funcall command)))))

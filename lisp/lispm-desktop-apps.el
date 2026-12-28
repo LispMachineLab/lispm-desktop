@@ -469,7 +469,7 @@ else its :large-icon, or nil when it has none."
               (lispm-desktop-apps--available)))
 
 (declare-function lispm-desktop--tab-p "lispm-desktop-surface" (&optional frame))
-(defvar lispm-finder--had-focus)
+(declare-function lispm-finder-set-focus "lispm-finder" (focused))
 
 (defun lispm-desktop-apps-next ()
   "Bring the next running application in front, as the Application menu
@@ -497,8 +497,8 @@ has a page open, Control Panels while they are open."
       (let ((next (nth (mod (1+ (or index -1)) (length targets)) targets)))
         (if (eq next screen)
             (progn
-              (when (boundp 'lispm-finder--had-focus)
-                (setq lispm-finder--had-focus nil))
+              (when (fboundp 'lispm-finder-set-focus)
+                (lispm-finder-set-focus nil))
               (select-frame-set-input-focus screen)
               (when (or (not (framep screen))
                         (and (fboundp 'lispm-desktop--tab-p) (lispm-desktop--tab-p screen)))

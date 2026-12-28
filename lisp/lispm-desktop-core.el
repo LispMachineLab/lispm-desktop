@@ -33,19 +33,19 @@
 
 (declare-function lispm-ui-signal-p "lispm-ui-frp" (object))
 (declare-function lispm-ui-signal-set "lispm-ui-frp" (signal value))
-(declare-function lispm-ui-frp--begin-batch "lispm-ui-frp" ())
-(declare-function lispm-ui-frp--end-batch "lispm-ui-frp" (&optional commit))
+(declare-function lispm-ui-frp-begin-batch "lispm-ui-frp" ())
+(declare-function lispm-ui-frp-end-batch "lispm-ui-frp" (&optional commit))
 
 (defmacro lispm-desktop-core--frp-batch (&rest body)
   "Run BODY inside an FRP batch transaction when the FRP runtime is loaded."
   (declare (indent 0) (debug t))
-  `(if (fboundp 'lispm-ui-frp--begin-batch)
+  `(if (fboundp 'lispm-ui-frp-begin-batch)
        (let ((committed nil))
-         (lispm-ui-frp--begin-batch)
+         (lispm-ui-frp-begin-batch)
          (unwind-protect
              (prog1 (progn ,@body)
                (setq committed t))
-           (lispm-ui-frp--end-batch committed)))
+           (lispm-ui-frp-end-batch committed)))
      (progn ,@body)))
 
 (defun lispm-desktop-core--set-signal (sym value)

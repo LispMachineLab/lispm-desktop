@@ -600,12 +600,22 @@ buttons."
            busy)
           (insert "\n"))))))
 
+(defvar lispm-desktop-app-manager-open-function nil
+  "Function called by `lispm-desktop-app-manager' to open the Apps panel.
+Registered by `lispm-desktop-settings' so `lispm-desktop-app-manager'
+does not require `lispm-desktop-settings'.")
+
 ;;;###autoload
 (defun lispm-desktop-app-manager ()
   "Open Apps, the independent installed-application control panel."
   (interactive)
-  (require 'lispm-desktop-settings)
-  (lispm-desktop-settings-show 'apps))
+  (cond
+   ((functionp lispm-desktop-app-manager-open-function)
+    (funcall lispm-desktop-app-manager-open-function))
+   ((fboundp 'lispm-desktop-settings-show)
+    (lispm-desktop-settings-show 'apps))
+   (t
+    (user-error "Control Panels settings UI is not loaded"))))
 
 (add-hook 'lispm-desktop-store-changed-hook #'lispm-desktop-app-manager-refresh)
 (add-hook 'lispm-desktop-apps-changed-hook #'lispm-desktop-app-manager-refresh)
