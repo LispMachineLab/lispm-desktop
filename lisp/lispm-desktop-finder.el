@@ -34,7 +34,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'lispm-finder)
-(require 'lispm-finder-choose)
+(require 'lispm-finder-choose nil t)
 (require 'lispm-desktop-core)
 (require 'lispm-desktop-platinum)
 (require 'lispm-desktop-apps)
@@ -187,7 +187,7 @@
 (defun lispm-desktop-finder--open-in-editor (file)
   "Open FILE in the editor's Files mode, clearing Finder focus on success."
   (prog1 (lispm-desktop-editor-open-file file)
-    (lispm-finder-set-focus nil)))
+    (lispm-desktop-finder--set-focus nil)))
 
 (defun lispm-desktop-finder--open-pdf-in-editor (file)
   "Open PDF FILE in Emacs `doc-view-mode', checking converter needs first."
@@ -247,12 +247,66 @@ externally, and all other files open in the editor's Files mode."
 (keymap-set lispm-desktop-finder-mode-map "M-m" #'lispm-desktop-finder-make-alias)
 (keymap-set lispm-desktop-finder-mode-map "M-w" #'lispm-desktop-finder-close)
 
+(defun lispm-desktop-finder--choosing-p ()
+  "Return non-nil when the current Finder buffer is in modal chooser mode."
+  (if (fboundp 'lispm-finder-choosing-p)
+      (lispm-finder-choosing-p)
+    (and (bound-and-true-p lispm-finder--choosing) t)))
+
+(defun lispm-desktop-finder--choose-title ()
+  "Return the modal chooser title of the current Finder buffer."
+  (if (fboundp 'lispm-finder-choose-title)
+      (lispm-finder-choose-title)
+    (bound-and-true-p lispm-finder--choose-title)))
+
+(defun lispm-desktop-finder--had-focus-p ()
+  "Return non-nil when the Finder window last held keyboard focus."
+  (if (fboundp 'lispm-finder-had-focus-p)
+      (lispm-finder-had-focus-p)
+    (and (bound-and-true-p lispm-finder--had-focus) t)))
+
+(defun lispm-desktop-finder--set-focus (focused)
+  "Record whether the Finder window currently holds focus as FOCUSED."
+  (if (fboundp 'lispm-finder-set-focus)
+      (lispm-finder-set-focus focused)
+    (setq lispm-finder--had-focus (and focused t))))
+
+(defun lispm-desktop-finder--can-go-back-p ()
+  "Return non-nil when the current Finder buffer has back history."
+  (if (fboundp 'lispm-finder-can-go-back-p)
+      (lispm-finder-can-go-back-p)
+    (and (bound-and-true-p lispm-finder--back) t)))
+
+(defun lispm-desktop-finder--can-go-forward-p ()
+  "Return non-nil when the current Finder buffer has forward history."
+  (if (fboundp 'lispm-finder-can-go-forward-p)
+      (lispm-finder-can-go-forward-p)
+    (and (bound-and-true-p lispm-finder--forward) t)))
+
+(defun lispm-desktop-finder--selected-item ()
+  "Return the selected item name in the current Finder buffer."
+  (if (fboundp 'lispm-finder-selected-item)
+      (lispm-finder-selected-item)
+    (bound-and-true-p lispm-finder--selected)))
+
+(defun lispm-desktop-finder--selected-app ()
+  "Return the selected application key in the current Finder buffer."
+  (if (fboundp 'lispm-finder-selected-app)
+      (lispm-finder-selected-app)
+    (bound-and-true-p lispm-finder--selected-app)))
+
+(defun lispm-desktop-finder--child-path (name directory)
+  "Return the full path of item NAME in DIRECTORY."
+  (if (fboundp 'lispm-finder-child-path)
+      (lispm-finder-child-path name directory)
+    (lispm-finder--child-path name directory)))
+
 (defun lispm-desktop-finder--configure-buffer ()
   "Configure a Finder buffer for the desktop's Platinum window chrome."
   (visual-line-mode -1)
   (setq-local truncate-lines t
               auto-hscroll-mode nil)
-  (unless (lispm-finder-choosing-p)
+  (unless (lispm-desktop-finder--choosing-p)
     (setq-local header-line-format '(:eval (lispm-desktop-finder--header))
                 lispm-desktop-platinum-info ""
                 mode-line-format lispm-desktop-platinum-mode-line-format
@@ -299,8 +353,8 @@ externally, and all other files open in the editor's Files mode."
       (set (car pair) (symbol-value (cdr pair)))))
   (let ((dir (lispm-finder-directory (current-buffer))))
     (setq lispm-desktop-platinum-window-title
-          (if (lispm-finder-choosing-p)
-              (or (lispm-finder-choose-title) (lispm-finder--title dir))
+          (if (lispm-desktop-finder--choosing-p)
+              (or (lispm-desktop-finder--choose-title) (lispm-finder--title dir))
             (lispm-desktop-finder--title dir))
           lispm-desktop-platinum-window-icon
           (if-let* ((folder (lispm-desktop-finder--folder dir)))
@@ -318,7 +372,7 @@ externally, and all other files open in the editor's Files mode."
 
 (defun lispm-desktop-finder--closed ()
   "Forget the Finder window once it closed."
-  (lispm-finder-set-focus nil)
+  (lispm-desktop-finder--set-focus nil)
   (unless (and lispm-desktop-app-window-pool (display-graphic-p))
     (when-let* ((buffer (get-buffer lispm-finder-buffer-name)))
       (kill-buffer buffer))))
@@ -326,7 +380,7 @@ externally, and all other files open in the editor's Files mode."
 (lispm-desktop-app-window-define 'finder
   :app 'desktop :name "Finder" :geometry #'lispm-desktop-finder--default-geometry
   :buffer #'lispm-desktop-finder--buffer :roll 'chrome :on-close #'lispm-desktop-finder--closed
-  :raise nil :refocus-p #'lispm-finder-had-focus-p)
+  :raise nil :refocus-p #'lispm-desktop-finder--had-focus-p)
 
 (defun lispm-desktop-finder-frame ()
   "Return the Finder window while it is open."
@@ -344,7 +398,7 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
   (lispm-desktop-app-window-ensure 'finder)
   (lispm-desktop-finder--go directory (lispm-desktop-finder--in (and (lispm-finder-directory) t)))
   (lispm-desktop-app-window-present 'finder)
-  (lispm-finder-set-focus t)
+  (lispm-desktop-finder--set-focus t)
   (lispm-desktop-finder--render))
 
 (defun lispm-desktop-finder-home ()
@@ -355,7 +409,7 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
 (defun lispm-desktop-finder-close ()
   "Close the Finder window."
   (interactive)
-  (if (lispm-finder--in (lispm-finder-choosing-p))
+  (if (lispm-finder--in (lispm-desktop-finder--choosing-p))
       (lispm-finder-choose-cancel)
     (lispm-desktop-app-window-close 'finder)))
 
@@ -389,7 +443,7 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
   "Note that the Finder window has the keyboard once it is selected."
   (when-let* ((frame (lispm-desktop-finder-frame))
               ((eq (selected-frame) frame)))
-    (lispm-finder-set-focus t)))
+    (lispm-desktop-finder--set-focus t)))
 
 (defun lispm-desktop-finder-shown-p ()
   "Return non-nil while the Finder window is open."
@@ -399,9 +453,9 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
   "Return the items of the desktop's Go menu, moving the Finder window."
   (let ((open (lispm-desktop-finder-shown-p)))
     `((:label ,(lispm-desktop-tr "Back") :action lispm-desktop-finder-back
-              :enabled ,(and open (lispm-desktop-finder--in (lispm-finder-can-go-back-p)) t))
+              :enabled ,(and open (lispm-desktop-finder--in (lispm-desktop-finder--can-go-back-p)) t))
       (:label ,(lispm-desktop-tr "Forward") :action lispm-desktop-finder-forward
-              :enabled ,(and open (lispm-desktop-finder--in (lispm-finder-can-go-forward-p)) t))
+              :enabled ,(and open (lispm-desktop-finder--in (lispm-desktop-finder--can-go-forward-p)) t))
       (:label ,(lispm-desktop-tr "Enclosing Folder") :action lispm-desktop-finder-up :enabled ,(and open t))
       separator
       (:label ,(lispm-desktop-tr "Home") :action lispm-desktop-finder-home))))
@@ -440,7 +494,7 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
   (let* ((char-extra
           (when (fboundp 'lispm-desktop-characters-app-menu-items)
             (lispm-desktop-finder--in
-              (let ((app (lispm-finder-selected-app)))
+              (let ((app (lispm-desktop-finder--selected-app)))
                 (and (eq (lispm-finder-directory) 'applications)
                      app
                      (lispm-desktop-characters-app-menu-items app))))))
@@ -448,14 +502,14 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
           (when (fboundp 'lispm-desktop-bundle-finder-menu-items)
             (lispm-desktop-finder--in
               (let ((dir (lispm-finder-directory))
-                    (app (lispm-finder-selected-app))
-                    (sel (lispm-finder-selected-item)))
+                    (app (lispm-desktop-finder--selected-app))
+                    (sel (lispm-desktop-finder--selected-item)))
                 (cond
                  ((and (eq dir 'applications) app)
                   (lispm-desktop-bundle-finder-menu-items app))
                  ((and (lispm-finder-real-p) sel)
                   (lispm-desktop-bundle-finder-menu-items
-                   (lispm-finder-child-path sel dir))))))))
+                   (lispm-desktop-finder--child-path sel dir))))))))
          (extra (append char-extra bundle-extra))
          (items (if (and extra (consp items))
                     (cons (car items) (append extra (cdr items)))

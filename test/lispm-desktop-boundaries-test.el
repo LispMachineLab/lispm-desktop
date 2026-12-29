@@ -59,12 +59,24 @@
     (file-name-directory (or load-file-name buffer-file-name))))
   "Root directory of the `lispm-desktop' checkout.")
 
-(defun lispm-desktop-boundaries-test--file-requires (relative-path)
-  "Return the list of feature symbols passed to `require' in RELATIVE-PATH."
-  (let ((path (expand-file-name relative-path lispm-desktop-boundaries-test--root))
+(defun lispm-desktop-boundaries-test--finder-dir ()
+  "Return the bundled Finder directory in standalone or monorepo layouts."
+  (or (seq-find #'file-directory-p
+                (list (expand-file-name "builtin/finder"
+                                        lispm-desktop-boundaries-test--root)
+                      (expand-file-name "../builtin/finder"
+                                        lispm-desktop-boundaries-test--root)))
+      (error "Bundled Finder directory not found")))
+
+(defun lispm-desktop-boundaries-test--file-requires (path)
+  "Return the list of feature symbols passed to `require' in PATH.
+PATH may be absolute or relative to `lispm-desktop-boundaries-test--root'."
+  (let ((full-path (if (file-name-absolute-p path)
+                       path
+                     (expand-file-name path lispm-desktop-boundaries-test--root)))
         (features nil))
     (with-temp-buffer
-      (insert-file-contents path)
+      (insert-file-contents full-path)
       (goto-char (point-min))
       (while (re-search-forward "(require[ \t\n]+'\\([a-zA-Z0-9_-]+\\)" nil t)
         (push (intern (match-string 1)) features)))
@@ -81,10 +93,11 @@
 
 (ert-deftest lispm-desktop-boundaries-test-no-finder-choose-cycle ()
   "`lispm-finder' does not `require' `lispm-finder-choose'."
-  (let ((finder-reqs (lispm-desktop-boundaries-test--file-requires
-                      "builtin/finder/lispm-finder.el"))
-        (choose-reqs (lispm-desktop-boundaries-test--file-requires
-                      "builtin/finder/lispm-finder-choose.el")))
+  (let* ((finder-dir (lispm-desktop-boundaries-test--finder-dir))
+         (finder-reqs (lispm-desktop-boundaries-test--file-requires
+                       (expand-file-name "lispm-finder.el" finder-dir)))
+         (choose-reqs (lispm-desktop-boundaries-test--file-requires
+                       (expand-file-name "lispm-finder-choose.el" finder-dir))))
     (should-not (memq 'lispm-finder-choose finder-reqs))
     (should (memq 'lispm-finder choose-reqs))))
 
@@ -216,27 +229,25 @@
           (let ((resolved (locate-library "lispm-finder")))
             (should resolved)
             (should (string-prefix-p
-                     (file-truename
-                      (expand-file-name "builtin/finder"
-                                        lispm-desktop-boundaries-test--root))
+                     (file-truename (lispm-desktop-boundaries-test--finder-dir))
                      (file-truename resolved)))))
       (delete-directory legacy-dir t))))
 
 (ert-deftest lispm-desktop-boundaries-test-deps-reloads-already-loaded-legacy-finder ()
-  "`lispm-desktop-deps-ensure' reloads bundled Finder and preserves custom chooser."
-  (let* ((saved-choosing-p (and (fboundp 'lispm-finder-choosing-p)
-                                (symbol-function 'lispm-finder-choosing-p)))
-         (custom-chooser (lambda (&rest _) "/custom/file"))
-         (lispm-ui-choose-file-function custom-chooser)
-         (load-path (copy-sequence load-path)))
+  "`lispm-desktop-deps-ensure' reloads bundled Finder and preserves custom or nil chooser."
+  (let ((saved-choosing-p (and (fboundp 'lispm-finder-choosing-p)
+                               (symbol-function 'lispm-finder-choosing-p)))
+        (custom-chooser (lambda (&rest _) "/custom/file")))
     (unwind-protect
-        (progn
-          (should (featurep 'lispm-finder))
-          (fmakunbound 'lispm-finder-choosing-p)
-          (should-not (fboundp 'lispm-finder-choosing-p))
-          (lispm-desktop-deps-ensure 'lispm-finder)
-          (should (fboundp 'lispm-finder-choosing-p))
-          (should (eq lispm-ui-choose-file-function custom-chooser)))
+        (dolist (expected (list custom-chooser nil))
+          (let ((lispm-ui-choose-file-function expected)
+                (load-path (copy-sequence load-path)))
+            (should (featurep 'lispm-finder))
+            (fmakunbound 'lispm-finder-choosing-p)
+            (should-not (fboundp 'lispm-finder-choosing-p))
+            (lispm-desktop-deps-ensure 'lispm-finder)
+            (should (fboundp 'lispm-finder-choosing-p))
+            (should (eq lispm-ui-choose-file-function expected))))
       (when (and saved-choosing-p (not (fboundp 'lispm-finder-choosing-p)))
         (fset 'lispm-finder-choosing-p saved-choosing-p)))))
 

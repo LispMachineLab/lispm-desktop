@@ -1113,7 +1113,6 @@ its :version, is brought up to date, see `lispm-desktop-deps--catch-up'."
                (saved-chooser (and had-chooser lispm-ui-choose-file-function)))
           (load (expand-file-name "lispm-finder" bundled-dir) nil t)
           (when (and had-chooser
-                     saved-chooser
                      (not (eq saved-chooser #'lispm-finder-choose-file)))
             (setq lispm-ui-choose-file-function saved-chooser)))))
     (when-let* ((monorepo (lispm-desktop-deps--monorepo-dir feature))
