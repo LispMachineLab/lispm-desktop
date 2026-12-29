@@ -4,7 +4,7 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm-ui
-;; Version: 0.2.0
+;; Version: 0.3.0
 ;; Package-Requires: ((emacs "30.1"))
 ;; Keywords: files, convenience
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
@@ -48,6 +48,7 @@
 (require 'lispm-finder-i18n)
 
 (declare-function image-size "image.c" (spec &optional pixels frame))
+(declare-function w32-shell-execute "w32fns.c" (operation document &optional parameters show-flag))
 (declare-function lispm-finder--choose-header "lispm-finder-choose" ())
 (declare-function lispm-finder--directory-only-p "lispm-finder-choose" ())
 (declare-function lispm-finder-choose-open-or-confirm "lispm-finder-choose" (&optional double-click))
@@ -475,6 +476,8 @@ Its value is `(DIRECTORY ITEMS SELECTED)'."
            (funcall lispm-finder-open-external-function expanded))
           ((eq system-type 'darwin)
            (call-process "open" nil 0 nil expanded))
+          ((and (eq system-type 'windows-nt) (fboundp 'w32-shell-execute))
+           (w32-shell-execute "open" expanded))
           ((executable-find "xdg-open")
            (call-process "xdg-open" nil 0 nil expanded))
           (t
@@ -536,9 +539,12 @@ With prefix argument EXTERNAL, open a disk item in the system's default app."
 (declare-function lispm-ui-choose-remember "lispm-ui-file-dialog" (file))
 
 (defun lispm-finder-directory (&optional buffer)
-  "Return the directory or virtual folder key shown in BUFFER."
-  (with-current-buffer (or buffer (lispm-finder--buffer))
-    lispm-finder--directory))
+  "Return the directory or virtual folder key shown in BUFFER.
+When BUFFER is nil, inspects the active Finder buffer; when BUFFER is a
+buffer or buffer name, returns nil if that buffer is not live."
+  (let ((buf (if buffer (get-buffer buffer) (lispm-finder--buffer))))
+    (when (buffer-live-p buf)
+      (buffer-local-value 'lispm-finder--directory buf))))
 
 (defun lispm-finder--read-string (prompt &optional initial)
   "Read a string with PROMPT and INITIAL input, using a modal form in GUI Finder."
@@ -935,12 +941,100 @@ DIRECTORY is a directory's name, or a key of `lispm-finder-folders'."
          (get-buffer-window (get-buffer lispm-finder-buffer-name) t)
          t)))
 
+(defun lispm-finder-had-focus-p ()
+  "Return non-nil when the Finder window last held keyboard focus."
+  (and lispm-finder--had-focus t))
+
+(defun lispm-finder-set-focus (focused)
+  "Record whether the Finder window currently holds focus as FOCUSED."
+  (setq lispm-finder--had-focus (and focused t)))
+
+(defun lispm-finder-selected-item (&optional buffer)
+  "Return the selected item name in Finder BUFFER (default current buffer)."
+  (let ((buf (if buffer (get-buffer buffer) (current-buffer))))
+    (when (buffer-live-p buf)
+      (buffer-local-value 'lispm-finder--selected buf))))
+
+(defun lispm-finder-selected-app (&optional buffer)
+  "Return the selected application key in Finder BUFFER (default current buffer)."
+  (let ((buf (if buffer (get-buffer buffer) (current-buffer))))
+    (when (buffer-live-p buf)
+      (buffer-local-value 'lispm-finder--selected-app buf))))
+
+(defun lispm-finder-choosing-p (&optional buffer)
+  "Return non-nil when Finder BUFFER (default current buffer) is a modal chooser."
+  (let ((buf (if buffer (get-buffer buffer) (current-buffer))))
+    (and (buffer-live-p buf)
+         (buffer-local-value 'lispm-finder--choosing buf)
+         t)))
+
+(defun lispm-finder-choose-title (&optional buffer)
+  "Return the modal chooser title in Finder BUFFER (default current buffer)."
+  (let ((buf (if buffer (get-buffer buffer) (current-buffer))))
+    (when (buffer-live-p buf)
+      (buffer-local-value 'lispm-finder--choose-title buf))))
+
+(defun lispm-finder-can-go-back-p (&optional buffer)
+  "Return non-nil when Finder BUFFER (default current buffer) has back history."
+  (let ((buf (if buffer (get-buffer buffer) (current-buffer))))
+    (and (buffer-live-p buf)
+         (buffer-local-value 'lispm-finder--back buf)
+         t)))
+
+(defun lispm-finder-can-go-forward-p (&optional buffer)
+  "Return non-nil when Finder BUFFER (default current buffer) has forward history."
+  (let ((buf (if buffer (get-buffer buffer) (current-buffer))))
+    (and (buffer-live-p buf)
+         (buffer-local-value 'lispm-finder--forward buf)
+         t)))
+
+(defalias 'lispm-finder-child-path #'lispm-finder--child-path)
 (defalias 'lispm-finder-path-items #'lispm-finder--path-items)
 (defalias 'lispm-finder-keyboard-menu #'lispm-finder--keyboard-menu)
 
-(provide 'lispm-finder)
-(require 'lispm-finder-choose)
+(autoload 'lispm-finder-choose-mode "lispm-finder-choose"
+  "Major mode for modal Finder file and directory chooser buffers." t)
+(autoload 'lispm-finder-choose-file "lispm-finder-choose"
+  "Choose a file or folder using a modal Finder icon-grid window.")
+(autoload 'lispm-finder-choose-directory "lispm-finder-choose"
+  "Choose a directory using a modal Finder icon-grid window.")
+(autoload 'lispm-finder-choose-confirm "lispm-finder-choose"
+  "Confirm the selected file or current directory in chooser mode." t)
+(autoload 'lispm-finder-choose-open-selected "lispm-finder-choose"
+  "Open the selected folder in chooser mode." t)
+(autoload 'lispm-finder-choose-open-or-confirm "lispm-finder-choose"
+  "Open a selected folder or confirm the selected file in chooser mode." t)
+(autoload 'lispm-finder-choose-cancel "lispm-finder-choose"
+  "Cancel the active modal Finder chooser." t)
+(autoload 'lispm-finder-choose-path-menu "lispm-finder-choose"
+  "Show the enclosing path menu in chooser mode." t)
+(autoload 'lispm-finder-choose-go-home "lispm-finder-choose"
+  "Navigate to the user's home directory in chooser mode." t)
+(autoload 'lispm-finder-choose-header "lispm-finder-choose"
+  "Return the header-line string for modal Finder chooser mode.")
+(autoload 'lispm-finder-choose-footer "lispm-finder-choose"
+  "Return the mode-line footer string for modal Finder chooser mode.")
+(autoload 'lispm-finder-modal-show-default "lispm-finder-choose"
+  "Display the modal Finder chooser buffer in a default popup window.")
+
+(defvar-keymap lispm-finder-choose-mode-map
+  :doc "Keymap of the modal Finder chooser."
+  :parent lispm-finder-mode-map
+  "RET" #'lispm-finder-choose-confirm
+  "C-c C-c" #'lispm-finder-choose-confirm
+  "C-c C-k" #'lispm-finder-choose-cancel
+  "M-o" #'lispm-finder-choose-open-selected
+  "M-<down>" #'lispm-finder-choose-open-selected
+  "^" #'lispm-finder-up
+  "/" #'lispm-finder-choose-path-menu
+  "~" #'lispm-finder-choose-go-home
+  "q" #'lispm-finder-choose-cancel
+  "M-w" #'lispm-finder-choose-cancel
+  "<escape>" #'lispm-finder-choose-cancel
+  "C-g" #'lispm-finder-choose-cancel)
 
 (setq lispm-ui-choose-file-function #'lispm-finder-choose-file)
+
+(provide 'lispm-finder)
 
 ;;; lispm-finder.el ends here

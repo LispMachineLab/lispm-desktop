@@ -8,7 +8,8 @@
 ;; scripts/pin-term-module.py writes it (make pin) once the terminal
 ;; module workflow has published that release.
 
-(:version "e10fb1c45efe84f9"
- :modules (("aarch64-apple-darwin" . "91b6a30f6c28e2d77fb310e2cd463422cad7e68c586db6629923a7546c58f2e6")
-           ("aarch64-unknown-linux-gnu" . "77e750dc3a80923e0b0dff2dda09ef375876fe88c3938cf4e0212a77efddaf69")
-           ("x86_64-unknown-linux-gnu" . "009ed969aab15c18ba7779956e7259ef4b3211e76d3e80e360029cc861090ebe")))
+(:version "6daa17270c6d2326"
+ :modules (("aarch64-apple-darwin" . "fc5d789fabba0e1334574fcf06566cb611a869ea6b929f4d7f3d07626f04682a")
+           ("aarch64-unknown-linux-gnu" . "5429b604e018276ef5f35631a881e108905db7d1445558020997a5ba1bc02493")
+           ("x86_64-pc-windows-msvc" . "b25df5b404c797d6deef5ed6f89d2840b6fe966d876a8207163dd35d7d38ba2a")
+           ("x86_64-unknown-linux-gnu" . "5d7dca9b5181aa420e85a23dd85ebebd7fbfcb85bb4a0d235a5e1e4c5702cd94")))

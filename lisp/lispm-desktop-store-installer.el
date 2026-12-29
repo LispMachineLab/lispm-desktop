@@ -312,7 +312,15 @@ returned by `lispm-desktop-store--orphan-bytecode-snapshot'."
                 (file-exists-p (string-remove-suffix "c" file)))
       (make-directory (file-name-directory file) t)
       (if link
-          (make-symbolic-link link file)
+          (condition-case err
+              (make-symbolic-link link file)
+            (file-error
+             (if (eq system-type 'windows-nt)
+                 (let ((target (expand-file-name link (file-name-directory file))))
+                   (if (file-exists-p target)
+                       (copy-file target file t)
+                     (signal (car err) (cdr err))))
+               (signal (car err) (cdr err)))))
         (let ((coding-system-for-write 'no-conversion))
           (write-region bytes nil file nil 'silent nil 'excl))
         (when mode (set-file-modes file mode))))))
@@ -755,6 +763,51 @@ This is around `package-vc-install-dependencies' in the App Store's Emacs."
                         deps))
     #'equal)))
 
+(defun lispm-desktop-store-installer--set-default-only (variable value &rest _)
+  "Set VARIABLE's default value to VALUE without writing to `custom-file'."
+  (set-default variable value))
+
+(defun lispm-desktop-store-installer--stage-archives (&rest _)
+  "Record transition to the `archives' installation stage."
+  (lispm-desktop-store-installer--stage 'archives))
+
+(defun lispm-desktop-store-installer--stage-download (&rest _)
+  "Record transition to the `download' stage unless installing dependencies."
+  (unless (eq lispm-desktop-store-installer--stage 'dependencies)
+    (lispm-desktop-store-installer--stage 'download)))
+
+(defun lispm-desktop-store-installer--stage-dependencies (&rest _)
+  "Record transition to the `dependencies' installation stage."
+  (lispm-desktop-store-installer--stage 'dependencies))
+
+(defconst lispm-desktop-store-installer--advices
+  '((customize-save-variable :override lispm-desktop-store-installer--set-default-only)
+    (yes-or-no-p :override lispm-desktop-store-installer--refuse)
+    (y-or-n-p :override lispm-desktop-store-installer--refuse)
+    (read-string :override lispm-desktop-store-installer--refuse)
+    (read-from-minibuffer :override lispm-desktop-store-installer--refuse)
+    (completing-read :override lispm-desktop-store-installer--refuse)
+    (vc-git-clone :override lispm-desktop-store-installer--clone)
+    (package-vc--release-rev :before lispm-desktop-store-installer--whole-history)
+    (package-refresh-contents :before lispm-desktop-store-installer--stage-archives)
+    (package-vc--download-and-read-archives :before lispm-desktop-store-installer--stage-archives)
+    (package-install-from-archive :before lispm-desktop-store-installer--stage-download)
+    (package-vc-install-dependencies :before lispm-desktop-store-installer--stage-dependencies)
+    (package-vc-install-dependencies :around lispm-desktop-store-installer--libraries)
+    (package--compile :around lispm-desktop-store-installer--compile)
+    (byte-compile-file :after lispm-desktop-store-installer--compiled))
+  "Global advices installed by `lispm-desktop-store-installer--prepare'.
+Each entry is `(SYMBOL HOW FUNCTION)' and is removed symmetrically by
+`lispm-desktop-store-installer--teardown'.")
+
+(defun lispm-desktop-store-installer--teardown ()
+  "Remove all global advices installed by `lispm-desktop-store-installer--prepare'.
+Safe to call multiple times or when advices are not currently installed."
+  (dolist (spec lispm-desktop-store-installer--advices)
+    (pcase-let ((`(,sym ,_how ,fn) spec))
+      (advice-remove sym fn)))
+  (setq lispm-desktop-store-installer--reporting nil))
+
 (defun lispm-desktop-store-installer--prepare ()
   "Make this Emacs install for the App Store: say how far it is, ask
 nothing, and keep no customization, which the App Store's Emacs keeps."
@@ -770,23 +823,9 @@ nothing, and keep no customization, which the App Store's Emacs keeps."
   ;; The App Store's Emacs remembers the clone as a project, if it does:
   ;; this one's list of projects would be written over by that one's.
   (setq package-vc-register-as-project nil)
-  (advice-add 'customize-save-variable :override
-              (lambda (variable value &rest _) (set-default variable value)))
-  (dolist (asking '(yes-or-no-p y-or-n-p read-string read-from-minibuffer completing-read))
-    (advice-add asking :override #'lispm-desktop-store-installer--refuse))
-  (advice-add 'vc-git-clone :override #'lispm-desktop-store-installer--clone)
-  (advice-add 'package-vc--release-rev :before #'lispm-desktop-store-installer--whole-history)
-  (dolist (refresh '(package-refresh-contents package-vc--download-and-read-archives))
-    (advice-add refresh :before (lambda (&rest _) (lispm-desktop-store-installer--stage 'archives))))
-  (advice-add 'package-install-from-archive :before
-              (lambda (&rest _)
-                (unless (eq lispm-desktop-store-installer--stage 'dependencies)
-                  (lispm-desktop-store-installer--stage 'download))))
-  (advice-add 'package-vc-install-dependencies :before
-              (lambda (&rest _) (lispm-desktop-store-installer--stage 'dependencies)))
-  (advice-add 'package-vc-install-dependencies :around #'lispm-desktop-store-installer--libraries)
-  (advice-add 'package--compile :around #'lispm-desktop-store-installer--compile)
-  (advice-add 'byte-compile-file :after #'lispm-desktop-store-installer--compiled))
+  (dolist (spec lispm-desktop-store-installer--advices)
+    (pcase-let ((`(,sym ,how ,fn) spec))
+      (advice-add sym how fn))))
 
 (defun lispm-desktop-store-installer--upgrade (name)
   "Install the package archives' newest NAME beside the one installed, then

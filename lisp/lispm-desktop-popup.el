@@ -240,9 +240,7 @@ The items of their submenus answer the same way, when they open."
           (plist-put item :submenu
                      (lambda ()
                        (lispm-desktop-popup--answer-paths
-                        (if (fboundp 'lispm-ui-menu-submenu)
-                            (lispm-ui-menu-submenu inner)
-                          (lispm-ui-menu--submenu inner)))))
+                        (lispm-desktop-core--ui-menu-submenu inner))))
         (plist-put item :value (plist-get item :path))))))
 
 (defun lispm-desktop-popup--x-menu-p (menu)

@@ -196,6 +196,20 @@
             ((string-prefix-p "de" norm) 'de)
             ((string-prefix-p "en" norm) 'en)))))
 
+(defun lispm-desktop-installer-screen--windows-language ()
+  "Return a supported language symbol from Windows locale settings, or nil."
+  (or (and (boundp 'system-messages-locale)
+           (lispm-desktop-installer-screen--parse-locale system-messages-locale))
+      (when (and (boundp 'current-language-environment)
+                 (stringp current-language-environment))
+        (let ((env (downcase current-language-environment)))
+          (cond ((string-match-p "chinese-\\(?:big5\\|cns\\|euc-tw\\)" env) 'zh-Hant)
+                ((string-prefix-p "chinese" env) 'zh-Hans)
+                ((string-prefix-p "japanese" env) 'ja)
+                ((string-prefix-p "french" env) 'fr)
+                ((string-prefix-p "german" env) 'de)
+                ((string-prefix-p "english" env) 'en))))))
+
 (defun lispm-desktop-installer-screen--system-language ()
   "Return the detected language symbol for the installer screen."
   (cond
@@ -223,6 +237,8 @@
                         (while (re-search-forward "\"?\\([A-Za-z]+\\(?:[-_][A-Za-z0-9]+\\)*\\)\"?[,\n]" nil t)
                           (push (match-string 1) langs))
                         (seq-some #'lispm-desktop-installer-screen--parse-locale (nreverse langs)))))))
+              (when (eq system-type 'windows-nt)
+                (lispm-desktop-installer-screen--windows-language))
               (seq-some #'lispm-desktop-installer-screen--parse-locale
                         (list (getenv "LC_ALL") (getenv "LC_MESSAGES") (getenv "LANG")))
               'en)))))

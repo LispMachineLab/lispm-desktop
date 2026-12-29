@@ -90,10 +90,12 @@ listed them, or nil before it did.")
 CPU is a percentage of one core, MEMORY the resident size in kilobytes,
 read from ps in one go: as it listed them last, in the background, see
 `lispm-desktop-buffer-manager--list-processes', and the first time,
-waiting for it.  Where ps is missing the table is empty."
+waiting for it.  Where ps is missing (or on Windows) the table is empty."
   (or lispm-desktop-buffer-manager--processes
-      (let ((table (lispm-desktop-buffer-manager--table
-                    (ignore-errors (apply #'process-lines "ps" lispm-desktop-buffer-manager--ps-arguments)))))
+      (let ((table (if (eq system-type 'windows-nt)
+                       (make-hash-table)
+                     (lispm-desktop-buffer-manager--table
+                      (ignore-errors (apply #'process-lines "ps" lispm-desktop-buffer-manager--ps-arguments))))))
         (setq lispm-desktop-buffer-manager--processes table)
         (lispm-ui-signal-set lispm-desktop-buffer-manager-processes-signal table)
         table)))
@@ -103,21 +105,26 @@ waiting for it.  Where ps is missing the table is empty."
 Listing them takes ps a while with a thousand processes, which Emacs does
 not wait for; lispm-kernel runs ps when it runs, see `lispm-exec'.  While
 a listing is under way, another is not started, nor THEN called."
-  (unless lispm-desktop-buffer-manager--listing
-    (setq lispm-desktop-buffer-manager--listing t)
-    (let ((runner (if (fboundp 'lispm-desktop-kernel-exec)
-                      (lambda (prog args cb)
-                        (lispm-desktop-kernel-exec
-                         prog args cb :owner 'buffer-manager :priority 10))
-                    #'lispm-exec)))
-      (funcall runner "ps" lispm-desktop-buffer-manager--ps-arguments
-               (lambda (exit output _errors)
-                 (setq lispm-desktop-buffer-manager--listing nil)
-                 (when (eql exit 0)
-                   (let ((table (lispm-desktop-buffer-manager--table (split-string output "\n" t))))
-                     (setq lispm-desktop-buffer-manager--processes table)
-                     (lispm-ui-signal-set lispm-desktop-buffer-manager-processes-signal table)))
-                 (funcall then))))))
+  (if (eq system-type 'windows-nt)
+      (let ((table (make-hash-table)))
+        (setq lispm-desktop-buffer-manager--processes table)
+        (lispm-ui-signal-set lispm-desktop-buffer-manager-processes-signal table)
+        (funcall then))
+    (unless lispm-desktop-buffer-manager--listing
+      (setq lispm-desktop-buffer-manager--listing t)
+      (let ((runner (if (fboundp 'lispm-desktop-kernel-exec)
+                        (lambda (prog args cb)
+                          (lispm-desktop-kernel-exec
+                           prog args cb :owner 'buffer-manager :priority 10))
+                      #'lispm-exec)))
+        (funcall runner "ps" lispm-desktop-buffer-manager--ps-arguments
+                 (lambda (exit output _errors)
+                   (setq lispm-desktop-buffer-manager--listing nil)
+                   (when (eql exit 0)
+                     (let ((table (lispm-desktop-buffer-manager--table (split-string output "\n" t))))
+                       (setq lispm-desktop-buffer-manager--processes table)
+                       (lispm-ui-signal-set lispm-desktop-buffer-manager-processes-signal table)))
+                   (funcall then)))))))
 
 (defun lispm-desktop-buffer-manager--children (processes)
   "Return a table of pid to the pids of its children, from PROCESSES."

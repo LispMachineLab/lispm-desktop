@@ -603,7 +603,7 @@ strip's screen: its outline on the module's left edge, its bottom two
 pixels into the strip, as Mac OS 9's module menus popped up."
   (pcase-let* ((`(,left . ,top) (frame-position lispm-desktop-strip--frame))
                (height (let ((lispm-ui-menu-small t))
-                         (cdr (lispm-ui-menu--rows items)))))
+                         (cdr (lispm-desktop-core--ui-menu-rows items)))))
     (cons (+ left (lispm-desktop-strip--x (cons 'module key)) -1)
           (+ top 1 (- height)))))
 
@@ -625,7 +625,7 @@ item chosen once the module is let go; return the item, or nil."
                 (setq chosen (lispm-ui-menu-choose items x y)))))
         (setq lispm-desktop-strip--pressed nil)
         (lispm-desktop-strip--render))
-      (lispm-ui-menu--run chosen))))
+      (lispm-desktop-core--ui-menu-run chosen))))
 
 (defun lispm-desktop-strip--drag-tab ()
   "Follow the mouse dragging the tab: the modules shown follow it, the tab

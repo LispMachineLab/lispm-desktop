@@ -83,6 +83,7 @@
 (declare-function lispm-browser-available-p "lispm-browser" ())
 (declare-function lispm-desktop-auth-command-line-app "lispm-desktop-auth" ())
 (declare-function lispm-desktop-auth-started-hidden-p "lispm-desktop-auth" ())
+(declare-function lispm-desktop-early-init-directory "lispm-desktop-early" ())
 (declare-function lispm-desktop-console-error "lispm-desktop-console"
                   (source message &optional details))
 (defvar lispm-desktop-auth-lispm-apps)
@@ -467,13 +468,17 @@ unless it is Emacs's own default.  Nil outside an application bundle."
                              (or (lispm-desktop-standalone--made-from (match-string 1 directory))
                                  (match-string 1 directory))
                            (match-string 1 directory))))
-        `(,application
-          ,lispm-desktop-standalone-switch
-          ;; LispM.app's own executable names the init directory.
-          ,@(unless (or (file-executable-p (expand-file-name "LispM" invocation-directory))
-                        (member (file-name-as-directory (expand-file-name user-emacs-directory))
-                                (mapcar #'expand-file-name '("~/.emacs.d/" "~/.config/emacs/"))))
-              (list (concat "--init-directory=" (expand-file-name user-emacs-directory)))))))))
+        (let ((init-dir (expand-file-name
+                         (if (fboundp 'lispm-desktop-early-init-directory)
+                             (lispm-desktop-early-init-directory)
+                           user-emacs-directory))))
+          `(,application
+            ,lispm-desktop-standalone-switch
+            ;; LispM.app's own executable names the init directory.
+            ,@(unless (or (file-executable-p (expand-file-name "LispM" invocation-directory))
+                          (member (file-name-as-directory init-dir)
+                                  (mapcar #'expand-file-name '("~/.emacs.d/" "~/.config/emacs/"))))
+                (list (concat "--init-directory=" init-dir)))))))))
 
 (defun lispm-desktop-standalone--made-from (bundle)
   "Return where BUNDLE, a private runtime, was made from, or nil."
@@ -524,7 +529,11 @@ should be; nil when Emacs's runtime is not found."
          (arguments (list (directory-file-name bundle)
                           lispm-desktop-standalone-switch
                           lispm-desktop-display-backend-switch
-                          (concat "--init-directory=" (expand-file-name user-emacs-directory)))))
+                          (concat "--init-directory="
+                                  (expand-file-name
+                                   (if (fboundp 'lispm-desktop-early-init-directory)
+                                       (lispm-desktop-early-init-directory)
+                                     user-emacs-directory))))))
     (cond
      ((not (file-executable-p runtime))
       (lispm-desktop-console-error

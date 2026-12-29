@@ -260,7 +260,8 @@ Agent terminals are named by their session title."
          (buffer (window-buffer window)))
     (or (lispm-agents-buffer-label buffer) (buffer-name buffer))))
 
-(defconst lispm-desktop-default-font-families '("Monaco" "Menlo" "DejaVu Sans Mono")
+(defconst lispm-desktop-default-font-families
+  '("Monaco" "Menlo" "Cascadia Mono" "Consolas" "DejaVu Sans Mono")
   "Font families for the default face, in order of preference.
 Mac OS Emacs (NS) draws in Monaco when nothing is set, but X Emacs asks
 fontconfig for \"monospace\", which on a Mac is Andale Mono; naming the
@@ -285,7 +286,8 @@ menu bar."
                (or (display-graphic-p frame) (lispm-desktop-tty-p frame)))
       (set-frame-parameter frame 'menu-bar-lines 0))))
 
-(defconst lispm-desktop-cjk-font-families (list lispm-desktop-terminal-font-family "PingFang SC")
+(defconst lispm-desktop-cjk-font-families
+  (list lispm-desktop-terminal-font-family "PingFang SC" "Microsoft YaHei" "Yu Gothic UI")
   "Font families for CJK scripts, in order of preference.
 Without a pinned family Emacs searches fallback fonts for each CJK glyph,
 which is slow on macOS and makes text-heavy terminals stutter.  The
@@ -374,27 +376,28 @@ terminal, the fonts, and neither splash screen nor bell."
 
 (defun lispm-desktop-setup-terminal-packages ()
   "Configure Eat terminals, Nerd Icons, and TRAMP."
-  (use-package eat
-    :commands (eat eat-project)
-    :bind ("C-c E" . eat-project)
-    :init
-    (setq eat-enable-auto-line-mode nil
-          eat-very-visible-cursor-type '(box nil nil)
-          eat-very-visible-vertical-bar-cursor-type '(bar nil nil)
-          eat-very-visible-horizontal-bar-cursor-type '(hbar nil nil)
-          eat-term-name "xterm-256color"
-          eat-term-terminfo-directory (cond
-                                       ((file-directory-p "/opt/local/share/terminfo")
-                                        "/opt/local/share/terminfo")
-                                       ((file-directory-p "/usr/share/terminfo")
-                                        "/usr/share/terminfo")))
-    :config
-    (advice-add 'eat-exec :filter-args #'lispm-desktop-eat-wrap-command-with-stty)
-    (add-hook 'eat-update-hook #'lispm-desktop-eat-mark-unmodified)
-    :hook ((eat-mode . lispm-desktop-terminal-display)
-           (eat-mode . lispm-desktop-eat-terminal-keys)
-           (eshell-load . eat-eshell-mode)
-           (eshell-load . eat-eshell-visual-command-mode)))
+  (unless (lispm-desktop-windows-p)
+    (use-package eat
+      :commands (eat eat-project)
+      :bind ("C-c E" . eat-project)
+      :init
+      (setq eat-enable-auto-line-mode nil
+            eat-very-visible-cursor-type '(box nil nil)
+            eat-very-visible-vertical-bar-cursor-type '(bar nil nil)
+            eat-very-visible-horizontal-bar-cursor-type '(hbar nil nil)
+            eat-term-name "xterm-256color"
+            eat-term-terminfo-directory (cond
+                                         ((file-directory-p "/opt/local/share/terminfo")
+                                          "/opt/local/share/terminfo")
+                                         ((file-directory-p "/usr/share/terminfo")
+                                          "/usr/share/terminfo")))
+      :config
+      (advice-add 'eat-exec :filter-args #'lispm-desktop-eat-wrap-command-with-stty)
+      (add-hook 'eat-update-hook #'lispm-desktop-eat-mark-unmodified)
+      :hook ((eat-mode . lispm-desktop-terminal-display)
+             (eat-mode . lispm-desktop-eat-terminal-keys)
+             (eshell-load . eat-eshell-mode)
+             (eshell-load . eat-eshell-visual-command-mode))))
 
   (use-package nerd-icons)
 

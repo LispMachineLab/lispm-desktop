@@ -100,8 +100,10 @@ then be called without the click's event."
                                  '(exec-path-from-shell))
                                '(which-key magit vertico marginalia orderless consult
                                  embark embark-consult corfu cape dracula-theme yasnippet
-                                 tabspaces avy treemacs dirvish eat nerd-icons
+                                 tabspaces avy treemacs dirvish nerd-icons
                                  markdown-mode)
+                               (unless (lispm-desktop-windows-p)
+                                 '(eat))
                                (when (eq lispm-desktop-editing-style 'vim)
                                  '(evil))))
            (missing (seq-remove #'package-installed-p candidates)))

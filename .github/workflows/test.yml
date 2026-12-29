@@ -61,3 +61,43 @@ jobs:
       - uses: actions/checkout@v7
       - name: Test
         run: make native-test
+
+  windows:
+    name: Windows (Emacs + Terminal module)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-ui
+          path: .deps/lispm-ui
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-kernel
+          path: .deps/lispm-kernel
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-auth
+          path: .deps/lispm-auth
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-agent
+          path: .deps/lispm-agent
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-browser
+          path: .deps/lispm-browser
+      - name: Install GNU Emacs
+        shell: pwsh
+        run: choco install -y emacs --no-progress
+      - name: Run Windows ERT tests
+        shell: pwsh
+        run: |
+          emacs -Q --batch `
+            --eval '(setq user-emacs-directory (file-name-as-directory (make-temp-file "lispm-desktop-test-profile-" t)) package-user-dir (expand-file-name "elpa" user-emacs-directory) package-directory-list nil package-alist nil native-comp-enable-subr-trampolines nil lispm-desktop-term-module-source (quote build))' `
+            -L lisp -L builtin/finder -L .deps/lispm-ui -L .deps/lispm-kernel/lisp -L .deps/lispm-browser/lisp -L .deps/lispm-agent/lisp -L .deps/lispm-auth -L builtin/stickies `
+            -l test/lispm-desktop-test.el `
+            --eval '(ert-run-tests-batch-and-exit "^lispm-desktop-test-\\(windows-\\|term-target\\)")'
+      - name: Test terminal module
+        working-directory: native/lispm-desktop-term
+        run: cargo test --locked

@@ -410,21 +410,9 @@
   (interactive)
   (lispm-finder--go "~/" t))
 
-(defvar-keymap lispm-finder-choose-mode-map
-  :doc "Keymap of the modal Finder chooser."
-  :parent lispm-finder-mode-map
-  "RET" #'lispm-finder-choose-confirm
-  "C-c C-c" #'lispm-finder-choose-confirm
-  "C-c C-k" #'lispm-finder-choose-cancel
-  "M-o" #'lispm-finder-choose-open-selected
-  "M-<down>" #'lispm-finder-choose-open-selected
-  "^" #'lispm-finder-up
-  "/" #'lispm-finder-choose-path-menu
-  "~" #'lispm-finder-choose-go-home
-  "q" #'lispm-finder-choose-cancel
-  "M-w" #'lispm-finder-choose-cancel
-  "<escape>" #'lispm-finder-choose-cancel
-  "C-g" #'lispm-finder-choose-cancel)
+;; `lispm-finder-choose-mode-map' is defined in `lispm-finder.el' so
+;; standalone `(require 'lispm-finder)' exposes the chooser keymap without
+;; creating a circular require.
 
 (define-derived-mode lispm-finder-choose-mode lispm-finder-mode "Finder-Choose"
   "Major mode for choosing a file or folder in a modal Finder window.
@@ -552,7 +540,6 @@ when PREDICATE is `file-directory-p').  Starts in FILE's directory with FILE
 selected, else in DIRECTORY (by default `default-directory').  When PREVIEW
 is non-nil on a graphic display, delegates to `lispm-ui-file-dialog'; when
 not on a graphic display with a palette, falls back to the minibuffer."
-  (require 'lispm-finder)
   (let* ((dir-only (eq predicate #'file-directory-p))
          (title (or title (if dir-only
                               (lispm-finder-tr "Choose a Folder")
@@ -621,7 +608,6 @@ not on a graphic display with a palette, falls back to the minibuffer."
 ;;;###autoload
 (cl-defun lispm-finder-choose-directory (&key title directory)
   "Choose a directory using a modal Finder icon-grid window."
-  (require 'lispm-finder)
   (lispm-finder-choose-file :title (or title (lispm-finder-tr "Choose a Folder"))
                             :directory directory
                             :predicate #'file-directory-p))

@@ -392,8 +392,8 @@ names no colours, its label and the lines of its text, centred."
                             (alist-get preview-key lispm-desktop-assistant--previews)))
                (pw (min 120 (max 72 (- w 76))))
                (ph (min 64 (max 50 (/ (* pw 8) 15))))
-               (lines (lispm-ui-alert--wrap (or (plist-get properties :text) "") (- w 24)
-                                            'lispm-ui-list))
+               (lines (lispm-desktop-core--ui-alert-wrap (or (plist-get properties :text) "") (- w 24)
+                                                         'lispm-ui-list))
                (label (propertize (plist-get properties :label) 'face '(:height 1.25)))
                (top (+ y (/ (- h (+ (if preview (+ ph 10) 0) 24 (* 16 (length lines)))) 2))))
     (when preview
@@ -494,8 +494,8 @@ page with a :picture shows LispM's λ instead of choices, and its
             (top (+ cy 42)))
         (lispm-ui-svg-content svg heading (+ cx 68) (+ cy 14) 26 text
                                               'lispm-ui-title)
-        (dolist (line (lispm-ui-alert--wrap (plist-get page :detail) (- cw 88)
-                                            'lispm-ui-list))
+        (dolist (line (lispm-desktop-core--ui-alert-wrap (plist-get page :detail) (- cw 88)
+                                                         'lispm-ui-list))
           (lispm-ui-svg-content svg line (+ cx 68) top 16 text 'lispm-ui-list)
           (setq top (+ top 16))))
       (if (plist-get page :picture)
@@ -622,7 +622,7 @@ This is one of `lispm-desktop-platinum-scroll-bar-functions'."
          (heading (truncate-string-to-width
                    (or (plist-get page :title) (lispm-desktop-tr "Setting LispM up…"))
                    content-w))
-         (details (lispm-ui-alert--wrap (or (plist-get page :detail) "") content-w 'lispm-ui-list))
+         (details (lispm-desktop-core--ui-alert-wrap (or (plist-get page :detail) "") content-w 'lispm-ui-list))
          (logo (or (ignore-errors (lispm-ui-icon-picture "lambda" 16 nil chrome))
                    (list (propertize "  λ  " 'face `(:foreground ,accent :background ,chrome :weight bold)))))
          (done (or (plist-get page :progress) 0))
@@ -1204,8 +1204,8 @@ Optional STATUS updates the setup stage label when non-nil."
         (cl-flet ((redraw ()
                     (with-current-buffer buf
                       (let ((inhibit-read-only t)
-                            (box (lispm-ui-alert--text icon message detail buttons
-                                                       pressed focused))
+                            (box (lispm-desktop-core--ui-alert-text icon message detail buttons
+                                                                    pressed focused))
                             (win-w (window-body-width win))
                             (win-h (window-body-height win)))
                         (erase-buffer)

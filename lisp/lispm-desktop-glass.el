@@ -39,7 +39,7 @@
 ;; The desktop itself is never glass: it lies under everything, and a
 ;; filter over the whole screen would run at every composite of it.
 ;;
-;; Only macOS draws glass, through lispm-desktop-term's module (glass.rs);
+;; Only macOS draws glass, through lispm-desktop-term's module (macos/glass.rs);
 ;; elsewhere, or without the module, windows stay opaque.  Windows are
 ;; matched to frames by the frame's own record, whose address Emacs
 ;; prints with the frame.  Emacs makes a frame a new window as it moves

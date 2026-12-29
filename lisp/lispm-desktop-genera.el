@@ -50,6 +50,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'svg)
+(require 'lispm-ui-base)
 (require 'lispm-ui-look-genera)
 (require 'lispm-desktop-look)
 (require 'lispm-desktop-platinum)
@@ -71,7 +72,7 @@
   "Depth in pixels of a Genera notification dialog's double-rule border.")
 
 (defconst lispm-desktop-genera-families
-  '("JetBrains Mono" "SF Mono" "Menlo" "Monaco" "DejaVu Sans Mono" "Courier")
+  '("JetBrains Mono" "SF Mono" "Menlo" "Monaco" "Cascadia Mono" "Consolas" "DejaVu Sans Mono" "Courier")
   "Font families of Genera's label bars, Command Menus and Who-Line.")
 
 (defconst lispm-desktop-genera-who-line-format
@@ -1173,20 +1174,20 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
               ("  ▄█▀██▄" "#ee312f")
               (" ██▀  ██" "#00aeef")))))
 
-(defvar lispm-ui-in-gui-action)
-(defvar lispm-ui--command-from-mouse)
-
 (defun lispm-desktop-genera--text-button (key label command shortcut focused bg fg chrome)
   "Return an interactive text button for KEY running COMMAND."
   (let* ((map (make-sparse-keymap))
          (run (lambda ()
                 (interactive)
-                (let ((lispm-ui-in-gui-action (not (eq key 'file)))
-                      (lispm-ui--command-from-mouse (and (not (eq key 'file))
-                                                         lispm-ui--command-from-mouse)))
-                  (if (commandp command)
-                      (call-interactively command)
-                    (funcall command)))))
+                (if (eq key 'file)
+                    (lispm-ui-without-gui-action
+                      (if (commandp command)
+                          (call-interactively command)
+                        (funcall command)))
+                  (let ((lispm-ui-in-gui-action t))
+                    (if (commandp command)
+                        (call-interactively command)
+                      (funcall command))))))
          (face (if focused
                    `(:foreground ,bg :background ,fg :weight bold)
                  `(:foreground ,fg :background ,chrome :weight bold :box (:line-width (-1 . -1) :color ,fg)))))

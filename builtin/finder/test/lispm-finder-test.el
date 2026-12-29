@@ -210,6 +210,7 @@ and exposes public aliases and keybindings for external packages."
 
 (ert-deftest lispm-finder-test-svg-header-and-footer-drawing ()
   "Verify SVG header strip, bevel buttons, and chooser footer draw cleanly."
+  (require 'lispm-finder-choose)
   (let ((palette (lispm-ui-derive-palette "#DDDDDD" "#000000" "#888888" "#333399")))
     (should (consp (lispm-finder-draw-header-strip palette 240 "3 items" 40)))
     (should (consp (lispm-finder-draw-header-button palette "▲ Home" nil nil)))
@@ -220,6 +221,7 @@ and exposes public aliases and keybindings for external packages."
 
 (ert-deftest lispm-finder-test-init-choose-buffer-cleans-up-on-error ()
   "If `lispm-finder--init-choose-buffer' fails mid-init, it kills the newly allocated buffer."
+  (require 'lispm-finder-choose)
   (let ((tmp (make-temp-file "lispm-finder-err-" t)))
     (unwind-protect
         (progn

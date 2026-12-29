@@ -41,7 +41,7 @@
 ;; whatever is in front.
 ;;
 ;; In the Mac build lispm-desktop-term's module draws the watch, see
-;; native/lispm-desktop-term/src/cursor.rs: Emacs has neither pointers of
+;; native/lispm-desktop-term/src/macos/cursor.rs: Emacs has neither pointers of
 ;; images nor a busy pointer there.  The frames are Platinum's, see
 ;; lispm-desktop-platinum-pointer.  Until the module is built, the pointer
 ;; stays as it is.  Under X, Emacs shows busy itself, with X's watch, and
