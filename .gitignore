@@ -1,16 +1,36 @@
 # Written at runtime when this checkout is the init directory
+/LispM Runtime.app/
+/Applications/
+/Application Support/
+/.cache/
+/.prefetch-clones/
 /elpa/
 /eln-cache/
 /auto-save-list/
+/bookmarks
+/generated_images/
 /transient/
 /tree-sitter/
 /url/
 /custom.el
 /personal.el
 /history
+/savehist
+/lispm-auth/
+/lispm-auth-service/
+/lispm-desktop/
+/lispm-desktop-browser-history.eld
+/lispm-desktop-browser-extensions/
+/lispm-desktop-components/
+/lispm-desktop-display/
+/lispm-desktop-surface/
 /lispm-music-library/
 /lispm-music-playlists.eld
+/lispm-restart-as.eld
+/lispm-store/
 /places
+/places.eld
+/projectile-bookmarks.eld
 /recentf
 /projects.eld
 /agent-sessions.eld
@@ -18,6 +38,7 @@
 /tramp
 /tabspaces/
 /tabsession.el
+/yeetube
 /lispm/
 /lispm-browser-history.eld
 /lispm-browser-extensions/

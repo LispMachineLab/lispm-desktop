@@ -42,6 +42,7 @@ test:
 	  -l test/lispm-desktop-preview-test.el \
 	  -l test/lispm-desktop-bundles-test.el \
 	  -l test/lispm-desktop-split-compat-test.el \
+	  -l test/lispm-desktop-early-test.el \
 	  -l test/lispm-desktop-agent-optional-test.el \
 	  -f ert-run-tests-batch-and-exit
 	EMACS="$(EMACS)" sh test/install-update-safety.sh
@@ -56,9 +57,9 @@ i18n:
 # A check: the .elc files are removed again, as they would shadow the
 # sources of a checkout Emacs loads from.
 compile:
-	$(EMACS) -Q --batch --eval '(package-initialize)' --eval '(setq byte-compile-error-on-warn t)' -L lisp -L $(LISPM_UI) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) \
+	$(EMACS) -Q --batch --eval '(package-initialize)' --eval '(setq byte-compile-error-on-warn t)' -L lisp -L builtin/finder -L $(LISPM_UI) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) \
 	  -f batch-byte-compile lisp/*.el bench/*.el; \
-	status=$$?; rm -f lisp/*.elc bench/*.elc $(LISPM_UI)/*.elc $(LISPM_BROWSER)/*.elc $(LISPM_AGENT)/*.elc; exit $$status
+	status=$$?; rm -f lisp/*.elc bench/*.elc builtin/finder/*.elc $(LISPM_UI)/*.elc $(LISPM_BROWSER)/*.elc $(LISPM_AGENT)/*.elc; exit $$status
 
 bench:
 	python3 scripts/bench-frp-csp.py --emacs $(EMACS) --repeats $(BENCH_REPEATS) \
