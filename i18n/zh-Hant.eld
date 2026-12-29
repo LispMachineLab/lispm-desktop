@@ -1685,4 +1685,6 @@ Rust 的套件管理器 Cargo 會在安裝程式中
   ("Finishing pending work…" . "正在完成待處理工作…")
   ("following lispm-kernel default" . "跟隨 lispm-kernel 預設值")
   ("Follow lispm-kernel Default" . "跟隨 lispm-kernel 預設值")
-  ("Stop overriding lispm-kernel-experimental-plan" . "取消覆寫 lispm-kernel-experimental-plan")))
+  ("Stop overriding lispm-kernel-experimental-plan" . "取消覆寫 lispm-kernel-experimental-plan")
+  ("Embedded Prolog queries" . "嵌入式 Prolog 查詢")
+  ("Enable relational Org-mode queries via the embedded Prolog engine (experimental, off by default)." . "啟用基於嵌入式 Prolog 引擎的 Org-mode 關聯查詢（實驗性，預設關閉）。")))
