@@ -334,9 +334,22 @@ Binds ROOT, PROFILE, UI-DIR, DESKTOP-DIR, UI-V1, UI-V2, DT-V1, DT-V2, COMPS."
                    (setq cleaned (plist-get comp :name)))
         :at-origin-p (lambda (comp)
                        (equal current-gen (plist-get comp :from)))))
-      ;; Unknown backend is rejected by schema validator.
-      (should-not (lispm-watchdog-valid-component-p
-                   (list :backend 'unknown-backend :directory staged :from "a" :to "b")))
+      ;; Unknown backend is rejected when constructing a new transaction...
+      (should-error
+       (lispm-watchdog-make-transaction
+        20 (list (list :backend 'unknown-backend :directory staged :from "a" :to "b")))
+       :type 'lispm-watchdog-error)
+      ;; ...but an already-persisted journal with an unknown backend enters recovery-required.
+      (lispm-watchdog--write-eld
+       (lispm-watchdog-transaction-file profile)
+       (list :schema 1 :id 19 :state 'applying :attempts 0
+             :components (list (list :name "ext" :backend 'unknown-backend
+                                     :directory staged :from "a" :to "b"))))
+      (cl-letf (((symbol-function 'lispm-watchdog-eligible-boot-p) (lambda (&rest _) t)))
+        (should-not (lispm-watchdog-early-init profile)))
+      (should lispm-watchdog-recovery-active)
+      (should (eq (plist-get (lispm-watchdog-read-transaction profile) :state) 'recovery-required))
+      (setq lispm-watchdog-recovery-active nil)
       (let ((custom-comps (list (list :name "staged-app"
                                       :backend 'staged-dir
                                       :directory staged
@@ -374,7 +387,9 @@ Binds ROOT, PROFILE, UI-DIR, DESKTOP-DIR, UI-V1, UI-V2, DT-V1, DT-V2, COMPS."
         (progn
           (should-not (lispm-watchdog-under-managed-root-p isolated isolated))
           (should (lispm-watchdog-bootstrap-ready-p 1))
-          (should-not (lispm-watchdog-bootstrap-ready-p 2)))
+          (should-not (lispm-watchdog-bootstrap-ready-p 2))
+          ;; Pending state is treated as unresolved so a second update cannot overwrite it.
+          (should (lispm-watchdog-unresolved-state-p 'pending)))
       (delete-directory isolated t))))
 
 (ert-deftest lispm-desktop-watchdog-test-update-install-rollback-and-suppression ()

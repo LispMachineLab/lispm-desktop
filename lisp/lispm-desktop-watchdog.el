@@ -234,17 +234,31 @@ A lock held by a live PID is never evicted based on age alone."
      (t nil))))
 
 (defun lispm-watchdog--reclaim-stale-lock (lock-dir profile-dir)
-  "Atomically move stale LOCK-DIR aside under PROFILE-DIR and delete it.
-Signals `lispm-watchdog-lock-error' if another process wins the race."
-  (let ((graveyard (expand-file-name
+  "Atomically reclaim stale LOCK-DIR under a dedicated reclaimer mutex.
+Re-checks staleness after acquiring the reclaimer mutex so a delayed
+contender can never evict a fresh live lock.  Signals
+`lispm-watchdog-lock-error' on contention."
+  (let ((reclaim-dir (expand-file-name "lispm-transaction.reclaim.lock" profile-dir))
+        (graveyard (expand-file-name
                     (format ".lispm-stale-lock-%d-%d" (emacs-pid) (random 1000000))
                     profile-dir)))
     (condition-case nil
+        (make-directory reclaim-dir)
+      (file-already-exists
+       (signal 'lispm-watchdog-lock-error (list lock-dir))))
+    (unwind-protect
         (progn
-          (rename-file lock-dir graveyard)
-          (delete-directory graveyard t))
-      (file-error
-       (signal 'lispm-watchdog-lock-error (list lock-dir))))))
+          (unless (and (file-directory-p lock-dir)
+                       (lispm-watchdog--lock-stale-p lock-dir))
+            (signal 'lispm-watchdog-lock-error (list lock-dir)))
+          (condition-case nil
+              (progn
+                (rename-file lock-dir graveyard)
+                (delete-directory graveyard t))
+            (file-error
+             (signal 'lispm-watchdog-lock-error (list lock-dir)))))
+      (when (file-directory-p reclaim-dir)
+        (delete-directory reclaim-dir t)))))
 
 (defun lispm-watchdog--acquire-lock (profile-dir)
   "Acquire the installation lock in PROFILE-DIR and return `(LOCK-DIR . TOKEN)'."
@@ -294,7 +308,7 @@ REQUIRED-VERSION defaults to `lispm-watchdog-bootstrap-version'."
 
 (defun lispm-watchdog-unresolved-state-p (state)
   "Return non-nil when transaction STATE represents an unresolved operation."
-  (memq state '(applying booting restoring recovery-required)))
+  (memq state '(applying pending booting restoring recovery-required)))
 
 ;;;; Pure schema validation and state transitions
 
@@ -305,7 +319,10 @@ REQUIRED-VERSION defaults to `lispm-watchdog-bootstrap-version'."
        (string-match-p "\\`[0-9a-fA-F]\\{40\\}\\'" value)))
 
 (defun lispm-watchdog-valid-component-p (component)
-  "Return non-nil when COMPONENT plist satisfies generic and backend invariants."
+  "Return non-nil when COMPONENT plist satisfies generic schema invariants.
+When COMPONENT's backend is registered, its validator is also checked.
+Unregistered backends remain readable so recovery can enter
+`recovery-required' instead of silently ignoring an interrupted journal."
   (and (plistp component)
        (stringp (plist-get component :directory))
        (file-name-absolute-p (plist-get component :directory))
@@ -314,8 +331,10 @@ REQUIRED-VERSION defaults to `lispm-watchdog-bootstrap-version'."
        (let* ((name (or (plist-get component :backend) 'git-branch))
               (backend (and (symbolp name) (lispm-watchdog-find-backend name)))
               (validator (and backend (lispm-watchdog-backend-validate backend))))
-         (and backend
-              (or (null validator) (funcall validator component))))))
+         (and (symbolp name)
+              (or (null backend)
+                  (null validator)
+                  (funcall validator component))))))
 
 (defun lispm-watchdog-valid-transaction-p (tx)
   "Return non-nil when TX is a well-formed transaction plist."
@@ -344,7 +363,10 @@ Optional MAX-ATTEMPTS overrides `lispm-watchdog-default-max-attempts'."
                   :max-attempts (or max-attempts lispm-watchdog-default-max-attempts)
                   :timestamp (format-time-string "%Y-%m-%dT%H:%M:%S%z")
                   :components (mapcar #'copy-sequence components))))
-    (unless (lispm-watchdog-valid-transaction-p tx)
+    (unless (and (lispm-watchdog-valid-transaction-p tx)
+                 (seq-every-p (lambda (c)
+                                (lispm-watchdog-find-backend (plist-get c :backend)))
+                              components))
       (signal 'lispm-watchdog-error (list "Invalid transaction payload" tx)))
     tx))
 
@@ -588,7 +610,11 @@ files and user-owned untracked `.el'/`.elc' pairs are preserved."
         (from (plist-get component :from))
         (to (plist-get component :to)))
     (when (and (stringp dir) (file-directory-p dir))
-      (lispm-watchdog-invalidate-owned-elc dir (list from to)))))
+      (let ((root (lispm-watchdog--git dir "rev-parse" "--show-toplevel")))
+        (unless (file-equal-p root dir)
+          (signal 'lispm-watchdog-preflight-error
+                  (list (format "%s is not the Git repository root (%s)" dir root))))
+        (lispm-watchdog-invalidate-owned-elc root (list from to))))))
 
 (defun lispm-watchdog--git-at-origin-p (component)
   "Return non-nil when `git-branch' COMPONENT is already at `:from'."
@@ -614,21 +640,26 @@ files and user-owned untracked `.el'/`.elc' pairs are preserved."
   (let ((backend (lispm-watchdog-component-backend component)))
     (funcall (lispm-watchdog-backend-preflight backend) component profile-dir)))
 
-(defun lispm-watchdog--all-at-origin-p (components)
-  "Return non-nil when every component in COMPONENTS is already at `:from'."
+(defun lispm-watchdog--all-at-origin-p (components &optional profile-dir)
+  "Return non-nil when every component is under managed roots and at `:from'."
   (seq-every-p
    (lambda (comp)
-     (let* ((backend (lispm-watchdog-component-backend comp))
-            (fn (lispm-watchdog-backend-at-origin-p backend)))
-       (and fn (funcall fn comp))))
+     (and (lispm-watchdog-under-managed-root-p (plist-get comp :directory) profile-dir)
+          (let* ((backend (lispm-watchdog-component-backend comp))
+                 (fn (lispm-watchdog-backend-at-origin-p backend)))
+            (and fn (funcall fn comp)))))
    components))
 
-(defun lispm-watchdog--cleanup-components (components)
-  "Run idempotent artifact cleanup on all COMPONENTS via their backends."
+(defun lispm-watchdog--cleanup-components (components &optional profile-dir)
+  "Run idempotent artifact cleanup on all COMPONENTS under managed roots."
   (dolist (comp components)
-    (when-let* ((backend (lispm-watchdog-component-backend comp))
-                (cleanup (lispm-watchdog-backend-cleanup backend)))
-      (funcall cleanup comp))))
+    (let ((dir (plist-get comp :directory)))
+      (unless (lispm-watchdog-under-managed-root-p dir profile-dir)
+        (signal 'lispm-watchdog-preflight-error
+                (list (format "Directory %s is outside managed roots" dir))))
+      (when-let* ((backend (lispm-watchdog-component-backend comp))
+                  (cleanup (lispm-watchdog-backend-cleanup backend)))
+        (funcall cleanup comp)))))
 
 (defun lispm-watchdog-rollback-components (components &optional profile-dir)
   "Preflight and roll back all COMPONENTS in reverse order via their backends.
@@ -727,8 +758,8 @@ at `:from' so an interrupted rollback cannot leave stale artifacts behind."
     (lispm-watchdog-write-transaction restoring profile-dir)
     (condition-case err
         (progn
-          (if (lispm-watchdog--all-at-origin-p components)
-              (lispm-watchdog--cleanup-components components)
+          (if (lispm-watchdog--all-at-origin-p components profile-dir)
+              (lispm-watchdog--cleanup-components components profile-dir)
             (lispm-watchdog-rollback-components components profile-dir))
           (lispm-watchdog-suppress-components components profile-dir)
           (let ((done (copy-sequence restoring)))
@@ -784,9 +815,21 @@ sets `lispm-watchdog-recovery-active' when Desktop must not load."
                      (next-tx (cdr decision)))
                 (pcase action
                   ('boot
-                   (lispm-watchdog-write-transaction next-tx dir)
-                   (setq lispm-watchdog--active-token token)
-                   (add-hook 'kill-emacs-hook #'lispm-watchdog-report-neutral-exit 10))
+                   (if (seq-every-p (lambda (c)
+                                      (lispm-watchdog-find-backend (plist-get c :backend)))
+                                    (plist-get next-tx :components))
+                       (progn
+                         (lispm-watchdog-write-transaction next-tx dir)
+                         (setq lispm-watchdog--active-token token)
+                         (add-hook 'kill-emacs-hook #'lispm-watchdog-report-neutral-exit 10))
+                     (let ((failed (copy-sequence next-tx)))
+                       (setq failed (plist-put failed :state 'recovery-required))
+                       (setq failed (plist-put failed :recovery-error
+                                               "Transaction references an unregistered backend"))
+                       (lispm-watchdog-write-transaction failed dir)
+                       (setq lispm-watchdog-recovery-active t
+                             lispm-watchdog--recovery-reason
+                             (plist-get failed :recovery-error)))))
                   ('recover
                    (let ((final (lispm-watchdog--execute-recovery next-tx dir)))
                      (when (eq (plist-get final :state) 'recovery-required)
