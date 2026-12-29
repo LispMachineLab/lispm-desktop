@@ -1078,6 +1078,8 @@ anything else is an error saying what to update."
      ((and (not main) checkout) (add-to-list 'load-path checkout))
      (t (lispm-desktop-deps--auth-install)))))
 
+(defvar lispm-ui-choose-file-function)
+
 (defun lispm-desktop-deps-ensure (feature)
   "Make FEATURE, a project of `lispm-desktop-deps', loadable.
 A copy already on `load-path' is used as it is; else a checkout beside the
@@ -1091,6 +1093,28 @@ its :version, is brought up to date, see `lispm-desktop-deps--catch-up'."
   (pcase-let* ((spec (alist-get feature lispm-desktop-deps))
                (`(,url ,checkout ,lisp) (list (plist-get spec :url) (plist-get spec :checkout)
                                               (plist-get spec :lisp-dir))))
+    (when-let* ((bundled (plist-get spec :bundled-dir))
+                (bundled-dir
+                 (seq-find #'file-directory-p
+                           (list (expand-file-name bundled lispm-desktop-deps--directory)
+                                 (expand-file-name (concat "../" bundled)
+                                                   lispm-desktop-deps--directory)))))
+      ;; Always prefer the desktop's bundled component (e.g. `builtin/finder'
+      ;; or monorepo `../builtin/finder') over an older copy shipped in
+      ;; another package such as `lispm-ui' 0.14.5.
+      (setq load-path (cons bundled-dir (delete bundled-dir load-path)))
+      (when (and (eq feature 'lispm-finder)
+                 (featurep 'lispm-finder)
+                 (not (fboundp 'lispm-finder-choosing-p)))
+        ;; If an older `lispm-finder' (e.g. from `lispm-ui' 0.14.5) was already
+        ;; loaded before `lispm-desktop-deps-ensure', reload the bundled copy so
+        ;; its public accessors are available without clobbering a custom chooser.
+        (let* ((had-chooser (boundp 'lispm-ui-choose-file-function))
+               (saved-chooser (and had-chooser lispm-ui-choose-file-function)))
+          (load (expand-file-name "lispm-finder" bundled-dir) nil t)
+          (when (and had-chooser
+                     (not (eq saved-chooser #'lispm-finder-choose-file)))
+            (setq lispm-ui-choose-file-function saved-chooser)))))
     (when-let* ((monorepo (lispm-desktop-deps--monorepo-dir feature))
                 (existing (lispm-desktop-deps--locate-main feature spec))
                 ((lispm-desktop-deps--clean-elpa-p existing))

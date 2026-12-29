@@ -774,7 +774,7 @@ its conversations and its days."
        (lambda ()
          (insert (if (lispm-desktop-tty-p)
                      ""
-                   (propertize " " 'display (lispm-ui-form--well (lispm-character-avatar character))))
+                   (propertize " " 'display (lispm-desktop-core--ui-form-well (lispm-character-avatar character))))
                  (propertize " " 'display `(space :width (,(lispm-desktop-px 12)))))
          (let ((lines (delq nil (list (propertize title-line 'face '(lispm-ui-title (:height 1.3)))
                                       (lispm-character-description character)

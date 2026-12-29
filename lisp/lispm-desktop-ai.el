@@ -198,6 +198,9 @@ This is one of `lispm-desktop-platinum-buffer-icon-functions'."
                (derived-mode-p 'lispm-welcome-mode 'lispm-desktop-surface-mode
                                'lispm-agents-roster-mode)))))))
 
+(declare-function lispm-finder-directory "lispm-finder" (&optional buffer))
+(declare-function lispm-finder-had-focus-p "lispm-finder" ())
+
 (defun lispm-desktop-agent--default-directory ()
   "Return the default directory for a new session on the desktop."
   (let* ((selected (selected-window))
@@ -205,21 +208,20 @@ This is one of `lispm-desktop-platinum-buffer-icon-functions'."
          (window (if (with-selected-window selected
                        (or (and (bound-and-true-p lispm-agents-work-directory)
                                 (stringp lispm-agents-work-directory))
-                           (and (bound-and-true-p lispm-finder--directory)
-                                (stringp lispm-finder--directory))))
+                           (and (fboundp 'lispm-finder-directory)
+                                (stringp (lispm-finder-directory (current-buffer))))))
                      selected
                    main)))
     (with-selected-window window
       (cond
        ((and (lispm-desktop-agent--splash-buffer-p)
-             (bound-and-true-p lispm-finder--had-focus)
-             (get-buffer " *Finder*")
-             (with-current-buffer " *Finder*"
-               (and (bound-and-true-p lispm-finder--directory)
-                    (stringp lispm-finder--directory)
-                    (file-directory-p lispm-finder--directory))))
-        (with-current-buffer " *Finder*"
-          (file-name-as-directory (expand-file-name lispm-finder--directory))))
+             (fboundp 'lispm-finder-had-focus-p)
+             (lispm-finder-had-focus-p)
+             (fboundp 'lispm-finder-directory)
+             (when-let* ((dir (lispm-finder-directory " *Finder*")))
+               (and (stringp dir) (file-directory-p dir))))
+        (file-name-as-directory
+         (expand-file-name (lispm-finder-directory " *Finder*"))))
        ((and (lispm-desktop-agent--splash-buffer-p)
              (fboundp 'lispm-desktop-apps-frontmost)
              (eq (lispm-desktop-apps-frontmost) 'editor)

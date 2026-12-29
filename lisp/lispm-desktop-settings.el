@@ -99,7 +99,6 @@
 (require 'lispm-desktop-startup)
 (require 'lispm-desktop-loading)
 (require 'lispm-desktop-i18n)
-(require 'lispm-desktop-kernel)
 
 (defvar lispm-desktop-color)
 (defvar lispm-desktop-picture)
@@ -3099,6 +3098,12 @@ one."
   (setq lispm-backend-form-show-function #'lispm-desktop-settings--show-backend-form)
   (add-hook 'lispm-sandbox-change-hook #'lispm-desktop-settings--render)
   (add-hook 'lispm-settings-change-hook #'lispm-desktop-settings--render))
+
+(defun lispm-desktop-settings--open-apps ()
+  "Open the Apps control panel in Settings."
+  (lispm-desktop-settings-show 'apps))
+
+(setq lispm-desktop-app-manager-open-function #'lispm-desktop-settings--open-apps)
 
 (provide 'lispm-desktop-settings)
 ;;; lispm-desktop-settings.el ends here

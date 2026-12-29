@@ -357,9 +357,7 @@ CONFIGURE-WIN configures `(WIN . FRAME)' before display."
              (set-window-parameter win 'header-line-format 'none)
              (pcase-let ((`(,w . ,h) (lispm-desktop-form-window-size buffer)))
                (set-frame-size frame w h t))))))
-    (if (fboundp 'lispm-ui-form-modal-show-default)
-        (lispm-ui-form-modal-show-default buffer)
-      (lispm-ui-form--modal-show-default buffer))))
+    (lispm-desktop-core--ui-form-modal-show-default buffer)))
 
 (defun lispm-desktop-form--finder-modal-show (buffer title width height)
   "Show Finder chooser BUFFER in a floating Platinum modal window of WIDTHxHEIGHT."
@@ -370,9 +368,7 @@ CONFIGURE-WIN configures `(WIN . FRAME)' before display."
                       lispm-desktop-platinum-window-title title
                       lispm-desktop-platinum-window-icon
                       (lispm-desktop-platinum-folder-icon
-                       (if (boundp 'lispm-finder-directory)
-                           lispm-finder-directory
-                         lispm-finder--directory))
+                       (lispm-finder-directory buffer))
                       lispm-desktop-platinum-title-menu-function
                       (if (fboundp 'lispm-finder-path-items)
                           #'lispm-finder-path-items
