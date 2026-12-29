@@ -1,0 +1,268 @@
+;;; lispm-desktop-watchdog-test.el --- Tests for update transaction watchdog -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+;; Unit and integration tests for `lispm-desktop-watchdog' and transactional
+;; rollback in `lispm-desktop-update'.  All repositories and state files live
+;; inside temporary directories.
+
+;;; Code:
+
+(require 'ert)
+(require 'cl-lib)
+(require 'lispm-desktop-watchdog)
+(require 'lispm-desktop-update)
+
+(defun lispm-desktop-watchdog-test--git (dir &rest args)
+  "Run git with ARGS in DIR, signaling on failure."
+  (apply #'lispm-watchdog--git dir args))
+
+(defun lispm-desktop-watchdog-test--init-repo (dir filename content-v1 content-v2)
+  "Create a branch `main' repo in DIR with two commits; return `(V1 . V2)'."
+  (make-directory dir t)
+  (lispm-desktop-watchdog-test--git dir "init" "--quiet" "-b" "main")
+  (lispm-desktop-watchdog-test--git dir "config" "user.name" "Test")
+  (lispm-desktop-watchdog-test--git dir "config" "user.email" "test@example.com")
+  (with-temp-file (expand-file-name filename dir)
+    (insert content-v1))
+  (lispm-desktop-watchdog-test--git dir "add" filename)
+  (lispm-desktop-watchdog-test--git dir "commit" "--quiet" "-m" "v1")
+  (let ((v1 (lispm-desktop-watchdog-test--git dir "rev-parse" "HEAD")))
+    (with-temp-file (expand-file-name filename dir)
+      (insert content-v2))
+    (lispm-desktop-watchdog-test--git dir "add" filename)
+    (lispm-desktop-watchdog-test--git dir "commit" "--quiet" "-m" "v2")
+    (let ((v2 (lispm-desktop-watchdog-test--git dir "rev-parse" "HEAD")))
+      (lispm-desktop-watchdog-test--git dir "reset" "--hard" "--quiet" v1)
+      (cons v1 v2))))
+
+(defmacro lispm-desktop-watchdog-test--with-env (&rest body)
+  "Run BODY with an isolated profile directory and two branch `main' repos.
+Binds ROOT, PROFILE, UI-DIR, DESKTOP-DIR, UI-V1, UI-V2, DT-V1, DT-V2, COMPS."
+  (declare (indent 0))
+  `(let* ((root (file-name-as-directory (make-temp-file "lispm-wd-test-" t)))
+          (profile (file-name-as-directory (expand-file-name "user" root)))
+          (ui-dir (file-name-as-directory (expand-file-name "sys/lispm-ui" root)))
+          (desktop-dir (file-name-as-directory (expand-file-name "sys/lispm-desktop" root)))
+          (ui-revs (lispm-desktop-watchdog-test--init-repo
+                    ui-dir "lispm-ui.el"
+                    ";;; lispm-ui.el --- UI -*- lexical-binding: t; -*-\n;; Version: 0.17.0\n(provide 'lispm-ui)\n"
+                    ";;; lispm-ui.el --- UI -*- lexical-binding: t; -*-\n;; Version: 0.18.0\n(provide 'lispm-ui)\n"))
+          (dt-revs (lispm-desktop-watchdog-test--init-repo
+                    desktop-dir "lispm-desktop.el"
+                    ";;; lispm-desktop.el --- DT -*- lexical-binding: t; -*-\n;; Version: 0.33.0\n(provide 'lispm-desktop)\n"
+                    ";;; lispm-desktop.el --- DT -*- lexical-binding: t; -*-\n;; Version: 0.34.0\n(provide 'lispm-desktop)\n"))
+          (ui-v1 (car ui-revs))
+          (ui-v2 (cdr ui-revs))
+          (dt-v1 (car dt-revs))
+          (dt-v2 (cdr dt-revs))
+          (comps (list (list :name "lispm-ui"
+                             :directory (file-name-as-directory (file-truename ui-dir))
+                             :branch "refs/heads/main"
+                             :from ui-v1
+                             :to ui-v2)
+                       (list :name "lispm-desktop"
+                             :directory (file-name-as-directory (file-truename desktop-dir))
+                             :branch "refs/heads/main"
+                             :from dt-v1
+                             :to dt-v2)))
+          (lispm-watchdog-profile-directory profile)
+          (lispm-watchdog-bootstrap-installed t)
+          (lispm-watchdog-recovery-active nil)
+          (lispm-watchdog--active-token nil)
+          (lispm-watchdog--boot-confirmed nil)
+          (lispm-watchdog--recovery-reason nil)
+          (kill-emacs-hook nil))
+     (make-directory profile t)
+     (unwind-protect
+         (progn ,@body)
+       (delete-directory root t))))
+
+(ert-deftest lispm-desktop-watchdog-test-schema-and-state-machine ()
+  "Pure state transitions enforce schema, eligibility, concurrency, and threshold."
+  (let* ((sha1 (make-string 40 ?a))
+         (sha2 (make-string 40 ?b))
+         (comps (list (list :name "ui" :directory "/tmp/ui/" :branch "refs/heads/main"
+                            :from sha1 :to sha2)))
+         (tx (lispm-watchdog-make-transaction 1 comps 2)))
+    (should (lispm-watchdog-valid-transaction-p tx))
+    (should-not (lispm-watchdog-valid-transaction-p '(:schema 99 :id 1 :state pending)))
+    ;; Eligible boot check excludes batch, daemon, tty, --lispm-hidden, --lispm-recovery.
+    (should (lispm-watchdog-eligible-boot-p :args '("emacs") :noninteractive-p nil :daemon-p nil :window-sys 'ns))
+    (should-not (lispm-watchdog-eligible-boot-p :args '("emacs" "--lispm-hidden") :noninteractive-p nil :daemon-p nil :window-sys 'ns))
+    (should-not (lispm-watchdog-eligible-boot-p :args '("emacs") :noninteractive-p nil :daemon-p nil :window-sys nil))
+    (should-not (lispm-watchdog-eligible-boot-p :args '("emacs") :noninteractive-p nil :daemon-p t :window-sys 'ns))
+    ;; applying -> recover
+    (should (eq (car (lispm-watchdog-next-boot-action tx t 100 "tok1")) 'recover))
+    ;; pending -> boot (attempt 1)
+    (let* ((pending (plist-put (copy-sequence tx) :state 'pending))
+           (d1 (lispm-watchdog-next-boot-action pending t 100 "tok1"))
+           (boot1 (cdr d1)))
+      (should (eq (car d1) 'boot))
+      (should (eq (plist-get boot1 :state) 'booting))
+      (should (eql (plist-get boot1 :attempts) 1))
+      ;; Ineligible launch does not count against attempts.
+      (should (eq (car (lispm-watchdog-next-boot-action boot1 nil 101 "tok2")) 'noop))
+      ;; Concurrent live owner defers without consuming attempt.
+      (should (eq (car (lispm-watchdog-next-boot-action boot1 t 101 "tok2" (lambda (_) t))) 'defer))
+      ;; Dead owner allows attempt 2.
+      (let* ((d2 (lispm-watchdog-next-boot-action boot1 t 101 "tok2" (lambda (_) nil)))
+             (boot2 (cdr d2)))
+        (should (eq (car d2) 'boot))
+        (should (eql (plist-get boot2 :attempts) 2))
+        ;; After 2 abandoned attempts, 3rd boot triggers recover.
+        (let ((d3 (lispm-watchdog-next-boot-action boot2 t 102 "tok3" (lambda (_) nil))))
+          (should (eq (car d3) 'recover))
+          (should (eq (plist-get (cdr d3) :state) 'restoring)))))))
+
+(ert-deftest lispm-desktop-watchdog-test-mid-update-crash-recovery ()
+  "An interrupted `applying' transaction is restored cleanly on next boot."
+  (lispm-desktop-watchdog-test--with-env
+    ;; Persist applying, advance only UI, simulate process kill before Desktop moves.
+    (lispm-watchdog-write-transaction (lispm-watchdog-make-transaction 1 comps) profile)
+    (lispm-desktop-watchdog-test--git ui-dir "merge" "--ff-only" "--quiet" ui-v2)
+    (should (equal (lispm-desktop-watchdog-test--git ui-dir "rev-parse" "HEAD") ui-v2))
+    (should (equal (lispm-desktop-watchdog-test--git desktop-dir "rev-parse" "HEAD") dt-v1))
+    ;; Next boot recovers automatically.
+    (cl-letf (((symbol-function 'lispm-watchdog-eligible-boot-p) (lambda (&rest _) t)))
+      (should (lispm-watchdog-early-init profile)))
+    (should (equal (lispm-desktop-watchdog-test--git ui-dir "rev-parse" "HEAD") ui-v1))
+    (should (equal (lispm-desktop-watchdog-test--git ui-dir "symbolic-ref" "HEAD") "refs/heads/main"))
+    (should (equal (lispm-desktop-watchdog-test--git desktop-dir "rev-parse" "HEAD") dt-v1))
+    (let ((final (lispm-watchdog-read-transaction profile)))
+      (should (eq (plist-get final :state) 'rolled-back)))
+    (should (lispm-watchdog-consume-rollback-notice profile))
+    (should-not (lispm-watchdog-consume-rollback-notice profile))))
+
+(ert-deftest lispm-desktop-watchdog-test-boot-threshold-auto-rollback ()
+  "Two abandoned candidate boots trigger rollback and suppress failed commits."
+  (lispm-desktop-watchdog-test--with-env
+    (lispm-desktop-watchdog-test--git ui-dir "merge" "--ff-only" "--quiet" ui-v2)
+    (lispm-desktop-watchdog-test--git desktop-dir "merge" "--ff-only" "--quiet" dt-v2)
+    (let ((tx (plist-put (lispm-watchdog-make-transaction 2 comps 2) :state 'pending)))
+      (lispm-watchdog-write-transaction tx profile))
+    (cl-letf (((symbol-function 'lispm-watchdog-eligible-boot-p) (lambda (&rest _) t))
+              ((symbol-function 'lispm-watchdog--pid-live-p) (lambda (_) nil)))
+      ;; Attempt 1 crashes before confirmation.
+      (should (lispm-watchdog-early-init profile))
+      (should (eql (plist-get (lispm-watchdog-read-transaction profile) :attempts) 1))
+      ;; Attempt 2 crashes before confirmation.
+      (should (lispm-watchdog-early-init profile))
+      (should (eql (plist-get (lispm-watchdog-read-transaction profile) :attempts) 2))
+      ;; Attempt 3 triggers automatic rollback.
+      (should (lispm-watchdog-early-init profile)))
+    (should (equal (lispm-desktop-watchdog-test--git ui-dir "rev-parse" "HEAD") ui-v1))
+    (should (equal (lispm-desktop-watchdog-test--git desktop-dir "rev-parse" "HEAD") dt-v1))
+    (should (equal (lispm-desktop-watchdog-test--git desktop-dir "symbolic-ref" "HEAD") "refs/heads/main"))
+    (should (eq (plist-get (lispm-watchdog-read-transaction profile) :state) 'rolled-back))
+    (should (lispm-watchdog-target-suppressed-p ui-dir ui-v2 profile))
+    (should (lispm-watchdog-target-suppressed-p desktop-dir dt-v2 profile))))
+
+(ert-deftest lispm-desktop-watchdog-test-explicit-failure-and-confirmation ()
+  "Explicit failure arms rollback; confirmation is explicit and idempotent."
+  (lispm-desktop-watchdog-test--with-env
+    (lispm-desktop-watchdog-test--git ui-dir "merge" "--ff-only" "--quiet" ui-v2)
+    (lispm-desktop-watchdog-test--git desktop-dir "merge" "--ff-only" "--quiet" dt-v2)
+    (lispm-watchdog-write-transaction
+     (plist-put (lispm-watchdog-make-transaction 3 comps 2) :state 'pending) profile)
+    (cl-letf (((symbol-function 'lispm-watchdog-eligible-boot-p) (lambda (&rest _) t)))
+      (should (lispm-watchdog-early-init profile))
+      ;; Explicit core startup failure marks restoring immediately.
+      (lispm-watchdog-report-startup-failure "Desktop setup failed" profile)
+      (should (eq (plist-get (lispm-watchdog-read-transaction profile) :state) 'restoring))
+      ;; Next boot rolls back right away.
+      (should (lispm-watchdog-early-init profile)))
+    (should (equal (lispm-desktop-watchdog-test--git desktop-dir "rev-parse" "HEAD") dt-v1))
+    ;; Now test explicit confirmation path.
+    (lispm-desktop-watchdog-test--git ui-dir "merge" "--ff-only" "--quiet" ui-v2)
+    (lispm-desktop-watchdog-test--git desktop-dir "merge" "--ff-only" "--quiet" dt-v2)
+    (lispm-watchdog-write-transaction
+     (plist-put (lispm-watchdog-make-transaction 4 comps 2) :state 'pending) profile)
+    (cl-letf (((symbol-function 'lispm-watchdog-eligible-boot-p) (lambda (&rest _) t)))
+      (should (lispm-watchdog-early-init profile))
+      (should (lispm-watchdog-confirm-boot profile))
+      ;; Idempotent second call succeeds without error.
+      (should (lispm-watchdog-confirm-boot profile)))
+    (should (eq (plist-get (lispm-watchdog-read-transaction profile) :state) 'confirmed))))
+
+(ert-deftest lispm-desktop-watchdog-test-neutral-exit-does-not-rollback ()
+  "Auth cancellation or deliberate quit releases boot claim without counting."
+  (lispm-desktop-watchdog-test--with-env
+    (lispm-watchdog-write-transaction
+     (plist-put (lispm-watchdog-make-transaction 5 comps 1) :state 'pending) profile)
+    (cl-letf (((symbol-function 'lispm-watchdog-eligible-boot-p) (lambda (&rest _) t)))
+      (should (lispm-watchdog-early-init profile))
+      (should (eql (plist-get (lispm-watchdog-read-transaction profile) :attempts) 1))
+      (lispm-watchdog-report-neutral-exit profile))
+    (let ((tx (lispm-watchdog-read-transaction profile)))
+      (should (eq (plist-get tx :state) 'pending))
+      (should (eql (plist-get tx :attempts) 0)))))
+
+(ert-deftest lispm-desktop-watchdog-test-dirty-checkout-enters-recovery-required ()
+  "A dirty checkout during rollback blocks partial restore and enters recovery."
+  (lispm-desktop-watchdog-test--with-env
+    (lispm-desktop-watchdog-test--git ui-dir "merge" "--ff-only" "--quiet" ui-v2)
+    (lispm-desktop-watchdog-test--git desktop-dir "merge" "--ff-only" "--quiet" dt-v2)
+    ;; Dirty desktop after update.
+    (with-temp-file (expand-file-name "lispm-desktop.el" desktop-dir)
+      (insert ";; uncommitted local edit\n"))
+    (lispm-watchdog-write-transaction
+     (plist-put (lispm-watchdog-make-transaction 6 comps) :state 'restoring) profile)
+    (cl-letf (((symbol-function 'lispm-watchdog-eligible-boot-p) (lambda (&rest _) t)))
+      (should-not (lispm-watchdog-early-init profile)))
+    (should lispm-watchdog-recovery-active)
+    ;; UI must NOT have been partially rolled back!
+    (should (equal (lispm-desktop-watchdog-test--git ui-dir "rev-parse" "HEAD") ui-v2))
+    (should (equal (lispm-desktop-watchdog-test--git desktop-dir "rev-parse" "HEAD") dt-v2))
+    (should (eq (plist-get (lispm-watchdog-read-transaction profile) :state) 'recovery-required))))
+
+(ert-deftest lispm-desktop-watchdog-test-elc-invalidation-preserves-tracked ()
+  "Owned untracked `.elc' files are removed while tracked `.elc' and other files remain."
+  (lispm-desktop-watchdog-test--with-env
+    (let ((tracked-elc (expand-file-name "tracked.elc" ui-dir))
+          (owned-elc (expand-file-name "lispm-ui.elc" ui-dir))
+          (orphan-elc (expand-file-name "orphan.elc" ui-dir))
+          (other-file (expand-file-name "notes.txt" ui-dir)))
+      (with-temp-file tracked-elc (insert "tracked"))
+      (lispm-desktop-watchdog-test--git ui-dir "add" "tracked.elc")
+      (lispm-desktop-watchdog-test--git ui-dir "commit" "--quiet" "-m" "tracked elc")
+      (with-temp-file owned-elc (insert "generated"))
+      (with-temp-file orphan-elc (insert "orphan"))
+      (with-temp-file other-file (insert "notes"))
+      (should (equal (lispm-watchdog-invalidate-owned-elc ui-dir) '("lispm-ui.elc")))
+      (should-not (file-exists-p owned-elc))
+      (should (file-exists-p tracked-elc))
+      (should (file-exists-p orphan-elc))
+      (should (file-exists-p other-file)))))
+
+(ert-deftest lispm-desktop-watchdog-test-update-install-rollback-and-suppression ()
+  "Mid-install failure rolls back earlier components and suppresses auto-reinstall."
+  (lispm-desktop-watchdog-test--with-env
+    (let* ((lispm-desktop-directory desktop-dir)
+           (lispm-desktop-update-file (expand-file-name "lispm-update.eld" profile))
+           (lispm-desktop-update--log nil)
+           (lispm-desktop-update--requested nil)
+           (updates (list (list :name "UI" :directory ui-dir :from ui-v1 :to ui-v2 :state 'update)
+                          (list :name "Desktop" :directory desktop-dir :from dt-v1 :to dt-v2 :state 'update)))
+           (lispm-desktop-update--results updates)
+           (orig-install (symbol-function 'lispm-desktop-update--install-checkout)))
+      (cl-letf (((symbol-function 'lispm-desktop-update-check-dependencies) (lambda (&rest _) t))
+                ((symbol-function 'lispm-desktop-update--install-checkout)
+                 (lambda (u)
+                   (if (equal (plist-get u :directory) desktop-dir)
+                       nil
+                     (funcall orig-install u)))))
+        ;; UI advances, Desktop fails -> UI must be rolled back to ui-v1.
+        (should-not (lispm-desktop-update-install updates)))
+      (should (equal (lispm-desktop-watchdog-test--git ui-dir "rev-parse" "HEAD") ui-v1))
+      (should (equal (lispm-desktop-watchdog-test--git desktop-dir "rev-parse" "HEAD") dt-v1))
+      (should (null lispm-desktop-update--log))
+      ;; Rolled-back commits are suppressed from automatic updates...
+      (should (null (lispm-desktop-update-updates)))
+      ;; ...but explicit user request still sees them.
+      (let ((lispm-desktop-update--requested t))
+        (should (= (length (lispm-desktop-update-updates)) 2))))))
+
+(provide 'lispm-desktop-watchdog-test)
+;;; lispm-desktop-watchdog-test.el ends here

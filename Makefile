@@ -40,6 +40,7 @@ test:
 	  -l test/lispm-desktop-store-defaults-test.el \
 	  -l test/lispm-desktop-store-dependency-test.el \
 	  -l test/lispm-desktop-update-safety-test.el \
+	  -l test/lispm-desktop-watchdog-test.el \
 	  -l test/lispm-desktop-app-manager-test.el \
 	  -l test/lispm-desktop-auth-test.el \
 	  -l test/lispm-desktop-documents-test.el \

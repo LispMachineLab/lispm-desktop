@@ -237,6 +237,17 @@ function Write-Utf8Lf {
     [System.IO.File]::WriteAllText($Path, $lf, $utf8NoBom)
 }
 
+function Install-BootWatchdog {
+    $src = Join-Path $script:SysDir 'lispm-desktop\lisp\lispm-desktop-watchdog.el'
+    if (-not (Test-Path -LiteralPath $src)) {
+        return
+    }
+    $dest = Join-Path $script:UserDir 'lispm-watchdog.el'
+    $tmp = Join-Path $script:UserDir ('.watchdog.' + [System.Guid]::NewGuid().ToString('N'))
+    Copy-Item -LiteralPath $src -Destination $tmp -Force
+    Move-Item -LiteralPath $tmp -Destination $dest -Force
+}
+
 function Write-UserShim {
     param(
         [string]$ShimFile,
@@ -251,17 +262,44 @@ function Write-UserShim {
         }
     }
     $baseName = Split-Path -Leaf $ShimFile
-    $content = @"
+    if ($baseName -eq 'early-init.el') {
+        $content = @"
+;;; $baseName --- $ShimTitle -*- lexical-binding: t; -*-
+$managedMarker -- put your own configuration in personal.el.
+(let* ((profile (file-name-directory (or load-file-name buffer-file-name)))
+       (watchdog (expand-file-name "lispm-watchdog.el" profile)))
+  (when (file-readable-p watchdog)
+    (load watchdog nil 'nomessage)
+    (when (fboundp 'lispm-watchdog-early-init)
+      (lispm-watchdog-early-init profile)))
+  (unless (bound-and-true-p lispm-watchdog-recovery-active)
+    (load (expand-file-name "$ShimTarget" profile) nil 'nomessage)))
+"@ + "`n"
+    } elseif ($baseName -eq 'init.el') {
+        $content = @"
+;;; $baseName --- $ShimTitle -*- lexical-binding: t; -*-
+$managedMarker -- put your own configuration in personal.el.
+(if (bound-and-true-p lispm-watchdog-recovery-active)
+    (when (fboundp 'lispm-watchdog-enter-recovery-mode)
+      (lispm-watchdog-enter-recovery-mode))
+  (load (expand-file-name "$ShimTarget"
+                          (file-name-directory (or load-file-name buffer-file-name)))
+        nil 'nomessage))
+"@ + "`n"
+    } else {
+        $content = @"
 ;;; $baseName --- $ShimTitle -*- lexical-binding: t; -*-
 $managedMarker -- put your own configuration in personal.el.
 (load (expand-file-name "$ShimTarget"
                         (file-name-directory (or load-file-name buffer-file-name)))
       nil 'nomessage)
 "@ + "`n"
+    }
     Write-Utf8Lf -Path $ShimFile -Content $content
 }
 
 function Prepare-UserDir {
+    Install-BootWatchdog
     Write-UserShim -ShimFile (Join-Path $script:UserDir 'early-init.el') `
                    -ShimTarget '../sys/lispm-desktop/early-init.el' `
                    -ShimTitle 'LispM user profile early-init'

@@ -473,6 +473,16 @@ are set up as there; then the first frame becomes the terminal, see
       (server-start))
     (run-hooks 'window-setup-hook)))
 
+(defun lispm-desktop--confirm-watchdog-boot ()
+  "Confirm the pending update transaction once Desktop activation succeeds."
+  (remove-hook 'lispm-desktop-activate-hook #'lispm-desktop--confirm-watchdog-boot)
+  (when (fboundp 'lispm-watchdog-confirm-boot)
+    (lispm-watchdog-confirm-boot))
+  (when (fboundp 'lispm-watchdog-consume-rollback-notice)
+    (when-let* ((notice (lispm-watchdog-consume-rollback-notice)))
+      (message "LispM rolled back the previous update: %s"
+               (or (plist-get notice :reason) "startup failed")))))
+
 (defun lispm-desktop-setup ()
   "Set Emacs up as lispm-desktop: as the desktop, or as LispM's terminal
 when LispM starts as that, see `lispm-desktop-start-as'."
@@ -516,13 +526,21 @@ when LispM starts as that, see `lispm-desktop-start-as'."
       (lispm-desktop-assistant-close))
     (cond
      (locked
+      (when (fboundp 'lispm-watchdog-report-neutral-exit)
+        (lispm-watchdog-report-neutral-exit))
       (require 'lispm-desktop-installer-screen)
       (lispm-desktop-installer-screen-locked
        #'lispm-desktop--retry-setup
        #'lispm-desktop-auth-reset-store))
      (failure
+      (when (fboundp 'lispm-watchdog-report-startup-failure)
+        (lispm-watchdog-report-startup-failure failure))
       (require 'lispm-desktop-installer-screen)
-      (lispm-desktop-installer-screen-fail failure)))
+      (lispm-desktop-installer-screen-fail failure))
+     (completed
+      (when (and (not (eq as 'terminal))
+                 (fboundp 'lispm-watchdog-confirm-boot))
+        (add-hook 'lispm-desktop-activate-hook #'lispm-desktop--confirm-watchdog-boot 90))))
     completed))
 
 
