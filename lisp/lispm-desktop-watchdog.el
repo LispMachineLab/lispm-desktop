@@ -979,5 +979,8 @@ Used when authentication is cancelled or the user quits intentionally."
       (special-mode))
     (switch-to-buffer buf)))
 
-(provide 'lispm-desktop-watchdog)
+(if (and load-file-name
+         (equal (file-name-nondirectory load-file-name) "lispm-watchdog.el"))
+    (provide 'lispm-watchdog-bootstrap)
+  (provide 'lispm-desktop-watchdog))
 ;;; lispm-desktop-watchdog.el ends here

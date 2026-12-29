@@ -889,17 +889,23 @@ Returns non-nil when every update in ORDERED succeeded."
 
 (defun lispm-desktop-update--install-transactional (ordered desktops updates)
   "Install ORDERED Git checkouts under the installation transaction lock.
-Returns the list of installed updates, or nil if preflight or install fails."
-  (let ((profile (lispm-watchdog-profile-directory))
-        (tx nil)
-        (tx-armed nil)
-        (completed nil)
-        (installed nil))
+When a compatible independent boot watchdog is installed, persist the
+durable `applying'/`pending' journal to disk.  Otherwise, perform
+in-process `unwind-protect' rollback without writing an unrecoverable
+journal file for legacy or custom shims."
+  (let* ((profile (lispm-watchdog-profile-directory))
+         (durable (lispm-watchdog-bootstrap-ready-p
+                   lispm-desktop-update-required-watchdog-version))
+         (tx nil)
+         (tx-armed nil)
+         (completed nil)
+         (installed nil))
     (lispm-watchdog-with-lock profile
-      (when-let* ((prev (lispm-watchdog-read-transaction profile)))
-        (when (lispm-watchdog-unresolved-state-p (plist-get prev :state))
-          (error "Unresolved update transaction #%s (%s); resolve it before updating"
-                 (plist-get prev :id) (plist-get prev :state))))
+      (when durable
+        (when-let* ((prev (lispm-watchdog-read-transaction profile)))
+          (when (lispm-watchdog-unresolved-state-p (plist-get prev :state))
+            (error "Unresolved update transaction #%s (%s); resolve it before updating"
+                   (plist-get prev :id) (plist-get prev :state)))))
       (dolist (update updates)
         (lispm-desktop-store-checkout-preflight
          (plist-get update :directory) (plist-get update :to) (plist-get update :from)))
@@ -907,31 +913,32 @@ Returns the list of installed updates, or nil if preflight or install fails."
         (lispm-desktop-update-check-dependencies
          (plist-get desktop :directory) (plist-get desktop :to) updates))
       (let ((components (mapcar #'lispm-desktop-update--tx-component ordered)))
-        (when (and (lispm-watchdog-bootstrap-ready-p
-                    lispm-desktop-update-required-watchdog-version)
+        (when (and durable
                    (seq-some (lambda (comp) (null (plist-get comp :branch))) components))
           (error "Managed rollback requires all checkouts to be on a named branch"))
         (setq tx (lispm-watchdog-make-transaction
                   (lispm-desktop-update--next-tx-id) components))
-        (lispm-watchdog-write-transaction tx profile)
+        (when durable
+          (lispm-watchdog-write-transaction tx profile))
         (setq tx-armed t))
       (unwind-protect
           (setq completed
                 (lispm-desktop-update--install-ordered
                  ordered desktops (lambda (update) (push update installed))))
         (when (and tx-armed (not completed))
-          (lispm-watchdog--execute-recovery
-           (lispm-watchdog--plist-put-copy tx :reason "Software Update failed mid-transaction")
-           profile)
+          (if durable
+              (lispm-watchdog--execute-recovery
+               (lispm-watchdog--plist-put-copy tx :reason "Software Update failed mid-transaction")
+               profile)
+            (let ((comps (plist-get tx :components)))
+              (unless (lispm-watchdog--all-at-origin-p comps profile)
+                (ignore-errors (lispm-watchdog-rollback-components comps profile)))))
           (setq installed nil)))
       (when (and tx-armed completed)
-        (lispm-watchdog-write-transaction
-         (lispm-watchdog--plist-put-copy
-          tx :state (if (lispm-watchdog-bootstrap-ready-p
-                         lispm-desktop-update-required-watchdog-version)
-                        'pending
-                      'confirmed))
-         profile)
+        (when durable
+          (lispm-watchdog-write-transaction
+           (lispm-watchdog--plist-put-copy tx :state 'pending)
+           profile))
         (lispm-watchdog-unsuppress-components (plist-get tx :components) profile)))
     (nreverse installed)))
 

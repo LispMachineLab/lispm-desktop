@@ -392,6 +392,45 @@ Binds ROOT, PROFILE, UI-DIR, DESKTOP-DIR, UI-V1, UI-V2, DT-V1, DT-V2, COMPS."
           (should (lispm-watchdog-unresolved-state-p 'pending)))
       (delete-directory isolated t))))
 
+(ert-deftest lispm-desktop-watchdog-test-legacy-shim-no-durable-journal ()
+  "Without a compatible bootstrap, mid-update failure rolls back without leaving a journal."
+  (lispm-desktop-watchdog-test--with-env
+    (let* ((lispm-watchdog-bootstrap-installed nil)
+           (lispm-watchdog-bootstrap-installed-version nil)
+           (lispm-desktop-directory desktop-dir)
+           (lispm-desktop-update-file (expand-file-name "lispm-update.eld" profile))
+           (lispm-desktop-update--log nil)
+           (updates (list (list :name "UI" :directory ui-dir :from ui-v1 :to ui-v2 :state 'update)
+                          (list :name "Desktop" :directory desktop-dir :from dt-v1 :to dt-v2 :state 'update)))
+           (orig-install (symbol-function 'lispm-desktop-update--install-checkout)))
+      (cl-letf (((symbol-function 'lispm-desktop-update-check-dependencies) (lambda (&rest _) t))
+                ((symbol-function 'lispm-desktop-update--install-checkout)
+                 (lambda (u)
+                   (if (equal (plist-get u :directory) desktop-dir)
+                       nil
+                     (funcall orig-install u)))))
+        (should-not (lispm-desktop-update-install updates)))
+      ;; UI was rolled back in-process, and no durable journal was left on disk.
+      (should (equal (lispm-desktop-watchdog-test--git ui-dir "rev-parse" "HEAD") ui-v1))
+      (should-not (file-exists-p (lispm-watchdog-transaction-file profile))))))
+
+(ert-deftest lispm-desktop-watchdog-test-bootstrap-copy-does-not-shadow-feature ()
+  "Loading `$USER_DIR/lispm-watchdog.el' provides `lispm-watchdog-bootstrap' only."
+  (let* ((tmp (file-name-as-directory (make-temp-file "lispm-wd-copy-" t)))
+         (copy (expand-file-name "lispm-watchdog.el" tmp))
+         (src (locate-library "lispm-desktop-watchdog.el")))
+    (should src)
+    (unwind-protect
+        (progn
+          (copy-file src copy t)
+          (dlet ((features (remq 'lispm-desktop-watchdog
+                                 (remq 'lispm-watchdog-bootstrap (copy-sequence features)))))
+            (should-not (featurep 'lispm-desktop-watchdog))
+            (load copy nil 'nomessage)
+            (should (featurep 'lispm-watchdog-bootstrap))
+            (should-not (featurep 'lispm-desktop-watchdog))))
+      (delete-directory tmp t))))
+
 (ert-deftest lispm-desktop-watchdog-test-update-install-rollback-and-suppression ()
   "Mid-install failure rolls back earlier components and suppresses auto-reinstall."
   (lispm-desktop-watchdog-test--with-env
