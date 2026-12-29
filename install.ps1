@@ -273,7 +273,13 @@ $managedMarker -- put your own configuration in personal.el.
     (when (fboundp 'lispm-watchdog-early-init)
       (lispm-watchdog-early-init profile)))
   (unless (bound-and-true-p lispm-watchdog-recovery-active)
-    (load (expand-file-name "$ShimTarget" profile) nil 'nomessage)))
+    (condition-case err
+        (load (expand-file-name "$ShimTarget" profile) nil 'nomessage)
+      (error
+       (when (fboundp 'lispm-watchdog-report-startup-failure)
+         (lispm-watchdog-report-startup-failure (error-message-string err) profile))
+       (setq lispm-watchdog-recovery-active t
+             lispm-watchdog--recovery-reason (error-message-string err))))))
 "@ + "`n"
     } elseif ($baseName -eq 'init.el') {
         $content = @"
@@ -534,6 +540,7 @@ function Main {
     Assert-NotRunning
     Prepare-UserDir
     Fetch-Projects
+    Install-BootWatchdog
     Install-Packages
     Fetch-Terminals
     Install-Launcher

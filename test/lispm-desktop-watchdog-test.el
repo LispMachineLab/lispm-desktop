@@ -69,6 +69,8 @@ Binds ROOT, PROFILE, UI-DIR, DESKTOP-DIR, UI-V1, UI-V2, DT-V1, DT-V2, COMPS."
                              :to dt-v2)))
           (lispm-watchdog-profile-directory profile)
           (lispm-watchdog-bootstrap-installed t)
+          (lispm-watchdog-bootstrap-installed-version lispm-watchdog-bootstrap-version)
+          (lispm-watchdog-managed-roots nil)
           (lispm-watchdog-recovery-active nil)
           (lispm-watchdog--active-token nil)
           (lispm-watchdog--boot-confirmed nil)
@@ -218,23 +220,93 @@ Binds ROOT, PROFILE, UI-DIR, DESKTOP-DIR, UI-V1, UI-V2, DT-V1, DT-V2, COMPS."
     (should (eq (plist-get (lispm-watchdog-read-transaction profile) :state) 'recovery-required))))
 
 (ert-deftest lispm-desktop-watchdog-test-elc-invalidation-preserves-tracked ()
-  "Owned untracked `.elc' files are removed while tracked `.elc' and other files remain."
+  "Owned untracked `.elc' files from Git trees are removed; user files remain."
   (lispm-desktop-watchdog-test--with-env
     (let ((tracked-elc (expand-file-name "tracked.elc" ui-dir))
           (owned-elc (expand-file-name "lispm-ui.elc" ui-dir))
+          (user-el (expand-file-name "user-local.el" ui-dir))
+          (user-elc (expand-file-name "user-local.elc" ui-dir))
           (orphan-elc (expand-file-name "orphan.elc" ui-dir))
           (other-file (expand-file-name "notes.txt" ui-dir)))
       (with-temp-file tracked-elc (insert "tracked"))
       (lispm-desktop-watchdog-test--git ui-dir "add" "tracked.elc")
       (lispm-desktop-watchdog-test--git ui-dir "commit" "--quiet" "-m" "tracked elc")
       (with-temp-file owned-elc (insert "generated"))
+      ;; User-owned untracked .el/.elc pair must NOT be deleted.
+      (with-temp-file user-el (insert "(provide 'user-local)\n"))
+      (with-temp-file user-elc (insert "user compiled"))
       (with-temp-file orphan-elc (insert "orphan"))
       (with-temp-file other-file (insert "notes"))
-      (should (equal (lispm-watchdog-invalidate-owned-elc ui-dir) '("lispm-ui.elc")))
+      (should (equal (lispm-watchdog-invalidate-owned-elc ui-dir (list ui-v1 ui-v2))
+                     '("lispm-ui.elc")))
       (should-not (file-exists-p owned-elc))
       (should (file-exists-p tracked-elc))
+      (should (file-exists-p user-el))
+      (should (file-exists-p user-elc))
       (should (file-exists-p orphan-elc))
       (should (file-exists-p other-file)))))
+
+(ert-deftest lispm-desktop-watchdog-test-lock-ownership-and-unresolved-tx ()
+  "Live lock is not evicted by age; release checks token; unresolved tx blocks update."
+  (lispm-desktop-watchdog-test--with-env
+    (let ((h1 (lispm-watchdog--acquire-lock profile)))
+      ;; Second acquisition fails while PID is live.
+      (should-error (lispm-watchdog--acquire-lock profile) :type 'lispm-watchdog-lock-error)
+      ;; Releasing with a wrong token does not delete the active lock.
+      (lispm-watchdog--release-lock (cons (car h1) "wrong-token"))
+      (should (file-directory-p (car h1)))
+      ;; Releasing with the real token removes the lock.
+      (lispm-watchdog--release-lock h1)
+      (should-not (file-directory-p (car h1))))
+    ;; Unresolved `applying' transaction blocks a new install.
+    (lispm-watchdog-write-transaction (lispm-watchdog-make-transaction 10 comps) profile)
+    (let ((lispm-desktop-directory desktop-dir)
+          (updates (list (list :name "UI" :directory ui-dir :from ui-v1 :to ui-v2 :state 'update))))
+      (cl-letf (((symbol-function 'lispm-desktop-update-check-dependencies) (lambda (&rest _) t)))
+        (should-not (lispm-desktop-update-install updates)))
+      (should (equal (lispm-desktop-watchdog-test--git ui-dir "rev-parse" "HEAD") ui-v1)))))
+
+(ert-deftest lispm-desktop-watchdog-test-path-validation-and-per-component-unsuppress ()
+  "Preflight rejects unmanaged/subdir paths; unsuppression is per-component."
+  (lispm-desktop-watchdog-test--with-env
+    ;; Outside managed root is rejected.
+    (let* ((outside (file-name-as-directory (expand-file-name "other/repo" root)))
+           (revs (lispm-desktop-watchdog-test--init-repo outside "x.el" "a\n" "b\n"))
+           (bad-comp (list :name "other"
+                           :directory (file-name-as-directory (file-truename outside))
+                           :branch "refs/heads/main"
+                           :from (car revs)
+                           :to (cdr revs))))
+      (should-error (lispm-watchdog--preflight-component bad-comp profile)
+                    :type 'lispm-watchdog-preflight-error))
+    ;; Subdirectory inside a repo is rejected (must equal repo root).
+    (let* ((sub (file-name-as-directory (expand-file-name "sub" ui-dir)))
+           (sub-comp (list :name "ui-sub" :directory sub :branch "refs/heads/main"
+                           :from ui-v1 :to ui-v2)))
+      (make-directory sub t)
+      (should-error (lispm-watchdog--preflight-component sub-comp profile)
+                    :type 'lispm-watchdog-preflight-error))
+    ;; Per-component unsuppression keeps unrelated component suppressed.
+    (lispm-watchdog-suppress-components comps profile)
+    (should (lispm-watchdog-target-suppressed-p ui-dir ui-v2 profile))
+    (should (lispm-watchdog-target-suppressed-p desktop-dir dt-v2 profile))
+    (lispm-watchdog-unsuppress-components (list (car comps)) profile)
+    (should-not (lispm-watchdog-target-suppressed-p ui-dir ui-v2 profile))
+    (should (lispm-watchdog-target-suppressed-p desktop-dir dt-v2 profile))
+    ;; Empty suppression fast path works even when system-type is simulated windows-nt.
+    (lispm-watchdog-clear-suppressed profile)
+    (let ((system-type 'windows-nt))
+      (should-not (lispm-watchdog-target-suppressed-p ui-dir ui-v2 profile)))))
+
+(ert-deftest lispm-desktop-watchdog-test-linux-app-update-remains-transactional ()
+  "Updates carrying :app remain transactional when installer handoff is not needed."
+  (lispm-desktop-watchdog-test--with-env
+    (let ((updates (list (list :name "Desktop" :directory desktop-dir
+                               :from dt-v1 :to dt-v2 :app t))))
+      (cl-letf (((symbol-function 'lispm-desktop-update-needs-installer-p) (lambda (&rest _) nil)))
+        (should (lispm-desktop-update--tx-eligible-p updates)))
+      (cl-letf (((symbol-function 'lispm-desktop-update-needs-installer-p) (lambda (&rest _) t)))
+        (should-not (lispm-desktop-update--tx-eligible-p updates))))))
 
 (ert-deftest lispm-desktop-watchdog-test-update-install-rollback-and-suppression ()
   "Mid-install failure rolls back earlier components and suppresses auto-reinstall."
