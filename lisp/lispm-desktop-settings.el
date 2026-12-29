@@ -147,6 +147,8 @@
 (defvar lispm-compact-threshold)
 (defvar lispm-compact-save-memory)
 (defvar lispm-git)
+(defvar lispm-prolog-enabled)
+(defvar lispm-settings-variables)
 (defvar lispm-default-role)
 (defvar lispm-backends)
 (defvar lispm-compact-idle)
@@ -1203,6 +1205,14 @@ consolidates itself (with a LispM Agent that does), and Show Memory…."
      (lispm-desktop-tr "Keep a history in git") lispm-git
      (lambda () (lispm-settings-set 'lispm-git (not lispm-git) t))
      (lispm-desktop-tr "each change a commit"))
+    (when (and (boundp 'lispm-prolog-enabled)
+               (boundp 'lispm-settings-variables)
+               (memq 'lispm-prolog-enabled lispm-settings-variables))
+      (lispm-desktop-settings--check-box
+       (lispm-desktop-tr "Embedded Prolog queries") lispm-prolog-enabled
+       (lambda () (lispm-settings-set 'lispm-prolog-enabled (not lispm-prolog-enabled) t)))
+      (lispm-desktop-settings--paragraph
+       (lispm-desktop-tr "Enable relational Org-mode queries via the embedded Prolog engine (experimental, off by default).")))
     (when (fboundp 'lispm-set-memory-size)
       (lispm-desktop-settings--lispm-memory-budget))
     (insert "\n" (lispm-desktop-settings--indent))

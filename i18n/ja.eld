@@ -1685,4 +1685,6 @@ Rust のパッケージマネージャ Cargo が
   ("Finishing pending work…" . "保留中の処理を完了しています…")
   ("following lispm-kernel default" . "lispm-kernel の既定値に従う")
   ("Follow lispm-kernel Default" . "lispm-kernel の既定値に従う")
-  ("Stop overriding lispm-kernel-experimental-plan" . "lispm-kernel-experimental-plan の上書きを解除する")))
+  ("Stop overriding lispm-kernel-experimental-plan" . "lispm-kernel-experimental-plan の上書きを解除する")
+  ("Embedded Prolog queries" . "組み込み Prolog クエリ")
+  ("Enable relational Org-mode queries via the embedded Prolog engine (experimental, off by default)." . "組み込み Prolog エンジンによる Org-mode の関係クエリを有効にします（実験的、既定ではオフ）。")))
