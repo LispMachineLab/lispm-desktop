@@ -54,6 +54,94 @@
 
 (defvar native-comp-async-report-warnings-errors)
 (defvar native-comp-async-jobs-number)
+(defvar package-user-dir)
+(declare-function startup-redirect-eln-cache "startup" (cache-directory))
+
+(defun lispm-desktop-early--default-state-directory ()
+  "Return the default isolated runtime state directory for a git checkout."
+  (file-name-as-directory
+   (cond
+    ((eq system-type 'darwin)
+     (expand-file-name "Library/Application Support/LispM/dev-profile/" "~"))
+    ((eq system-type 'windows-nt)
+     (expand-file-name "LispM/dev-profile/"
+                       (let ((local (getenv "LOCALAPPDATA")))
+                         (if (and (stringp local) (> (length local) 0))
+                             local
+                           "~"))))
+    (t
+     (expand-file-name "lispm-desktop/"
+                       (let ((xdg (getenv "XDG_STATE_HOME")))
+                         (if (and (stringp xdg) (> (length xdg) 0))
+                             xdg
+                           (expand-file-name ".local/state" "~"))))))))
+
+(defun lispm-desktop-early--checkout-has-state-p (directory)
+  "Return non-nil when DIRECTORY already holds legacy in-place runtime state."
+  (or (file-directory-p (expand-file-name "elpa" directory))
+      (file-exists-p (expand-file-name "custom.el" directory))
+      (file-exists-p (expand-file-name "personal.el" directory))))
+
+(defun lispm-desktop-early-resolve-state-directory (&optional checkout-dir)
+  "Return the isolated state directory for `user-emacs-directory', or nil.
+Honors `LISPM_STATE_DIR' unconditionally.  When unset and `LISPM_INPLACE_STATE'
+is not enabled, redirects a clean git checkout at CHECKOUT-DIR (no existing
+`elpa/', `custom.el', or `personal.el') to a dedicated state directory so
+runtime caches and data do not pollute the git working tree."
+  (let ((explicit (getenv "LISPM_STATE_DIR"))
+        (inplace (getenv "LISPM_INPLACE_STATE")))
+    (cond
+     ((and (stringp explicit) (> (length explicit) 0))
+      (file-name-as-directory (expand-file-name explicit)))
+     ((and (stringp inplace) (> (length inplace) 0) (not (string= inplace "0")))
+      nil)
+     ((and checkout-dir
+           (stringp user-emacs-directory)
+           (file-exists-p checkout-dir)
+           (file-exists-p user-emacs-directory)
+           (file-equal-p user-emacs-directory checkout-dir)
+           (file-exists-p (expand-file-name ".git" checkout-dir))
+           (not (lispm-desktop-early--checkout-has-state-p checkout-dir)))
+      (lispm-desktop-early--default-state-directory)))))
+
+(defvar lispm-desktop-early--init-directory nil
+  "Original init directory recorded before `user-emacs-directory' was redirected.")
+
+(defun lispm-desktop-early-init-directory ()
+  "Return the Emacs init directory containing `init.el'.
+Returns the original init directory when `user-emacs-directory' was redirected
+to an isolated state directory, otherwise `user-emacs-directory'."
+  (or lispm-desktop-early--init-directory user-emacs-directory))
+
+(defun lispm-desktop-early-isolate-state-directory (&optional checkout-dir)
+  "Redirect `user-emacs-directory', `package-user-dir', and `eln-cache' when
+`lispm-desktop-early-resolve-state-directory' returns a state directory."
+  (let ((target (lispm-desktop-early-resolve-state-directory checkout-dir)))
+    (when target
+      (unless lispm-desktop-early--init-directory
+        (let ((orig (or (and (boundp 'startup-init-directory)
+                             (stringp startup-init-directory)
+                             startup-init-directory)
+                        user-emacs-directory)))
+          (when (stringp orig)
+            (setq lispm-desktop-early--init-directory
+                  (file-name-as-directory (expand-file-name orig))))))
+      (make-directory target t)
+      (setq user-emacs-directory target
+            package-user-dir (expand-file-name "elpa" target))
+      (when (and (featurep 'native-compile)
+                 (boundp 'native-comp-eln-load-path)
+                 (fboundp 'startup-redirect-eln-cache))
+        (startup-redirect-eln-cache (expand-file-name "eln-cache" target))))
+    target))
+
+;; Isolate runtime state away from a clean git checkout before native-comp and
+;; package.el initialize their caches under `user-emacs-directory'.
+(unless noninteractive
+  (when-let* ((here (and (or load-file-name buffer-file-name)
+                         (file-name-directory (or load-file-name buffer-file-name))))
+              (checkout (file-name-directory (directory-file-name here))))
+    (lispm-desktop-early-isolate-state-directory checkout)))
 
 ;; Log asynchronous native-compilation warnings from third-party packages to
 ;; *Warnings* without popping up its window, and cap background compilation

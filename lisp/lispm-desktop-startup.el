@@ -156,12 +156,21 @@ or nil when it runs in none."
         (when (re-search-forward "<key>CFBundleIdentifier</key>[ \t\n]*<string>\\([^<]+\\)</string>" nil t)
           (match-string 1))))))
 
+(declare-function lispm-desktop-early-init-directory "lispm-desktop-early" ())
+
+(defun lispm-desktop-startup--init-directory ()
+  "Return the init directory for launching this LispM."
+  (expand-file-name
+   (if (fboundp 'lispm-desktop-early-init-directory)
+       (lispm-desktop-early-init-directory)
+     user-emacs-directory)))
+
 (defun lispm-desktop-startup-login-command ()
   "Return the command that opens this LispM, as a list of strings: its
 application through open(1), where it runs in one, else its Emacs; with
 its init directory either way, so that the same configuration opens.
 LispM.app's own program passes one too, the same, and the last counts."
-  (let ((init (concat "--init-directory=" (expand-file-name user-emacs-directory)))
+  (let ((init (concat "--init-directory=" (lispm-desktop-startup--init-directory)))
         (app (lispm-desktop-startup--bundle)))
     (if app
         (list "/usr/bin/open" "-a" app "--args" init)
@@ -241,7 +250,7 @@ directory."
   (lispm-desktop-tr "%s with %s"
                     (abbreviate-file-name (or (lispm-desktop-startup--bundle)
                                               (expand-file-name invocation-name invocation-directory)))
-                    (abbreviate-file-name (expand-file-name user-emacs-directory))))
+                    (abbreviate-file-name (lispm-desktop-startup--init-directory))))
 
 (defun lispm-desktop-open-at-login (open)
   "Have the computer open LispM when you log in, when OPEN, else not.

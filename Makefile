@@ -46,6 +46,7 @@ test:
 	  -l test/lispm-desktop-preview-test.el \
 	  -l test/lispm-desktop-bundles-test.el \
 	  -l test/lispm-desktop-split-compat-test.el \
+	  -l test/lispm-desktop-early-test.el \
 	  -l test/lispm-desktop-agent-optional-test.el \
 	  -l test/lispm-desktop-boundaries-test.el \
 	  -f ert-run-tests-batch-and-exit
