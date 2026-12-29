@@ -1,4 +1,4 @@
-;;; lispm-desktop-watchdog.el --- Crash-recoverable update transactions and boot watchdog -*- lexical-binding: t; -*-
+;;; lispm-desktop-watchdog.el --- Pluggable update transaction engine and boot watchdog -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026  Ryan.K
 
@@ -23,15 +23,24 @@
 
 ;;; Commentary:
 
-;; Independent, built-in-only transaction journal and boot watchdog for
-;; installer-managed LispM Git checkouts.  Installed into `$USER_DIR' as
-;; `lispm-watchdog.el' and loaded from `$USER_DIR/early-init.el' before
-;; `lispm-desktop/early-init.el' so recovery still works if an update
-;; breaks Desktop's early initialization.
+;; Independent, built-in-only transaction journal, pluggable rollback backend
+;; protocol, and boot watchdog for LispM Software Update.
 ;;
-;; Formal state machine persisted at `$USER_DIR/lispm-transaction.eld':
-;;   applying -> pending -> booting -> confirmed
-;;   applying | booting | restoring -> restoring -> rolled-back | recovery-required
+;; Architecture:
+;;   1. Backend-agnostic transaction kernel & boot watchdog:
+;;      - Durable journal at `$USER_DIR/lispm-transaction.eld'
+;;      - Atomic lock directory with token-verified ownership and atomic
+;;        stale-lock reclamation
+;;      - State machine:
+;;          applying -> pending -> booting -> confirmed
+;;          applying | booting | restoring -> restoring
+;;            -> rolled-back | recovery-required
+;;      - Suppressed failed targets (anti-loop) and standalone recovery UI
+;;   2. Pluggable backend protocol (`lispm-watchdog-backend'):
+;;      - Backends register under a symbol (e.g. `git-branch', `package-vc',
+;;        `staged-dir') via `lispm-watchdog-register-backend'.
+;;      - Built-in `git-branch' backend is registered by default so early boot
+;;        works with zero external dependencies beyond built-in Emacs and Git.
 
 ;;; Code:
 
@@ -78,7 +87,10 @@ When nil, a sibling `sys/' directory next to a `user/' profile is used.")
   "Human-readable reason displayed when `lispm-watchdog-recovery-active' is set.")
 
 (defvar lispm-watchdog-git-program "git"
-  "Git executable used by the independent watchdog.")
+  "Git executable used by the built-in `git-branch' backend.")
+
+(defvar lispm-watchdog-backends nil
+  "Alist mapping backend name symbols to `lispm-watchdog-backend' structs.")
 
 (define-error 'lispm-watchdog-error "LispM update watchdog error")
 (define-error 'lispm-watchdog-preflight-error
@@ -87,6 +99,53 @@ When nil, a sibling `sys/' directory next to a `user/' profile is used.")
 (define-error 'lispm-watchdog-lock-error
               "LispM transaction lock busy"
               'lispm-watchdog-error)
+
+;;;; Pluggable backend protocol
+
+(cl-defstruct (lispm-watchdog-backend (:constructor lispm-watchdog-backend-create))
+  "Pluggable transaction backend for validating and rolling back components.
+NAME is a symbol identifying the backend (e.g. `git-branch', `staged-dir').
+VALIDATE is `(fn COMPONENT)' returning non-nil when COMPONENT is well-formed.
+PREFLIGHT is `(fn COMPONENT PROFILE-DIR)' returning a rollback plan or
+signaling `lispm-watchdog-preflight-error'.
+ROLLBACK is `(fn COMPONENT PLAN)' restoring COMPONENT to `:from'.
+CLEANUP is `(fn COMPONENT)' performing idempotent artifact invalidation.
+AT-ORIGIN-P is `(fn COMPONENT)' returning non-nil if already at `:from'."
+  (name nil :type symbol)
+  (validate nil)
+  (preflight nil)
+  (rollback nil)
+  (cleanup nil)
+  (at-origin-p nil))
+
+(defun lispm-watchdog-register-backend (backend)
+  "Register BACKEND (`lispm-watchdog-backend') in `lispm-watchdog-backends'."
+  (cl-check-type backend lispm-watchdog-backend)
+  (let ((name (lispm-watchdog-backend-name backend)))
+    (unless (symbolp name)
+      (signal 'lispm-watchdog-error (list "Backend name must be a symbol" name)))
+    (setq lispm-watchdog-backends
+          (cons (cons name backend)
+                (cl-remove name lispm-watchdog-backends :key #'car :test #'eq)))
+    backend))
+
+(defun lispm-watchdog-unregister-backend (name)
+  "Remove backend NAME from `lispm-watchdog-backends'."
+  (setq lispm-watchdog-backends
+        (cl-remove name lispm-watchdog-backends :key #'car :test #'eq)))
+
+(defun lispm-watchdog-find-backend (name)
+  "Return the registered `lispm-watchdog-backend' for NAME, or nil."
+  (cdr (assq (or name 'git-branch) lispm-watchdog-backends)))
+
+(defun lispm-watchdog-component-backend (component)
+  "Return the `lispm-watchdog-backend' for COMPONENT, or signal an error."
+  (let* ((name (or (plist-get component :backend) 'git-branch))
+         (backend (lispm-watchdog-find-backend name)))
+    (unless backend
+      (signal 'lispm-watchdog-preflight-error
+              (list (format "No registered watchdog backend for `%s'" name))))
+    backend))
 
 ;;;; Paths and atomic file I/O
 
@@ -114,6 +173,15 @@ When nil, a sibling `sys/' directory next to a `user/' profile is used.")
   "Return the lock directory path under PROFILE-DIR."
   (expand-file-name "lispm-transaction.lock"
                     (or profile-dir (lispm-watchdog-profile-directory))))
+
+(defun lispm-watchdog--canonical-dir (directory)
+  "Return canonical directory path for DIRECTORY without trailing slash.
+Falls back to `expand-file-name' when `file-truename' is unavailable in a
+simulated `windows-nt' environment on POSIX."
+  (directory-file-name
+   (condition-case nil
+       (file-truename directory)
+     (void-function (expand-file-name directory)))))
 
 (defun lispm-watchdog--write-eld (file data &optional header)
   "Atomically write Lisp DATA to FILE with optional comment HEADER."
@@ -143,7 +211,7 @@ When nil, a sibling `sys/' directory next to a `user/' profile is used.")
           (read (current-buffer)))
       (error nil))))
 
-;;;; Cross-platform lock directory
+;;;; Cross-platform lock directory with atomic stale reclamation
 
 (defun lispm-watchdog--pid-live-p (pid)
   "Return non-nil when numeric PID refers to a live local process."
@@ -165,6 +233,19 @@ A lock held by a live PID is never evicted based on age alone."
      ((and mtime (> (float-time (time-subtract (current-time) mtime)) 300.0)) t)
      (t nil))))
 
+(defun lispm-watchdog--reclaim-stale-lock (lock-dir profile-dir)
+  "Atomically move stale LOCK-DIR aside under PROFILE-DIR and delete it.
+Signals `lispm-watchdog-lock-error' if another process wins the race."
+  (let ((graveyard (expand-file-name
+                    (format ".lispm-stale-lock-%d-%d" (emacs-pid) (random 1000000))
+                    profile-dir)))
+    (condition-case nil
+        (progn
+          (rename-file lock-dir graveyard)
+          (delete-directory graveyard t))
+      (file-error
+       (signal 'lispm-watchdog-lock-error (list lock-dir))))))
+
 (defun lispm-watchdog--acquire-lock (profile-dir)
   "Acquire the installation lock in PROFILE-DIR and return `(LOCK-DIR . TOKEN)'."
   (let ((lock-dir (lispm-watchdog-lock-directory profile-dir))
@@ -173,11 +254,13 @@ A lock held by a live PID is never evicted based on age alone."
     (condition-case nil
         (make-directory lock-dir)
       (file-already-exists
-       (if (lispm-watchdog--lock-stale-p lock-dir)
-           (progn
-             (delete-directory lock-dir t)
-             (make-directory lock-dir))
-         (signal 'lispm-watchdog-lock-error (list lock-dir)))))
+       (unless (lispm-watchdog--lock-stale-p lock-dir)
+         (signal 'lispm-watchdog-lock-error (list lock-dir)))
+       (lispm-watchdog--reclaim-stale-lock lock-dir profile-dir)
+       (condition-case nil
+           (make-directory lock-dir)
+         (file-already-exists
+          (signal 'lispm-watchdog-lock-error (list lock-dir))))))
     (lispm-watchdog--write-eld
      (expand-file-name "owner.eld" lock-dir)
      (list :pid (emacs-pid) :token token :time (float-time)))
@@ -201,11 +284,13 @@ A lock held by a live PID is never evicted based on age alone."
            (progn ,@body)
          (lispm-watchdog--release-lock ,lock)))))
 
-(defun lispm-watchdog-bootstrap-ready-p ()
-  "Return non-nil when the installed profile bootstrap matches this version."
-  (and lispm-watchdog-bootstrap-installed
-       (eql lispm-watchdog-bootstrap-installed-version
-            lispm-watchdog-bootstrap-version)))
+(defun lispm-watchdog-bootstrap-ready-p (&optional required-version)
+  "Return non-nil when the installed bootstrap matches REQUIRED-VERSION.
+REQUIRED-VERSION defaults to `lispm-watchdog-bootstrap-version'."
+  (let ((expected (or required-version lispm-watchdog-bootstrap-version)))
+    (and lispm-watchdog-bootstrap-installed
+         (integerp lispm-watchdog-bootstrap-installed-version)
+         (eql lispm-watchdog-bootstrap-installed-version expected))))
 
 (defun lispm-watchdog-unresolved-state-p (state)
   "Return non-nil when transaction STATE represents an unresolved operation."
@@ -220,19 +305,20 @@ A lock held by a live PID is never evicted based on age alone."
        (string-match-p "\\`[0-9a-fA-F]\\{40\\}\\'" value)))
 
 (defun lispm-watchdog-valid-component-p (component)
-  "Return non-nil when COMPONENT plist satisfies transaction invariants."
+  "Return non-nil when COMPONENT plist satisfies generic and backend invariants."
   (and (plistp component)
        (stringp (plist-get component :directory))
        (file-name-absolute-p (plist-get component :directory))
-       (lispm-watchdog-full-sha-p (plist-get component :from))
-       (lispm-watchdog-full-sha-p (plist-get component :to))
-       (let ((branch (plist-get component :branch)))
-         (or (null branch)
-             (and (stringp branch)
-                  (string-prefix-p "refs/heads/" branch))))))
+       (stringp (plist-get component :from))
+       (stringp (plist-get component :to))
+       (let* ((name (or (plist-get component :backend) 'git-branch))
+              (backend (and (symbolp name) (lispm-watchdog-find-backend name)))
+              (validator (and backend (lispm-watchdog-backend-validate backend))))
+         (and backend
+              (or (null validator) (funcall validator component))))))
 
 (defun lispm-watchdog-valid-transaction-p (tx)
-  "Return non-nil when TX is a well-formed Phase 1 transaction plist."
+  "Return non-nil when TX is a well-formed transaction plist."
   (and (plistp tx)
        (eql (plist-get tx :schema) lispm-watchdog-schema-version)
        (integerp (plist-get tx :id))
@@ -325,7 +411,35 @@ previous booting PID is still alive (default `lispm-watchdog--pid-live-p')."
            (cons 'recover next)))))
       (_ (cons 'noop tx)))))
 
-;;;; Local Git helpers (built-in Emacs only)
+;;;; Managed root validation (shared by backends)
+
+(defun lispm-watchdog--effective-managed-roots (&optional profile-dir)
+  "Return canonical managed root directories for PROFILE-DIR, or nil."
+  (cond
+   (lispm-watchdog-managed-roots
+    (mapcar (lambda (root)
+              (file-name-as-directory (lispm-watchdog--canonical-dir root)))
+            lispm-watchdog-managed-roots))
+   (t
+    (let* ((prof (directory-file-name (or profile-dir (lispm-watchdog-profile-directory))))
+           (base (file-name-nondirectory prof))
+           (sys (expand-file-name "../sys" prof)))
+      (when (and (equal base "user") (file-directory-p sys))
+        (list (file-name-as-directory (lispm-watchdog--canonical-dir sys))))))))
+
+(defun lispm-watchdog-under-managed-root-p (directory &optional profile-dir)
+  "Return non-nil when DIRECTORY is inside an allowed managed root.
+Fails closed when `lispm-watchdog-bootstrap-installed' is non-nil and no
+managed root can be resolved."
+  (let ((roots (lispm-watchdog--effective-managed-roots profile-dir)))
+    (cond
+     (roots
+      (let ((canon (file-name-as-directory (lispm-watchdog--canonical-dir directory))))
+        (seq-some (lambda (root) (string-prefix-p root canon)) roots)))
+     (lispm-watchdog-bootstrap-installed nil)
+     (t t))))
+
+;;;; Built-in `git-branch' backend (built-in Emacs + local Git only)
 
 (defun lispm-watchdog--git-raw (directory &rest args)
   "Run Git with ARGS in DIRECTORY and return `(EXIT-CODE . STDOUT)'."
@@ -361,32 +475,48 @@ When IGNORE-CASE is non-nil, compare paths case-insensitively."
            (string-prefix-p (concat path "/") local ignore-case)))
      paths)))
 
-(defun lispm-watchdog--effective-managed-roots (&optional profile-dir)
-  "Return canonical managed root directories for PROFILE-DIR, or nil."
-  (cond
-   (lispm-watchdog-managed-roots
-    (mapcar (lambda (root) (file-name-as-directory (file-truename root)))
-            lispm-watchdog-managed-roots))
-   (t
-    (let* ((prof (directory-file-name (or profile-dir (lispm-watchdog-profile-directory))))
-           (base (file-name-nondirectory prof))
-           (sys (expand-file-name "../sys" prof)))
-      (when (and (equal base "user") (file-directory-p sys))
-        (list (file-name-as-directory (file-truename sys))))))))
+(defun lispm-watchdog--tree-el-sources (directory revs)
+  "Return a hash table of `.el' paths tracked in REVS of DIRECTORY."
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (rev (delete-dups (delq nil revs)))
+      (let ((res (lispm-watchdog--git-raw
+                  directory "ls-tree" "-rz" "--name-only" "--full-tree" rev)))
+        (when (eql (car res) 0)
+          (dolist (path (split-string (cdr res) "\0" t))
+            (when (string-suffix-p ".el" path)
+              (puthash path t table))))))
+    table))
 
-(defun lispm-watchdog--under-managed-root-p (directory &optional profile-dir)
-  "Return non-nil when DIRECTORY is inside an allowed managed root."
-  (let ((roots (lispm-watchdog--effective-managed-roots profile-dir)))
-    (if (null roots)
-        t
-      (let ((canon (file-name-as-directory (file-truename directory))))
-        (seq-some (lambda (root) (string-prefix-p root canon)) roots)))))
+(defun lispm-watchdog-invalidate-owned-elc (directory &optional revs)
+  "Remove untracked `.elc' files in DIRECTORY owned by Git trees REVS.
+REVS defaults to `(list \"HEAD\")'.  Only untracked `.elc' files whose
+corresponding `.el' path appears in REVS are removed; tracked `.elc'
+files and user-owned untracked `.el'/`.elc' pairs are preserved."
+  (let* ((owned (lispm-watchdog--tree-el-sources directory (or revs '("HEAD"))))
+         (res (lispm-watchdog--git-raw directory "ls-files" "--others" "-z"))
+         (untracked (when (eql (car res) 0)
+                      (split-string (cdr res) "\0" t)))
+         (removed nil))
+    (dolist (rel untracked)
+      (when (string-suffix-p ".elc" rel)
+        (let ((el-rel (substring rel 0 -1))
+              (elc (expand-file-name rel directory)))
+          (when (and (gethash el-rel owned) (file-exists-p elc))
+            (delete-file elc)
+            (push rel removed)))))
+    (nreverse removed)))
 
-(defun lispm-watchdog--preflight-component (component &optional profile-dir)
-  "Verify COMPONENT can be safely rolled back to its `:from' commit.
-Checks canonical managed root membership, exact repository-root equality,
-branch identity, clean tracked state, and untracked/ignored collisions.
-Signals `lispm-watchdog-preflight-error' on any mismatch or dirty state."
+(defun lispm-watchdog--git-validate (component)
+  "Validate `git-branch' COMPONENT fields."
+  (and (lispm-watchdog-full-sha-p (plist-get component :from))
+       (lispm-watchdog-full-sha-p (plist-get component :to))
+       (let ((branch (plist-get component :branch)))
+         (or (null branch)
+             (and (stringp branch)
+                  (string-prefix-p "refs/heads/" branch))))))
+
+(defun lispm-watchdog--git-preflight (component &optional profile-dir)
+  "Preflight `git-branch' COMPONENT for guarded rollback."
   (let* ((dir (plist-get component :directory))
          (from (plist-get component :from))
          (to (plist-get component :to))
@@ -394,10 +524,10 @@ Signals `lispm-watchdog-preflight-error' on any mismatch or dirty state."
     (unless (and (stringp dir) (file-directory-p dir))
       (signal 'lispm-watchdog-preflight-error
               (list (format "Directory missing: %s" dir))))
-    (unless (lispm-watchdog--under-managed-root-p dir profile-dir)
+    (unless (lispm-watchdog-under-managed-root-p dir profile-dir)
       (signal 'lispm-watchdog-preflight-error
               (list (format "Directory %s is outside managed roots" dir))))
-    (when (and (lispm-watchdog-bootstrap-ready-p) (null expected-branch))
+    (when (and lispm-watchdog-bootstrap-installed (null expected-branch))
       (signal 'lispm-watchdog-preflight-error
               (list (format "%s lacks required branch identity" dir))))
     (let* ((root (lispm-watchdog--git dir "rev-parse" "--show-toplevel"))
@@ -438,115 +568,126 @@ Signals `lispm-watchdog-preflight-error' on any mismatch or dirty state."
                                   local root target)))))
         (list :root root :head head :from target :to to)))))
 
-;;;; Owned bytecode invalidation
+(defun lispm-watchdog--git-rollback (_component plan)
+  "Roll back a `git-branch' repository according to PLAN."
+  (let ((root (plist-get plan :root))
+        (head (plist-get plan :head))
+        (from (plist-get plan :from)))
+    (unless (equal head from)
+      (lispm-watchdog--git root "reset" "--keep" "--quiet" from)
+      (let ((after (lispm-watchdog--git root "rev-parse" "HEAD")))
+        (unless (equal after from)
+          (signal 'lispm-watchdog-preflight-error
+                  (list (format "%s failed to reach %s (at %s)"
+                                root from after))))))
+    t))
 
-(defun lispm-watchdog--tree-el-sources (directory revs)
-  "Return a hash table of `.el' paths tracked in REVS of DIRECTORY."
-  (let ((table (make-hash-table :test #'equal)))
-    (dolist (rev (delete-dups (delq nil revs)))
-      (let ((res (lispm-watchdog--git-raw
-                  directory "ls-tree" "-rz" "--name-only" "--full-tree" rev)))
-        (when (eql (car res) 0)
-          (dolist (path (split-string (cdr res) "\0" t))
-            (when (string-suffix-p ".el" path)
-              (puthash path t table))))))
-    table))
+(defun lispm-watchdog--git-cleanup (component)
+  "Invalidate owned untracked `.elc' files for `git-branch' COMPONENT."
+  (let ((dir (plist-get component :directory))
+        (from (plist-get component :from))
+        (to (plist-get component :to)))
+    (when (and (stringp dir) (file-directory-p dir))
+      (lispm-watchdog-invalidate-owned-elc dir (list from to)))))
 
-(defun lispm-watchdog-invalidate-owned-elc (directory &optional revs)
-  "Remove untracked `.elc' files in DIRECTORY owned by Git trees REVS.
-REVS defaults to `(list \"HEAD\")'.  Only untracked `.elc' files whose
-corresponding `.el' path appears in REVS are removed; tracked `.elc'
-files and user-owned untracked `.el'/`.elc' pairs are preserved."
-  (let* ((owned (lispm-watchdog--tree-el-sources directory (or revs '("HEAD"))))
-         (res (lispm-watchdog--git-raw directory "ls-files" "--others" "-z"))
-         (untracked (when (eql (car res) 0)
-                      (split-string (cdr res) "\0" t)))
-         (removed nil))
-    (dolist (rel untracked)
-      (when (string-suffix-p ".elc" rel)
-        (let ((el-rel (substring rel 0 -1))
-              (elc (expand-file-name rel directory)))
-          (when (and (gethash el-rel owned) (file-exists-p elc))
-            (delete-file elc)
-            (push rel removed)))))
-    (nreverse removed)))
+(defun lispm-watchdog--git-at-origin-p (component)
+  "Return non-nil when `git-branch' COMPONENT is already at `:from'."
+  (let* ((dir (plist-get component :directory))
+         (res (and (stringp dir) (file-directory-p dir)
+                   (lispm-watchdog--git-raw dir "rev-parse" "HEAD"))))
+    (and (eql (car-safe res) 0)
+         (equal (string-trim (cdr res)) (plist-get component :from)))))
 
-;;;; Guarded rollback execution
+(lispm-watchdog-register-backend
+ (lispm-watchdog-backend-create
+  :name 'git-branch
+  :validate #'lispm-watchdog--git-validate
+  :preflight #'lispm-watchdog--git-preflight
+  :rollback #'lispm-watchdog--git-rollback
+  :cleanup #'lispm-watchdog--git-cleanup
+  :at-origin-p #'lispm-watchdog--git-at-origin-p))
+
+;;;; Backend-dispatched rollback orchestration
+
+(defun lispm-watchdog--preflight-component (component &optional profile-dir)
+  "Preflight COMPONENT through its registered backend under PROFILE-DIR."
+  (let ((backend (lispm-watchdog-component-backend component)))
+    (funcall (lispm-watchdog-backend-preflight backend) component profile-dir)))
+
+(defun lispm-watchdog--all-at-origin-p (components)
+  "Return non-nil when every component in COMPONENTS is already at `:from'."
+  (seq-every-p
+   (lambda (comp)
+     (let* ((backend (lispm-watchdog-component-backend comp))
+            (fn (lispm-watchdog-backend-at-origin-p backend)))
+       (and fn (funcall fn comp))))
+   components))
+
+(defun lispm-watchdog--cleanup-components (components)
+  "Run idempotent artifact cleanup on all COMPONENTS via their backends."
+  (dolist (comp components)
+    (when-let* ((backend (lispm-watchdog-component-backend comp))
+                (cleanup (lispm-watchdog-backend-cleanup backend)))
+      (funcall cleanup comp))))
 
 (defun lispm-watchdog-rollback-components (components &optional profile-dir)
-  "Preflight and roll back all COMPONENTS in reverse order via `git reset --keep'.
+  "Preflight and roll back all COMPONENTS in reverse order via their backends.
 PROFILE-DIR anchors managed-root validation.  Returns t when every
-component is verified at `:from', or signals `lispm-watchdog-preflight-error'
-before mutating any repository."
-  (let ((plans (mapcar (lambda (comp)
-                         (lispm-watchdog--preflight-component comp profile-dir))
+component is restored and cleaned up, or signals
+`lispm-watchdog-preflight-error' before mutating any component."
+  (let ((steps (mapcar (lambda (comp)
+                         (let ((backend (lispm-watchdog-component-backend comp)))
+                           (list backend
+                                 comp
+                                 (funcall (lispm-watchdog-backend-preflight backend)
+                                          comp profile-dir))))
                        components)))
-    (dolist (plan (nreverse plans))
-      (let ((root (plist-get plan :root))
-            (head (plist-get plan :head))
-            (from (plist-get plan :from))
-            (to (plist-get plan :to)))
-        (unless (equal head from)
-          (lispm-watchdog--git root "reset" "--keep" "--quiet" from)
-          (let ((after (lispm-watchdog--git root "rev-parse" "HEAD")))
-            (unless (equal after from)
-              (signal 'lispm-watchdog-preflight-error
-                      (list (format "%s failed to reach %s (at %s)"
-                                    root from after))))))
-        (lispm-watchdog-invalidate-owned-elc root (list from to))))
+    (dolist (step (nreverse steps))
+      (pcase-let ((`(,backend ,comp ,plan) step))
+        (funcall (lispm-watchdog-backend-rollback backend) comp plan)
+        (when-let* ((cleanup (lispm-watchdog-backend-cleanup backend)))
+          (funcall cleanup comp))))
     t))
 
 ;;;; Suppressed failed targets (anti-loop)
 
 (defun lispm-watchdog-suppressed-targets (&optional profile-dir)
-  "Return the alist of suppressed `(DIRECTORY . TARGET-SHA)' entries."
+  "Return the alist of suppressed `(DIRECTORY . TARGET-ID)' entries."
   (let ((data (lispm-watchdog--read-eld (lispm-watchdog-suppressed-file profile-dir))))
     (if (listp data) data nil)))
 
 (defun lispm-watchdog-suppress-components (components &optional profile-dir)
-  "Record COMPONENTS' `:to' commits so auto-update will not reinstall them."
+  "Record COMPONENTS' `:to' revisions so auto-update will not reinstall them."
   (let ((existing (lispm-watchdog-suppressed-targets profile-dir)))
     (dolist (comp components)
-      (let* ((dir (directory-file-name (file-truename (plist-get comp :directory))))
+      (let* ((dir (lispm-watchdog--canonical-dir (plist-get comp :directory)))
              (to (plist-get comp :to)))
         (setq existing (cons (cons dir to)
                              (cl-remove dir existing :key #'car :test #'equal)))))
     (lispm-watchdog--write-eld
      (lispm-watchdog-suppressed-file profile-dir)
      existing
-     ";; Commits suppressed after automatic update rollback.")
+     ";; Revisions suppressed after automatic update rollback.")
     existing))
 
 (defun lispm-watchdog-unsuppress-components (components &optional profile-dir)
   "Clear suppression entries only for directories present in COMPONENTS."
   (let ((existing (lispm-watchdog-suppressed-targets profile-dir)))
     (when existing
-      (let ((dirs (mapcar (lambda (comp)
-                            (directory-file-name
-                             (file-truename (plist-get comp :directory))))
-                          components))
-            (remaining nil))
-        (setq remaining
-              (seq-remove (lambda (entry) (member (car entry) dirs)) existing))
+      (let* ((dirs (mapcar (lambda (comp)
+                             (lispm-watchdog--canonical-dir (plist-get comp :directory)))
+                           components))
+             (remaining (seq-remove (lambda (entry) (member (car entry) dirs)) existing)))
         (if remaining
             (lispm-watchdog--write-eld
              (lispm-watchdog-suppressed-file profile-dir)
              remaining
-             ";; Commits suppressed after automatic update rollback.")
+             ";; Revisions suppressed after automatic update rollback.")
           (lispm-watchdog-clear-suppressed profile-dir))
         remaining))))
 
-(defun lispm-watchdog--canonical-dir (directory)
-  "Return canonical directory path for DIRECTORY without trailing slash.
-Falls back to `expand-file-name' when `file-truename' is unavailable in a
-simulated `windows-nt' environment on POSIX."
-  (directory-file-name
-   (condition-case nil
-       (file-truename directory)
-     (void-function (expand-file-name directory)))))
-
 (defun lispm-watchdog-target-suppressed-p (directory target &optional profile-dir)
-  "Return non-nil when TARGET commit for DIRECTORY is suppressed."
+  "Return non-nil when TARGET revision for DIRECTORY is suppressed."
   (when-let* ((targets (lispm-watchdog-suppressed-targets profile-dir))
               ((and (stringp directory) (stringp target) (file-exists-p directory))))
     (let* ((key (lispm-watchdog--canonical-dir directory))
@@ -577,26 +718,17 @@ simulated `windows-nt' environment on POSIX."
    ";; LispM Software Update transaction journal (read as data only).")
   tx)
 
-(defun lispm-watchdog--all-at-from-p (components)
-  "Return non-nil when every component in COMPONENTS is already at `:from'."
-  (seq-every-p
-   (lambda (comp)
-     (let* ((dir (plist-get comp :directory))
-            (res (and (stringp dir) (file-directory-p dir)
-                      (lispm-watchdog--git-raw dir "rev-parse" "HEAD"))))
-       (and (eql (car-safe res) 0)
-            (equal (string-trim (cdr res)) (plist-get comp :from)))))
-   components))
-
 (defun lispm-watchdog--execute-recovery (tx profile-dir)
   "Attempt full guarded rollback for TX under PROFILE-DIR.
-Returns the final persisted transaction (`rolled-back' or `recovery-required')."
+Always runs backend artifact cleanup even when all components are already
+at `:from' so an interrupted rollback cannot leave stale artifacts behind."
   (let ((restoring (lispm-watchdog--plist-put-copy tx :state 'restoring))
         (components (plist-get tx :components)))
     (lispm-watchdog-write-transaction restoring profile-dir)
     (condition-case err
         (progn
-          (unless (lispm-watchdog--all-at-from-p components)
+          (if (lispm-watchdog--all-at-origin-p components)
+              (lispm-watchdog--cleanup-components components)
             (lispm-watchdog-rollback-components components profile-dir))
           (lispm-watchdog-suppress-components components profile-dir)
           (let ((done (copy-sequence restoring)))
@@ -787,11 +919,14 @@ Used when authentication is cancelled or the user quits intentionally."
         (when-let* ((comps (plist-get tx :components)))
           (insert "Components in transaction:\n")
           (dolist (c comps)
-            (insert (format "  - %s (%s): %s -> %s\n"
-                            (or (plist-get c :name) "component")
-                            (plist-get c :directory)
-                            (substring (plist-get c :from) 0 7)
-                            (substring (plist-get c :to) 0 7))))
+            (let ((from (plist-get c :from))
+                  (to (plist-get c :to)))
+              (insert (format "  - %s [%s] (%s): %s -> %s\n"
+                              (or (plist-get c :name) "component")
+                              (or (plist-get c :backend) 'git-branch)
+                              (plist-get c :directory)
+                              (substring from 0 (min 7 (length from)))
+                              (substring to 0 (min 7 (length to)))))))
           (insert "\n"))
         (insert "Commands:\n")
         (insert "  M-x lispm-watchdog-recovery-retry   - Retry rollback after fixing dirty files\n")

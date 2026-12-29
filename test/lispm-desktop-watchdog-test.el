@@ -308,6 +308,75 @@ Binds ROOT, PROFILE, UI-DIR, DESKTOP-DIR, UI-V1, UI-V2, DT-V1, DT-V2, COMPS."
       (cl-letf (((symbol-function 'lispm-desktop-update-needs-installer-p) (lambda (&rest _) t)))
         (should-not (lispm-desktop-update--tx-eligible-p updates))))))
 
+(ert-deftest lispm-desktop-watchdog-test-pluggable-custom-backend ()
+  "A custom registered backend runs full rollback and cleanup without Git."
+  (lispm-desktop-watchdog-test--with-env
+    (let* ((staged (file-name-as-directory (expand-file-name "sys/staged-app" root)))
+           (current-gen "gen-2")
+           (cleaned nil)
+           (lispm-watchdog-backends (copy-sequence lispm-watchdog-backends)))
+      (make-directory staged t)
+      (lispm-watchdog-register-backend
+       (lispm-watchdog-backend-create
+        :name 'staged-dir
+        :validate (lambda (comp)
+                    (and (stringp (plist-get comp :from))
+                         (stringp (plist-get comp :to))))
+        :preflight (lambda (comp prof)
+                     (unless (lispm-watchdog-under-managed-root-p
+                              (plist-get comp :directory) prof)
+                       (signal 'lispm-watchdog-preflight-error '("Outside root")))
+                     (list :restore-to (plist-get comp :from)))
+        :rollback (lambda (_comp plan)
+                    (setq current-gen (plist-get plan :restore-to))
+                    t)
+        :cleanup (lambda (comp)
+                   (setq cleaned (plist-get comp :name)))
+        :at-origin-p (lambda (comp)
+                       (equal current-gen (plist-get comp :from)))))
+      ;; Unknown backend is rejected by schema validator.
+      (should-not (lispm-watchdog-valid-component-p
+                   (list :backend 'unknown-backend :directory staged :from "a" :to "b")))
+      (let ((custom-comps (list (list :name "staged-app"
+                                      :backend 'staged-dir
+                                      :directory staged
+                                      :from "gen-1"
+                                      :to "gen-2"))))
+        (lispm-watchdog-write-transaction
+         (lispm-watchdog-make-transaction 20 custom-comps) profile)
+        (cl-letf (((symbol-function 'lispm-watchdog-eligible-boot-p) (lambda (&rest _) t)))
+          (should (lispm-watchdog-early-init profile)))
+        (should (equal current-gen "gen-1"))
+        (should (equal cleaned "staged-app"))
+        (should (eq (plist-get (lispm-watchdog-read-transaction profile) :state) 'rolled-back))
+        (should (lispm-watchdog-target-suppressed-p staged "gen-2" profile))))))
+
+(ert-deftest lispm-desktop-watchdog-test-interrupted-rollback-cleans-stale-elc ()
+  "Resuming `restoring' when HEAD is already at `:from' still cleans stale `.elc'."
+  (lispm-desktop-watchdog-test--with-env
+    (let ((stale-elc (expand-file-name "lispm-ui.elc" ui-dir)))
+      (with-temp-file stale-elc (insert "stale bytecode"))
+      (lispm-watchdog-write-transaction
+       (plist-put (lispm-watchdog-make-transaction 21 comps) :state 'restoring) profile)
+      (cl-letf (((symbol-function 'lispm-watchdog-eligible-boot-p) (lambda (&rest _) t)))
+        (should (lispm-watchdog-early-init profile)))
+      (should-not (file-exists-p stale-elc))
+      (should (eq (plist-get (lispm-watchdog-read-transaction profile) :state) 'rolled-back)))))
+
+(ert-deftest lispm-desktop-watchdog-test-fail-closed-roots-and-version-mismatch ()
+  "Managed installs fail closed without roots and reject mismatched bootstrap versions."
+  (let* ((isolated (file-name-as-directory (make-temp-file "lispm-no-sys-" t)))
+         (lispm-watchdog-profile-directory isolated)
+         (lispm-watchdog-bootstrap-installed t)
+         (lispm-watchdog-bootstrap-installed-version 1)
+         (lispm-watchdog-managed-roots nil))
+    (unwind-protect
+        (progn
+          (should-not (lispm-watchdog-under-managed-root-p isolated isolated))
+          (should (lispm-watchdog-bootstrap-ready-p 1))
+          (should-not (lispm-watchdog-bootstrap-ready-p 2)))
+      (delete-directory isolated t))))
+
 (ert-deftest lispm-desktop-watchdog-test-update-install-rollback-and-suppression ()
   "Mid-install failure rolls back earlier components and suppresses auto-reinstall."
   (lispm-desktop-watchdog-test--with-env

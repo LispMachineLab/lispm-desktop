@@ -537,12 +537,19 @@ EOF
     cat >"$tmp_shim" <<EOF
 ;;; $shim_base --- $shim_title -*- lexical-binding: t; -*-
 $managed_marker — put your own configuration in personal.el.
-(if (bound-and-true-p lispm-watchdog-recovery-active)
-    (when (fboundp 'lispm-watchdog-enter-recovery-mode)
-      (lispm-watchdog-enter-recovery-mode))
-  (load (expand-file-name "$shim_target"
-                          (file-name-directory (or load-file-name buffer-file-name)))
-        nil 'nomessage))
+(let ((profile (file-name-directory (or load-file-name buffer-file-name))))
+  (if (bound-and-true-p lispm-watchdog-recovery-active)
+      (when (fboundp 'lispm-watchdog-enter-recovery-mode)
+        (lispm-watchdog-enter-recovery-mode))
+    (condition-case err
+        (load (expand-file-name "$shim_target" profile) nil 'nomessage)
+      (error
+       (when (fboundp 'lispm-watchdog-report-startup-failure)
+         (lispm-watchdog-report-startup-failure (error-message-string err) profile))
+       (setq lispm-watchdog-recovery-active t
+             lispm-watchdog--recovery-reason (error-message-string err))
+       (when (fboundp 'lispm-watchdog-enter-recovery-mode)
+         (lispm-watchdog-enter-recovery-mode))))))
 EOF
   else
     cat >"$tmp_shim" <<EOF

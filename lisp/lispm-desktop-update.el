@@ -829,8 +829,11 @@ handoffs are excluded from Phase 1 Git transactions."
                (file-directory-p (plist-get update :directory))))
         updates)))
 
+(defconst lispm-desktop-update-required-watchdog-version 1
+  "Watchdog bootstrap protocol version required by Software Update.")
+
 (defun lispm-desktop-update--tx-component (update)
-  "Build a validated watchdog component spec plist from UPDATE."
+  "Build a validated `git-branch' watchdog component spec plist from UPDATE."
   (let* ((dir (plist-get update :directory))
          (root (lispm-desktop-store--git dir "rev-parse" "--show-toplevel"))
          (from (lispm-desktop-store--git
@@ -843,6 +846,7 @@ handoffs are excluded from Phase 1 Git transactions."
          (branch (when (eql (car branch-res) 0)
                    (string-trim (cdr branch-res)))))
     (list :name (or (plist-get update :name) (file-name-nondirectory root))
+          :backend 'git-branch
           :directory (file-name-as-directory (file-truename root))
           :branch branch
           :from from
@@ -903,7 +907,8 @@ Returns the list of installed updates, or nil if preflight or install fails."
         (lispm-desktop-update-check-dependencies
          (plist-get desktop :directory) (plist-get desktop :to) updates))
       (let ((components (mapcar #'lispm-desktop-update--tx-component ordered)))
-        (when (and (lispm-watchdog-bootstrap-ready-p)
+        (when (and (lispm-watchdog-bootstrap-ready-p
+                    lispm-desktop-update-required-watchdog-version)
                    (seq-some (lambda (comp) (null (plist-get comp :branch))) components))
           (error "Managed rollback requires all checkouts to be on a named branch"))
         (setq tx (lispm-watchdog-make-transaction
@@ -922,7 +927,10 @@ Returns the list of installed updates, or nil if preflight or install fails."
       (when (and tx-armed completed)
         (lispm-watchdog-write-transaction
          (lispm-watchdog--plist-put-copy
-          tx :state (if (lispm-watchdog-bootstrap-ready-p) 'pending 'confirmed))
+          tx :state (if (lispm-watchdog-bootstrap-ready-p
+                         lispm-desktop-update-required-watchdog-version)
+                        'pending
+                      'confirmed))
          profile)
         (lispm-watchdog-unsuppress-components (plist-get tx :components) profile)))
     (nreverse installed)))
@@ -980,7 +988,8 @@ Preflights all components under the installation lock before writing
 the rollback before Desktop code is loaded."
   (interactive)
   (let ((profile (lispm-watchdog-profile-directory)))
-    (unless (lispm-watchdog-bootstrap-ready-p)
+    (unless (lispm-watchdog-bootstrap-ready-p
+             lispm-desktop-update-required-watchdog-version)
       (user-error "Compatible boot watchdog is not installed in %s" profile))
     (lispm-watchdog-with-lock profile
       (let ((tx (lispm-watchdog-read-transaction profile)))
