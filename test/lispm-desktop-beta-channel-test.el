@@ -38,6 +38,11 @@
   (should (lispm-desktop-store--version-less-p "v0.10.0-beta.10" "v0.10.0"))
   (should (lispm-desktop-store--version-less-p "v0.10.0" "v0.10.1-beta.1"))
   (should-not (lispm-desktop-store--version-less-p "v0.10.0" "v0.10.0-beta.1"))
+  ;; Canonical `-beta.N' grammar rejects missing dot, leading zeros, and rc/alpha tags.
+  (should-not (lispm-desktop-store--parse-version "v0.10.0-beta2" 'beta))
+  (should-not (lispm-desktop-store--parse-version "v0.10.0-beta.01" 'beta))
+  (should-not (lispm-desktop-store--parse-version "v0.10.0-rc1" 'beta))
+  (should-not (lispm-desktop-update--described "v1.2.0-rc1-1-gabcdef0"))
   (let ((listed (string-join
                  '("aaa\trefs/tags/v0.9.0"
                    "bbb\trefs/tags/v0.10.0-beta.1"
@@ -50,6 +55,14 @@
                    '("v0.10.0-beta.10" "v0.10.0-beta.2" "v0.10.0-beta.1" "v0.9.0")))
     (should (equal (lispm-desktop-deps--parse-latest-release-tag listed 'stable) "v0.9.0"))
     (should (equal (lispm-desktop-deps--parse-latest-release-tag listed 'beta) "v0.10.0-beta.10"))
+    ;; Same-commit alias (beta promoted to stable on same commit) is skipped by shallow-exclude.
+    (let ((same-commit (string-join
+                        '("111\trefs/tags/v0.9.0"
+                          "222\trefs/tags/v0.10.0-beta.2"
+                          "222\trefs/tags/v0.10.0")
+                        "\n")))
+      (should (equal (lispm-desktop-store--shallow-exclude "v0.10.0" same-commit 'beta)
+                     '("--shallow-exclude=v0.9.0"))))
     ;; Once v0.10.0 stable is published, both channels select v0.10.0.
     (let ((promoted (concat listed "\nfff\trefs/tags/v0.10.0")))
       (should (equal (lispm-desktop-store--releases promoted 'stable) '("v0.10.0" "v0.9.0")))
@@ -116,13 +129,34 @@
       (delete-directory tmp t))))
 
 (ert-deftest lispm-desktop-test-beta-channel-installer-command ()
-  "Installer handoff propagates LISPM_CHANNEL for both stable and beta."
-  (let ((lispm-desktop-update-channel 'beta))
+  "Installer handoff propagates LISPM_CHANNEL on POSIX, macOS app, and Windows."
+  (let ((system-type 'darwin)
+        (lispm-desktop-update-channel 'beta))
     (should (string-search "LISPM_CHANNEL=beta"
-                           (lispm-desktop-update--installer-command nil nil))))
-  (let ((lispm-desktop-update-channel 'stable))
+                           (lispm-desktop-update--installer-command nil nil)))
+    (should (string-search "LISPM_CHANNEL=beta"
+                           (lispm-desktop-update--installer-command "/Applications/LispM.app" t))))
+  (let ((system-type 'gnu/linux)
+        (lispm-desktop-update-channel 'stable))
     (should (string-search "LISPM_CHANNEL=stable"
-                           (lispm-desktop-update--installer-command nil nil)))))
+                           (lispm-desktop-update--installer-command nil nil))))
+  (let ((system-type 'windows-nt)
+        (lispm-desktop-update-channel 'beta))
+    (should (string-search "$env:LISPM_CHANNEL = 'beta'"
+                           (lispm-desktop-update--installer-command nil t))))
+  ;; Switching channels clears pending updates so opting out of Beta never installs a stale beta.
+  (let ((lispm-desktop-update-channel 'beta)
+        (lispm-desktop-update--results '((:name "Test" :state update :release "v0.2.0-beta.1")))
+        (lispm-desktop-update--checked (current-time))
+        (lispm-desktop-update--requested t)
+        (lispm-desktop-update-changed-hook nil))
+    (lispm-desktop-update-set-channel 'stable)
+    (should (eq lispm-desktop-update-channel 'stable))
+    (should-not lispm-desktop-update--results)
+    (should-not lispm-desktop-update--checked)
+    (should-not lispm-desktop-update--requested))
+  ;; Store background worker inherits `lispm-desktop-update-channel'.
+  (should (memq 'lispm-desktop-update-channel lispm-desktop-store-installer-handed-variables)))
 
 (provide 'lispm-desktop-beta-channel-test)
 ;;; lispm-desktop-beta-channel-test.el ends here

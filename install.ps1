@@ -333,7 +333,7 @@ function Get-LatestRelease {
     if ($LASTEXITCODE -ne 0 -or -not $lines) {
         return $null
     }
-    $pattern = if ($isBeta) { 'refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.?[0-9]+)?)$' } else { 'refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$' }
+    $pattern = if ($isBeta) { 'refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.(?:0|[1-9][0-9]*))?)$' } else { 'refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$' }
     foreach ($line in $lines) {
         if ($line -match $pattern) {
             return $Matches[1]

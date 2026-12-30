@@ -119,7 +119,8 @@ first, and installs when told to."
   :type 'boolean
   :group 'lispm-desktop-update)
 
-(defcustom lispm-desktop-update-channel 'stable
+(defcustom lispm-desktop-update-channel
+  (if (equal (getenv "LISPM_CHANNEL") "beta") 'beta 'stable)
   "Release channel Software Update follows: `stable' or `beta'.
 On `stable', only tags of the form `vX.Y.Z' are installed.
 On `beta', pre-release tags `vX.Y.Z-beta.N' are installed ahead of the
@@ -149,7 +150,7 @@ as `locate-library' finds it.")
 A tag with more, as v0.3.0-rc1, is no stable release.")
 
 (defconst lispm-desktop-update-beta-regexp
-  "\\`v\\([0-9]+\\.[0-9]+\\.[0-9]+\\(?:-beta\\.?[0-9]+\\)?\\)\\'"
+  "\\`v\\([0-9]+\\.[0-9]+\\.[0-9]+\\(?:-beta\\.\\(?:0\\|[1-9][0-9]*\\)\\)?\\)\\'"
   "What the tag of a release on the `beta' channel is: vX.Y.Z or vX.Y.Z-beta.N.")
 
 (defconst lispm-desktop-update-log-size 100

@@ -196,28 +196,27 @@ or nil when it failed."
       (when (eql 0 (apply #'call-process "git" nil '(t nil) nil args))
         (string-trim (buffer-string))))))
 
-(defun lispm-desktop-deps--shallow-exclude (directory)
+(defun lispm-desktop-deps--shallow-exclude (directory &optional channel)
   "Return what git fetch takes to keep the git checkout DIRECTORY shallow,
 when it was cloned so, see `lispm-desktop-store--shallow-exclude'."
-  (when-let* (((equal (lispm-desktop-deps--git directory "rev-parse" "--is-shallow-repository") "true"))
-              (own (apply #'lispm-desktop-deps--git directory lispm-desktop-store--own-release))
-              (listed (lispm-desktop-deps--git directory "ls-remote" "--tags" "--refs" "origin")))
-    (lispm-desktop-store--shallow-exclude own listed)))
+  (let ((ch (lispm-desktop-store--release-channel channel)))
+    (when-let* (((equal (lispm-desktop-deps--git directory "rev-parse" "--is-shallow-repository") "true"))
+                (own (apply #'lispm-desktop-deps--git directory (lispm-desktop-store--own-release-args ch)))
+                ((lispm-desktop-store--parse-version own ch))
+                (listed (lispm-desktop-deps--git directory "ls-remote" "--tags" "origin")))
+      (lispm-desktop-store--shallow-exclude own listed ch))))
 
-(defun lispm-desktop-deps--release (directory)
-  "Return the commit of the latest release of the git checkout DIRECTORY,
-its origin's main branch fetched first, with the tags of its commits: of
-the highest vX.Y.Z tag on that branch.  Not every tag is fetched, the
-history of each, and a checkout cloned shallow stays so, see
-`lispm-desktop-deps--shallow-exclude'.  Return nil when there is none,
-or the fetch failed."
-  (when-let* (((apply #'lispm-desktop-deps--git directory "fetch" "--quiet"
-                      (append (lispm-desktop-deps--shallow-exclude directory) '("origin"))))
-              (tags (lispm-desktop-deps--git directory "tag" "--list" "v*" "--sort=-v:refname"
-                                             "--merged" "origin/HEAD"))
-              (tag (seq-find (lambda (tag) (string-match-p "\\`v[0-9]+\\.[0-9]+\\.[0-9]+\\'" tag))
-                             (split-string tags "\n" t))))
-    (lispm-desktop-deps--git directory "rev-parse" (concat tag "^{commit}"))))
+(defun lispm-desktop-deps--release (directory &optional channel)
+  "Return the commit of the latest release of the git checkout DIRECTORY
+for CHANNEL (`stable' or `beta'), or nil when there is none or fetch fails."
+  (let ((ch (lispm-desktop-store--release-channel channel)))
+    (when-let* (((apply #'lispm-desktop-deps--git directory "fetch" "--quiet"
+                        (append (lispm-desktop-deps--shallow-exclude directory ch) '("origin"))))
+                (raw (lispm-desktop-deps--git directory "tag" "--list" "v*" "--merged" "origin/HEAD"))
+                (tags (seq-filter (lambda (tag) (lispm-desktop-store--parse-version tag ch))
+                                  (split-string raw "\n" t)))
+                (tag (car (sort tags (lambda (a b) (lispm-desktop-store--version-less-p b a))))))
+      (lispm-desktop-deps--git directory "rev-parse" (concat tag "^{commit}")))))
 
 (defvar lispm-desktop-deps--prefetched-tags nil
   "Alist of (URL . TAG) resolved concurrently for project repositories.")

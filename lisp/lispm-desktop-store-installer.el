@@ -113,49 +113,37 @@ inherited GIT_DIR would name, and no prompt for a password."
 
 (defun lispm-desktop-store--release-channel (&optional channel)
   "Return the effective release channel: `stable' or `beta'."
-  (let ((ch (or channel
-                (and (boundp 'lispm-desktop-update-channel)
-                     (symbol-value 'lispm-desktop-update-channel))
-                'stable)))
-    (if (eq ch 'beta) 'beta 'stable)))
+  (if (eq (or channel
+              (and (boundp 'lispm-desktop-update-channel) (symbol-value 'lispm-desktop-update-channel))
+              (and (equal (getenv "LISPM_CHANNEL") "beta") 'beta))
+          'beta)
+      'beta 'stable))
 
 (defun lispm-desktop-store--parse-version (tag &optional channel)
-  "Parse release TAG for CHANNEL into `(MAJOR MINOR PATCH BETA)', or nil.
-BETA is nil for a stable release `vX.Y.Z' and an integer N for a beta
-pre-release `vX.Y.Z-beta.N' (accepted only when CHANNEL is `beta')."
-  (when (stringp tag)
-    (let ((beta-ok (eq (lispm-desktop-store--release-channel channel) 'beta)))
-      (cond
-       ((string-match "\\`v\\([0-9]+\\)\\.\\([0-9]+\\)\\.\\([0-9]+\\)\\'" tag)
+  "Parse TAG for CHANNEL into `(MAJOR MINOR PATCH BETA)', or nil."
+  (when (and (stringp tag)
+             (string-match
+              "\\`v\\([0-9]+\\)\\.\\([0-9]+\\)\\.\\([0-9]+\\)\\(?:-beta\\.\\(0\\|[1-9][0-9]*\\)\\)?\\'"
+              tag))
+    (let ((beta (match-string 4 tag)))
+      (when (or (null beta) (eq (lispm-desktop-store--release-channel channel) 'beta))
         (list (string-to-number (match-string 1 tag))
               (string-to-number (match-string 2 tag))
               (string-to-number (match-string 3 tag))
-              nil))
-       ((and beta-ok
-             (string-match "\\`v\\([0-9]+\\)\\.\\([0-9]+\\)\\.\\([0-9]+\\)-beta\\.?\\([0-9]+\\)\\'" tag))
-        (list (string-to-number (match-string 1 tag))
-              (string-to-number (match-string 2 tag))
-              (string-to-number (match-string 3 tag))
-              (string-to-number (match-string 4 tag))))))))
+              (and beta (string-to-number beta)))))))
 
 (defun lispm-desktop-store--version-less-p (a b)
-  "Return non-nil when release tag A is older than release tag B.
-Follows SemVer precedence: `v0.10.0-beta.2' < `v0.10.0-beta.10' < `v0.10.0'."
+  "Return non-nil when release tag A is older than B by SemVer precedence."
   (let ((pa (lispm-desktop-store--parse-version a 'beta))
         (pb (lispm-desktop-store--parse-version b 'beta)))
-    (cond
-     ((and pa pb)
-      (let ((a-maj (nth 0 pa)) (a-min (nth 1 pa)) (a-pat (nth 2 pa)) (a-beta (nth 3 pa))
-            (b-maj (nth 0 pb)) (b-min (nth 1 pb)) (b-pat (nth 2 pb)) (b-beta (nth 3 pb)))
-        (cond
-         ((/= a-maj b-maj) (< a-maj b-maj))
-         ((/= a-min b-min) (< a-min b-min))
-         ((/= a-pat b-pat) (< a-pat b-pat))
-         ((and a-beta (null b-beta)) t)
-         ((and (null a-beta) b-beta) nil)
-         ((and a-beta b-beta) (< a-beta b-beta))
-         (t nil))))
-     (t (string< (or a "") (or b ""))))))
+    (if (and pa pb)
+        (pcase-let ((`(,a1 ,a2 ,a3 ,ab) pa) (`(,b1 ,b2 ,b3 ,bb) pb))
+          (cond ((/= a1 b1) (< a1 b1))
+                ((/= a2 b2) (< a2 b2))
+                ((/= a3 b3) (< a3 b3))
+                ((and ab (null bb)) t)
+                ((and ab bb) (< ab bb))))
+      (string< (or a "") (or b "")))))
 
 (defun lispm-desktop-store--releases (listed &optional channel)
   "Return the tags of the releases LISTED names, what `git ls-remote --tags'
@@ -187,13 +175,34 @@ as \"v0.2.0\" (or \"v0.2.0-beta.1\" on `beta'), or nil when none."
       '("describe" "--tags" "--abbrev=0" "--match" "v[0-9]*")
     lispm-desktop-store--own-release))
 
+(defun lispm-desktop-store--tag-commits (listed)
+  "Return alist of `(TAG . COMMIT)' from `git ls-remote --tags' LISTED.
+Prefers peeled `^{}' commit SHAs for annotated tags."
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (line (split-string (or listed "") "\n" t))
+      (when (string-match "\\`\\([0-9a-f]+\\)[ \t]+refs/tags/\\([^ \t\r\n]+\\)\\'" line)
+        (let ((sha (match-string 1 line))
+              (ref (match-string 2 line)))
+          (if (string-suffix-p "^{}" ref)
+              (puthash (substring ref 0 -3) sha table)
+            (unless (gethash ref table)
+              (puthash ref sha table))))))
+    table))
+
 (defun lispm-desktop-store--shallow-exclude (own listed &optional channel)
-  "Return what git fetch takes to keep a shallow clone shallow: the clone
-holds the release OWN, LISTED is what `git ls-remote --tags' printed of
-its remote on CHANNEL.  Return nil when OWN is the first release, or not
-one of LISTED."
-  (when-let* ((before (cadr (member own (lispm-desktop-store--releases listed channel)))))
-    (list (concat "--shallow-exclude=" before))))
+  "Return `--shallow-exclude' for shallow clone at OWN given LISTED tags.
+Skips same-commit tag aliases (e.g. a beta promoted to stable on the same
+commit) so the installed commit is never excluded."
+  (let* ((tags (lispm-desktop-store--releases listed channel))
+         (after (cdr (member own tags)))
+         (commits (lispm-desktop-store--tag-commits listed))
+         (own-sha (gethash own commits))
+         (before (seq-find (lambda (tag)
+                             (or (null own-sha)
+                                 (not (equal (gethash tag commits) own-sha))))
+                           after)))
+    (when before
+      (list (concat "--shallow-exclude=" before)))))
 
 (defun lispm-desktop-store--git-output (directory &rest args)
   "Run git with ARGS in DIRECTORY and return its output unchanged.
@@ -535,6 +544,7 @@ forward update's version check."
     package-pinned-packages package-load-list package-check-signature package-unsigned-archives
     package-gnupghome-dir package-selected-packages package-install-upgrade-built-in
     package-vc-selected-packages package-vc-default-backend package-quickstart package-quickstart-file
+    lispm-desktop-update-channel
     url-proxy-services url-using-proxy gnutls-trustfiles network-security-level)
   "What an Emacs installing in the background takes from this one: how
 packages are installed, and how the network is reached.")

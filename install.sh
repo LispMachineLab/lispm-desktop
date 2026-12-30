@@ -334,7 +334,7 @@ releases() {
   case "${LISPM_CHANNEL:-stable}" in
     beta)
       git -c versionsort.suffix=- ls-remote --tags --refs --sort=-v:refname "$REPOSITORIES/$1.git" 'v*' |
-        sed -n -E 's|.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+(-beta\.?[0-9]+)?)$|\1|p'
+        sed -n -E 's|.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+(-beta\.(0|[1-9][0-9]*))?)$|\1|p'
       ;;
     *)
       git ls-remote --tags --refs --sort=-v:refname "$REPOSITORIES/$1.git" 'v*' |
@@ -359,13 +359,16 @@ latest_release() {
 fetch_branch() {
   before=
   if [ "$(git -C "$2" rev-parse --is-shallow-repository)" = true ]; then
-    if [ "${LISPM_CHANNEL:-stable}" = beta ]; then
-      own=$(git -C "$2" describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
-    else
-      own=$(git -C "$2" describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' 2>/dev/null || true)
-    fi
+    own=$(git -C "$2" describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || true)
+    own_sha=$(git -C "$2" rev-parse "${own}^{commit}" 2>/dev/null || true)
     if [ -n "$own" ]; then
-      before=$(releases "$1" | awk -v own="$own" 'found { print; exit } $0 == own { found = 1 }')
+      for cand in $(releases "$1" | awk -v own="$own" 'found { print } $0 == own { found = 1 }'); do
+        cand_sha=$(git ls-remote --tags "$REPOSITORIES/$1.git" "refs/tags/$cand" "refs/tags/$cand^{}" 2>/dev/null | tail -n 1 | awk '{ print $1 }')
+        if [ -z "$own_sha" ] || [ "$cand_sha" != "$own_sha" ]; then
+          before=$cand
+          break
+        fi
+      done
     fi
   fi
   git -C "$2" fetch -q ${before:+"--shallow-exclude=$before"}
