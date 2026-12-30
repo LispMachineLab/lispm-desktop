@@ -47,6 +47,7 @@ test:
 	  -l test/lispm-desktop-bundles-test.el \
 	  -l test/lispm-desktop-split-compat-test.el \
 	  -l test/lispm-desktop-welcome-test.el \
+	  -l test/lispm-desktop-pointer-interaction-test.el \
 	  -l test/lispm-desktop-sidebar-interaction-test.el \
 	  -l test/lispm-desktop-early-test.el \
 	  -l test/lispm-desktop-agent-optional-test.el \

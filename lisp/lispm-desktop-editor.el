@@ -185,33 +185,42 @@ This is a `tab-bar-tab-post-select-functions' function."
   (let ((window (posn-window position))
         (point (posn-point position)))
     (when (and (window-live-p window) (integer-or-marker-p point))
-      (get-text-property point 'lispm-desktop-editor-view (window-buffer window)))))
+      (with-current-buffer (window-buffer window)
+        (when (<= (point-min) point (point-max))
+          (get-text-property point 'lispm-desktop-editor-view))))))
 
-(defun lispm-desktop-editor--read-tab-release ()
-  "Read events until the mouse button releases, handling frame switches."
-  (let ((ev (lispm-ui-modal-read-event)))
-    (while (and (consp ev)
-                (memq (car ev) '(switch-frame mouse-movement select-window)))
-      (when (eq (car ev) 'switch-frame)
-        (handle-switch-frame ev))
-      (setq ev (lispm-ui-modal-read-event)))
-    ev))
+(defun lispm-desktop-editor--over-tab-p (event window view)
+  "Return non-nil if EVENT ends on WINDOW's tab for VIEW."
+  (let ((position (event-end event)))
+    (and (eq (posn-window position) window)
+         (eq (lispm-desktop-editor--tab-at position) view))))
 
 (defun lispm-desktop-editor-tab-press (event)
   "Switch sidebar tabs when EVENT is released over the same tab.
 Moving within a label still chooses it; releasing outside it cancels."
   (interactive "e")
-  (let* ((start (event-start event))
-         (window (posn-window start))
-         (view (lispm-desktop-editor--tab-at start))
-         (release (when view (lispm-desktop-editor--read-tab-release))))
-    (when (and (consp release)
-               (eq (event-basic-type release) 'mouse-1)
-               (window-live-p window)
-               (eq (posn-window (event-end release)) window)
-               (eq (lispm-desktop-editor--tab-at (event-end release)) view))
-      (with-selected-frame (window-frame window)
-        (lispm-desktop-sidebar-select view)))))
+  (when-let* ((start (event-start event))
+              (window (posn-window start))
+              (view (lispm-desktop-editor--tab-at start)))
+    (let ((inside nil)
+          (committed nil))
+      (cl-labels ((preview (over)
+                    (unless (eq inside over)
+                      (setq inside over)
+                      (lispm-desktop-editor--render-strip (and over view))
+                      (redisplay t)))
+                  (motion (move)
+                    (preview (lispm-desktop-editor--over-tab-p move window view))))
+        (unwind-protect
+            (progn
+              (preview t)
+              (when-let* ((release (lispm-desktop-platinum-track-press window #'motion))
+                          ((lispm-desktop-editor--over-tab-p release window view)))
+                (with-selected-frame (window-frame window)
+                  ;; The sidebar change hook draws the committed state.
+                  (lispm-desktop-sidebar-select view)
+                  (setq committed t))))
+          (unless committed (preview nil)))))))
 
 (defun lispm-desktop-editor-tab-click (event)
   "Show the sidebar view whose tab EVENT clicked, or hide it when shown."
@@ -238,14 +247,15 @@ LispM speaks."
 (defvar-local lispm-desktop-editor--strip-width nil
   "The width in pixels the title strip's tabs were last drawn for.")
 
-(defun lispm-desktop-editor--render-strip ()
-  "Draw the title strip: its title, and a tab per sidebar view, standing on
-the edge of the windows below, which runs across the strip."
+(defun lispm-desktop-editor--render-strip (&optional pressed)
+  "Draw the title and one tab per sidebar view along the window edge.
+Preview the toggle of PRESSED, if given, without changing the sidebar."
   (when-let* ((buffer (get-buffer lispm-desktop-editor-strip-buffer-name)))
     (with-current-buffer buffer
       (let* ((inhibit-read-only t)
              (frame (lispm-desktop-editor-frame))
-             (shown (with-selected-frame frame (lispm-desktop-sidebar-current-view)))
+             (current (with-selected-frame frame (lispm-desktop-sidebar-current-view)))
+             (shown (if pressed (unless (eq pressed current) pressed) current))
              (window (get-buffer-window buffer frame))
              ;; A line as wide as its window would wrap.
              (width (1- (if window (window-body-width window t) (frame-inner-width frame)))))
