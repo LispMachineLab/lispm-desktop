@@ -335,6 +335,7 @@ with the keyboard; put its application in front.  Return the window."
   (when-let* ((frame (lispm-desktop-app-window-frame id)))
     (when (framep frame)
       (set-frame-parameter frame 'lispm-desktop-warm-pooled nil))
+    (lispm-desktop-app-window-roll-down frame)
     (lispm-desktop-apps-show-window frame)
     (lispm-desktop-platinum-raise-window frame)
     (select-frame-set-input-focus frame)
@@ -399,29 +400,53 @@ does; SIZE, (WIDTH . HEIGHT) in pixels, sizes it, by default the kind's
   "Return non-nil while FRAME, a floating window, is rolled up."
   (and (frame-live-p frame) (lispm-desktop-platinum-rolled-up-height frame) t))
 
+(defun lispm-desktop-app-window--yield-keyboard (frame)
+  "Pass the keyboard on from FRAME when only its title remains."
+  (unless (or (lispm-desktop-apps-focus-after frame) (lispm-desktop-apps-hidden-p))
+    (lispm-desktop-apps-set-frontmost 'desktop)))
+
+(defun lispm-desktop-app-window--guard-rolled-body ()
+  "Keep keys out of an invisible document after a title click or drag.
+The window system can select a rolled-up frame again.  By the time
+this hook runs, Emacs has already looked up the hidden buffer's key."
+  (when (and (lispm-desktop-app-window-rolled-p (selected-frame))
+             (lispm-desktop-typed-event-p last-command-event)
+             (not (memq this-command
+                        '(lispm-desktop-window-menu lispm-desktop-platinum-menu-bar-open
+                          lispm-desktop-apps-next lispm-desktop-apps-next-window
+                          lispm-desktop-workspaces-switch lispm-desktop-workspaces-next
+                          lispm-desktop-workspaces-previous lispm-desktop-app-stickies-roll))))
+    (setq this-command #'ignore)
+    (lispm-desktop-app-window--yield-keyboard (selected-frame))))
+
 (defun lispm-desktop-app-window-roll-up (frame)
   "Roll FRAME, a floating window, up into its title bar, as its kind's
 :roll does it; return non-nil once it is rolled up."
   (let ((roll (lispm-desktop-app-window--get (lispm-desktop-app-window-id frame) :roll)))
     (unless (or (not roll) (lispm-desktop-app-window-rolled-p frame))
-      (if (eq roll 'chrome)
-          (let ((window (frame-root-window frame)))
-            (set-window-parameter window 'header-line-format 'none)
-            (set-window-parameter window 'mode-line-format 'none)
-            (lispm-desktop-platinum-roll-up frame (window-tab-line-height window))
-            t)
-        (with-selected-frame frame
-          (let ((config (current-window-configuration)))
-            (when-let* ((height (funcall roll frame)))
-              (set-frame-parameter frame 'lispm-desktop-app-window-unrolled config)
-              (lispm-desktop-platinum-roll-up frame height)
-              t)))))))
+      (when-let* ((height
+                   (if (eq roll 'chrome)
+                       (let ((window (frame-root-window frame)))
+                         (set-window-parameter window 'header-line-format 'none)
+                         (set-window-parameter window 'mode-line-format 'none)
+                         (window-tab-line-height window))
+                     (with-selected-frame frame
+                       (let ((config (current-window-configuration)))
+                         (when-let* ((height (funcall roll frame)))
+                           (set-frame-parameter frame 'lispm-desktop-app-window-unrolled config)
+                           height))))))
+        (lispm-desktop-platinum-roll-up frame height)
+        (with-current-buffer (window-buffer (frame-root-window frame))
+          (add-hook 'pre-command-hook #'lispm-desktop-app-window--guard-rolled-body -100 t))
+        t))))
 
 (defun lispm-desktop-app-window-roll-down (frame)
   "Roll FRAME, a floating window rolled up, down again as it was."
   (when (lispm-desktop-app-window-rolled-p frame)
     (let ((config (frame-parameter frame 'lispm-desktop-app-window-unrolled))
           (window (frame-root-window frame)))
+      (with-current-buffer (window-buffer window)
+        (remove-hook 'pre-command-hook #'lispm-desktop-app-window--guard-rolled-body t))
       (lispm-desktop-platinum-roll-down frame (lispm-desktop-platinum-rolled-up-height frame))
       (set-window-parameter window 'header-line-format nil)
       (set-window-parameter window 'mode-line-format nil)
@@ -435,7 +460,10 @@ does; SIZE, (WIDTH . HEIGHT) in pixels, sizes it, by default the kind's
   (when (frame-live-p frame)
     (if (lispm-desktop-app-window-rolled-p frame)
         (lispm-desktop-app-window-roll-down frame)
-      (lispm-desktop-app-window-roll-up frame))))
+      (when (lispm-desktop-app-window-roll-up frame)
+        (when (lispm-desktop-app-window-keyboard-p frame)
+          (lispm-desktop-app-window--yield-keyboard frame))
+        t))))
 
 (defun lispm-desktop-app-window-collapse-box (window)
   "Roll WINDOW's floating window up into its title bar, or down again, from
@@ -631,6 +659,17 @@ This is one of `delete-frame-functions'."
 
 ;;;; With the application in front
 
+(defun lispm-desktop-app-window--front-window (app)
+  "Prefer the window of APP that has just received the keyboard.
+Several windows may belong to the same application.  Registration
+order can put a rolled-up note ahead of the one now being edited."
+  (let ((selected (selected-frame)))
+    (if (and (rassq selected lispm-desktop-app-window--frames)
+             (eq (frame-parameter selected 'lispm-desktop-app) app)
+             (lispm-desktop-apps-focusable-p selected))
+        selected
+      (lispm-desktop-app-window-of-app app))))
+
 (defun lispm-desktop-app-window--follow-frontmost (app)
   "Show the floating windows unless the application APP in front hides them,
 as the full-screen editor and browser do, which they would cover; hide
@@ -651,7 +690,7 @@ This is one of `lispm-desktop-apps-frontmost-functions'."
                  (lispm-desktop-platinum-show-window frame))
                 ((and (not shown) (frame-visible-p frame))
                  (lispm-desktop-platinum-hide-window frame))))))
-    (when-let* ((front (lispm-desktop-app-window-of-app app))
+    (when-let* ((front (lispm-desktop-app-window--front-window app))
                 ((lispm-desktop-app-window--get (lispm-desktop-app-window-id front) :raise t))
                 ((frame-visible-p front))
                 ((or showed-any (not (eq front lispm-desktop-app-window--presenting)))))
@@ -662,7 +701,7 @@ This is one of `lispm-desktop-apps-frontmost-functions'."
 menu bar menu closes: a click on the menu bar focuses the frame under it,
 and the application stays in front."
   (when-let* ((frame (lispm-desktop-app-window-of-app (lispm-desktop-apps-frontmost)))
-              ((frame-visible-p frame))
+              ((lispm-desktop-apps-focusable-p frame))
               ((not (eq (selected-frame) frame)))
               (refocus (lispm-desktop-app-window--get (lispm-desktop-app-window-id frame)
                                                       :refocus-p #'always))

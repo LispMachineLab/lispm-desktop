@@ -577,6 +577,7 @@ desktop show with it."
       (run-hooks 'lispm-desktop-activate-hook))
     (unless (lispm-desktop-browser-floating-p)
       (setq lispm-desktop-browser--frame (lispm-desktop-browser--make-frame screen)))
+    (lispm-desktop-browser--unshade)
     (with-selected-frame lispm-desktop-browser--frame
       (cond ((lispm-desktop-browser--window)
              (when shown (set-window-buffer (lispm-desktop-browser--window) shown)))

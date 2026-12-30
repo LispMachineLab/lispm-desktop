@@ -281,10 +281,11 @@ checked; the one SELECTED is inverted."
   (propertize (concat " " (if current "✓ " "") (lispm-desktop-editor-workspace-title name) " ")
               'face (if selected 'lispm-desktop-label-selected 'lispm-desktop-label)))
 
-(defun lispm-desktop-workspaces--text (names layouts current selected width)
+(defun lispm-desktop-workspaces--text (names layouts current selected width &optional pressed)
   "Return the panel's text: the thumbnails of NAMES in rows, their labels,
 and the buttons.  LAYOUTS are their layouts, CURRENT the name of the one
-in front, SELECTED the index chosen, WIDTH the panel's in pixels."
+in front, SELECTED the focus index (thumbnails then buttons), WIDTH the
+panel's in pixels, and PRESSED the button command held by the pointer."
   (let ((rows (seq-partition (seq-map-indexed #'cons names) lispm-desktop-workspaces-columns)))
     (concat
      (lispm-desktop-platinum-draw-title-bar width t (lispm-ui-icon 'emacs)
@@ -321,7 +322,8 @@ in front, SELECTED the index chosen, WIDTH the panel's in pixels."
          (propertize " " 'display `(space :height (,lispm-desktop-workspaces-gap))) "\n"))
       rows "")
      (propertize " " 'display `(space :align-to (,lispm-desktop-workspaces-gap)))
-     (lispm-desktop-workspaces--buttons)
+     (lispm-desktop-workspaces--buttons
+      (lispm-desktop-workspaces--action selected (length names)) pressed)
      "\n"
      (propertize " " 'display '(space :height (6))) "\n"
      (propertize " " 'display `(space :align-to (,lispm-desktop-workspaces-gap)))
@@ -329,10 +331,17 @@ in front, SELECTED the index chosen, WIDTH the panel's in pixels."
      "\n"
      (propertize " " 'display '(space :height (12))))))
 
-(defun lispm-desktop-workspaces--buttons ()
-  "Return the panel's row of push buttons."
+(defun lispm-desktop-workspaces--action (selected count)
+  "Return the command at SELECTED following COUNT thumbnails, or nil."
+  (when (>= selected count)
+    (cadr (nth (- selected count) lispm-desktop-workspaces--actions))))
+
+(defun lispm-desktop-workspaces--buttons (&optional focused pressed)
+  "Draw the buttons with command FOCUSED ringed and PRESSED pushed in."
   (mapconcat (pcase-lambda (`(,label ,command))
-               (propertize (lispm-ui-push-button (lispm-desktop-tr label))
+               (propertize (lispm-ui-push-button (lispm-desktop-tr label)
+                                                  :focused (eq focused command)
+                                                  :state (and (eq pressed command) 'pressed))
                            'lispm-desktop-workspace-action command 'pointer 'hand))
              lispm-desktop-workspaces--actions (propertize " " 'display '(space :width (6)))))
 
@@ -349,16 +358,26 @@ enough for its buttons and its keys too."
           (max (string-pixel-width (lispm-desktop-workspaces--buttons))
                (string-pixel-width (lispm-desktop-workspaces--hint))))))
 
-(defun lispm-desktop-workspaces--target (event frame)
-  "Return what EVENT is over in panel FRAME: (workspace . INDEX), (action .
-COMMAND), or nil."
-  (when-let* ((position (lispm-ui-modal-over event frame))
-              (point (posn-point position)))
-    (with-current-buffer (window-buffer (posn-window position))
-      (cond ((get-text-property point 'lispm-desktop-workspace)
-             (cons 'workspace (get-text-property point 'lispm-desktop-workspace)))
-            ((get-text-property point 'lispm-desktop-workspace-action)
-             (cons 'action (get-text-property point 'lispm-desktop-workspace-action)))))))
+(defun lispm-desktop-workspaces--over (event frame)
+  "Return EVENT's position on FRAME, ignoring events for dead windows."
+  (when (window-live-p (posn-window (event-end event)))
+    (lispm-ui-modal-over event frame)))
+
+(defun lispm-desktop-workspaces--target (event frame names)
+  "Return the workspace from NAMES or action under EVENT in panel FRAME."
+  (when-let* ((position (lispm-desktop-workspaces--over event frame))
+              (window (posn-window position))
+              (point (posn-point position))
+              ((integerp point)))
+    (with-current-buffer (window-buffer window)
+      (when (and (<= (point-min) point) (< point (point-max)))
+        (let ((index (get-text-property point 'lispm-desktop-workspace))
+              (command (get-text-property point 'lispm-desktop-workspace-action)))
+          (cond ((and (natnump index) (< index (length names)))
+                 (cons 'workspace index))
+                ((and command (seq-some (lambda (action) (eq (cadr action) command))
+                                        lispm-desktop-workspaces--actions))
+                 (cons 'action command))))))))
 
 (defun lispm-desktop-workspaces--event-move (event role columns)
   "Return the selection delta for EVENT and ROLE across COLUMNS, or nil.
@@ -368,6 +387,85 @@ Command-` step as the system's window switchers do."
         ((or (memq role '(previous left)) (memq event '(C-S-tab ?\M-~))) -1)
         ((eq role 'down) columns)
         ((eq role 'up) (- columns))))
+
+(defun lispm-desktop-workspaces--read (popup names selected columns redraw)
+  "Read the choice in POPUP for workspace NAMES in COLUMNS.
+SELECTED starts on a thumbnail.  Call REDRAW with the focus index
+and the pressed command when either changes."
+  (let* ((count (length names))
+         (controls (+ count (length lispm-desktop-workspaces--actions)))
+         (workspace selected)
+         held pressed)
+    (cl-labels
+        ((target (event) (lispm-desktop-workspaces--target event popup names))
+         (paint (index button)
+           (unless (and (= selected index) (eq pressed button))
+             (setq selected index pressed button)
+             (when (< index count) (setq workspace index))
+             (funcall redraw selected pressed)))
+         (choose (item)
+           (throw 'done
+                  (if (eq (car item) 'workspace)
+                      (cons 'workspace (nth (cdr item) names))
+                    item))))
+      (track-mouse
+        (catch 'done
+          (while t
+            (let* ((event (lispm-ui-modal-read))
+                   (role (lispm-ui-modal-role event))
+                   (move (lispm-desktop-workspaces--event-move event role columns)))
+              (cond
+               ((eq role 'cancel) (throw 'done nil))
+               ((or (eq event 'lispm-ui-touch-cancel)
+                    (memq (car-safe event) '(focus-out switch-frame)))
+                (setq held nil)
+                (paint selected nil))
+               ((memq role '(confirm press))
+                (choose (if-let* ((action (lispm-desktop-workspaces--action selected count)))
+                            (cons 'action action)
+                          (cons 'workspace selected))))
+               ;; Walking the menu bar, Left and Right go to the menus beside.
+               ((and lispm-ui-menu-bar-step (memq role '(right left)))
+                (throw 'lispm-ui-menu-bar-step move))
+               (move
+                ;; Only Tab and Backtab reach the action row.  C-Tab and
+                ;; arrows continue from the last highlighted workspace.
+                (setq held nil)
+                (paint (if (memq role '(next previous))
+                           (lispm-ui-modal-cycle selected move controls)
+                         (lispm-ui-modal-cycle workspace move count))
+                       nil))
+               ((and (characterp event) (<= ?1 event ?9) (<= (- event ?0) count))
+                (choose (cons 'workspace (- event ?1))))
+               ((mouse-movement-p event)
+                (let ((over (target event)))
+                  (cond (held
+                         (paint selected (and (eq (car held) 'action)
+                                              (equal over held) (cdr held))))
+                        ((eq (car over) 'workspace)
+                         (paint (cdr over) nil)))))
+               ((lispm-ui-modal-mouse-down-p event)
+                (unless (lispm-desktop-workspaces--over event popup)
+                  ;; Even a standalone panel owns the dismissing click.
+                  (when-let* (((fboundp 'lispm-ui-menu--drain-outside-drag))
+                              (up (lispm-ui-menu--drain-outside-drag))
+                              (handoff (bound-and-true-p lispm-ui-menu-outside-click-function))
+                              (owner (posn-window (event-start event)))
+                              ((or (window-live-p owner) (frame-live-p owner))))
+                    (funcall handoff event up))
+                  (throw 'done nil))
+                (setq held (target event))
+                (paint (if (eq (car held) 'workspace) (cdr held) selected)
+                       (and (eq (car held) 'action) (cdr held))))
+               ((lispm-ui-modal-mouse-up-p event)
+                ;; A release by itself can be the end of the click that
+                ;; opened the panel.  Never treat it as a fresh choice.
+                (when (and held (equal held (target event))) (choose held))
+                (setq held nil)
+                (paint selected nil))
+               ((lispm-desktop-typed-event-p event)
+                (push event unread-command-events)
+                (throw 'done nil))))))))))
 
 (defun lispm-desktop-workspaces-choose (&optional step x y)
   "Show the workspaces' panel and return what was chosen, or nil.
@@ -388,70 +486,23 @@ X, Y of the screen frame, or stands over its upper middle."
          (columns (min lispm-desktop-workspaces-columns (max 1 count)))
          (width (lispm-desktop-workspaces--width columns))
          (lispm-desktop-workspaces--images nil)
-         (popup (lispm-ui-popup-make-frame screen))
-         (choice nil))
-    (when names
+         (popup (and names (lispm-ui-popup-make-frame screen))))
+    (when popup
       (unwind-protect
-          (cl-flet ((redraw ()
-                      (lispm-ui-popup-fill popup (lispm-desktop-workspaces--text names layouts current
-                                                                                       selected width))
+          (cl-flet ((redraw (index pressed)
+                      (lispm-ui-popup-fill
+                       popup (lispm-desktop-workspaces--text names layouts current index width pressed))
                       (redisplay t)))
-            (redraw)
+            (redraw selected nil)
             (lispm-ui-popup-set-size popup width 400)
             (lispm-ui-popup-set-size popup width (cdr (window-text-pixel-size
-                                                         (frame-root-window popup) nil nil nil nil)))
+                                                       (frame-root-window popup) nil nil nil nil)))
             (lispm-ui-popup-show popup (or x (/ (- (frame-pixel-width screen) width) 2))
                                        (or y (/ (frame-pixel-height screen) 6)))
-            (track-mouse
-              (catch 'done
-                (while t
-                  (let* ((event (lispm-ui-modal-read))
-                         (role (lispm-ui-modal-role event))
-                         (move (lispm-desktop-workspaces--event-move event role columns)))
-                    (cond
-                     ((eq role 'cancel) (throw 'done nil))
-                     ((memq role '(confirm press))
-                      (setq choice (cons 'workspace (nth selected names)))
-                      (throw 'done nil))
-                     ;; Walking the menu bar, Left and Right go to the
-                     ;; menus beside; Tab still moves among workspaces.
-                     ((and lispm-ui-menu-bar-step (eq role 'right))
-                      (throw 'lispm-ui-menu-bar-step 1))
-                     ((and lispm-ui-menu-bar-step (eq role 'left))
-                      (throw 'lispm-ui-menu-bar-step -1))
-                     (move
-                      (setq selected (lispm-ui-modal-cycle selected move count)) (redraw))
-                     ((and (characterp event) (<= ?1 event ?9) (<= (- event ?0) count))
-                      (setq choice (cons 'workspace (nth (- event ?1) names)))
-                      (throw 'done nil))
-                     ((mouse-movement-p event)
-                      (pcase (lispm-desktop-workspaces--target event popup)
-                        (`(workspace . ,index)
-                         (unless (= index selected)
-                           (setq selected index) (redraw)))))
-                     ((lispm-ui-modal-mouse-down-p event)
-                      (unless (lispm-ui-modal-over event popup)
-                        (throw 'done nil)))
-                     ((lispm-ui-modal-mouse-up-p event)
-                      (pcase (lispm-desktop-workspaces--target event popup)
-                        (`(workspace . ,index)
-                         (setq choice (cons 'workspace (nth index names)))
-                         (throw 'done nil))
-                        (`(action . ,command)
-                         (setq choice (cons 'action command))
-                         (throw 'done nil))))
-                     ((and (consp event) (memq (event-basic-type event)
-                                               '(wheel-up wheel-down mouse-4 mouse-5))))
-                     ((lispm-desktop-typed-event-p event)
-                      ;; Any other key closes the panel and goes where it
-                      ;; was typed.  Other events, such as the area a
-                      ;; mouse event comes from, are passed over: the
-                      ;; release of the click that dropped the panel from
-                      ;; the menu bar comes as `tab-bar', then the release.
-                      (push event unread-command-events)
-                      (throw 'done nil))))))))
-        (lispm-ui-popup-dispose popup)))
-    choice))
+            (lispm-ui-modal-with-raw-input
+             (lambda ()
+               (lispm-desktop-workspaces--read popup names selected columns #'redraw))))
+        (lispm-ui-popup-dispose popup)))))
 
 (defun lispm-desktop-workspaces--open (step &optional x y)
   "Choose a workspace from the panel, STEP from the one in front, and go."

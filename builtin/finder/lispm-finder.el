@@ -440,6 +440,7 @@ With prefix argument EXTERNAL, open a disk item in the system's default app."
 
 (defvar lispm-ui-intercepting nil)
 (defvar lispm-ui--intercepting nil)
+(defvar lispm-ui-form-select-initial)
 (declare-function lispm-ui-form-prompt "lispm-ui-form-dress" (prompt &rest args))
 (declare-function lispm-ui-choose-file-in-minibuffer "lispm-ui-ask" (title file directory predicate))
 (declare-function lispm-ui-choose-remember "lispm-ui-file-dialog" (file))
@@ -466,7 +467,9 @@ buffer or buffer name, returns nil if that buffer is not live."
 (defun lispm-finder-new-folder (name)
   "Make a folder called NAME in the folder shown, and select it."
   (interactive
-   (let ((buf (lispm-finder--buffer)))
+   ;; Older UI versions ignore the binding and still accept the prompt.
+   (let ((buf (lispm-finder--buffer))
+         (lispm-ui-form-select-initial t))
      (with-current-buffer buf
        (lispm-finder--real-only)
        (list (lispm-finder--read-string

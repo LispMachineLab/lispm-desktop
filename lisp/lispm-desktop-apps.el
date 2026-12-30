@@ -255,6 +255,14 @@ The window system orders the frames carrying them."
                (lispm-desktop-apps-windows screen))
    (frame-list-z-order screen)))
 
+(defun lispm-desktop-apps-focusable-p (frame)
+  "Return non-nil if FRAME has visible content to receive the keyboard.
+A rolled-up window still has a visible frame, but only its title shows."
+  (and (frame-live-p frame)
+       (eq (frame-visible-p frame) t)
+       (not (frame-parameter frame 'lispm-desktop-buried))
+       (not (lispm-desktop-platinum-rolled-up-height frame))))
+
 (defun lispm-desktop-apps-focus-after (frame)
   "Give the keyboard to what comes after FRAME, a floating window going
 away: the window shown right behind it, as on Mac OS 9 the next window
@@ -267,7 +275,8 @@ nil."
     (when (frame-live-p screen)
       (let* ((hidden (lispm-desktop-apps-hidden-p screen))
              (next (seq-find (lambda (other)
-                               (and (not (eq other frame)) (frame-visible-p other)))
+                               (and (not (eq other frame))
+                                    (lispm-desktop-apps-focusable-p other)))
                              (if hidden
                                  (lispm-desktop-apps-windows-out-in-order screen)
                                (lispm-desktop-apps-windows-in-order screen)))))
@@ -492,14 +501,15 @@ has a page open, Control Panels while they are open."
   (interactive)
   (let* ((screen (lispm-desktop-apps-screen))
          (hidden (lispm-desktop-apps-hidden-p screen))
-         (floating (seq-filter #'frame-visible-p (lispm-desktop-apps-windows screen)))
-         (targets (append floating
-                          (when (and (frame-live-p screen) (not hidden) floating)
+         (shown (seq-filter #'frame-visible-p (lispm-desktop-apps-windows screen)))
+         (targets (append (seq-filter #'lispm-desktop-apps-focusable-p shown)
+                          (when (and (frame-live-p screen) (not hidden) shown)
                             (list screen))))
          (current (selected-frame))
          (index (seq-position targets current)))
     (if (null targets)
-        (call-interactively #'lispm-desktop-apps-next)
+        ;; Activating an application could reopen a window we just skipped.
+        (unless shown (call-interactively #'lispm-desktop-apps-next))
       (let ((next (nth (mod (1+ (or index -1)) (length targets)) targets)))
         (if (eq next screen)
             (progn
