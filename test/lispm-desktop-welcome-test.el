@@ -141,5 +141,85 @@
           (setq lispm-desktop-genera--listener-output "New reply")
           (should-not (lispm-desktop-genera--update-listener-row (selected-window))))))))
 
+(ert-deftest lispm-desktop-welcome-click-flushes-command ()
+  "Show the shared command immediately on clicking the background desktop."
+  (save-window-excursion
+    (delete-other-windows)
+    (with-temp-buffer
+      (let ((lispm-desktop-buffer-name (buffer-name))
+            (lispm-desktop-look 'genera)
+            (lispm-ui-look 'genera)
+            (lispm-desktop-apps--frontmost 'editor)
+            (lispm-desktop--last-click nil)
+            (lispm-desktop-finder--had-focus nil)
+            (lispm-desktop-genera--listener-input "(+ 2 3)")
+            (lispm-desktop-genera--listener-working-text nil)
+            (lispm-desktop-genera--input-timer nil)
+            (lispm-desktop-genera--mirror-timer nil)
+            (desktop (split-window-right)))
+        (lispm-desktop-mode)
+        (set-window-buffer desktop (current-buffer))
+        (let ((inhibit-read-only t))
+          (lispm-desktop-genera-insert-canvas
+           '(image :type svg :data "<svg/>") 800 600 '(120 . 250) t))
+        (cl-letf (((symbol-function 'lispm-desktop-editor--render-splash) #'ignore)
+                  ((symbol-function 'lispm-desktop-platinum-redraw-menu-bar) #'ignore)
+                  ((symbol-function 'run-at-time) (lambda (&rest _) (timer-create))))
+          (setq lispm-desktop-genera--listener-input "(+ 5 7)")
+          (lispm-desktop-genera--refresh-listener)
+          (should lispm-desktop-genera--mirror-timer)
+          (lispm-desktop-mouse-select (list 'down-mouse-1 (list desktop 1 '(12 . 5) 0)))
+          (should (string-search "(+ 5 7)" (buffer-string)))
+          (should-not lispm-desktop-genera--mirror-timer))))))
+
+(ert-deftest lispm-desktop-welcome-bounded-output ()
+  "Wrap a bounded prefix of a result or the tail of a streaming reply."
+  (with-temp-buffer
+    (let ((lispm-desktop-genera--listener-output
+           (concat "BEGIN" (make-string 8192 ?x) "终"))
+          (lispm-desktop-genera--listener-ai-active nil)
+          (truncate (symbol-function 'truncate-string-to-width))
+          (largest 0))
+      (cl-letf (((symbol-function 'truncate-string-to-width)
+                 (lambda (text &rest args)
+                   (setq largest (max largest (length text)))
+                   (apply truncate text args)))
+                ((symbol-function 'lispm-system-agent) #'ignore)
+                ((symbol-function 'lispm-agent-working-p) (lambda (_) t)))
+        (let ((head (lispm-desktop-genera--welcome-output 24 3)))
+          (should (= 3 (length head)))
+          (should (string-prefix-p "BEGIN" (car head)))
+          (should (string-suffix-p "…" (car (last head)))))
+        (setq lispm-desktop-genera--listener-ai-active t)
+        (dolist (width '(10 24))
+          (let ((line (car (lispm-desktop-genera--welcome-output width 1))))
+            (should (<= (string-width line) width))
+            (should (string-suffix-p "终" line))))
+        (let ((svg (lispm-desktop-genera-welcome-svg 640 400)))
+          (should (string-search "终</text>" svg)))
+        (let ((svg (lispm-desktop-genera-welcome-svg 640 140)))
+          (should (string-search "终</text>" svg)))
+        ;; The largest SVG viewport fits twelve lines of at most 78 columns.
+        (should (< largest (* 3 12 78)))
+        (setq lispm-desktop-genera--listener-output "ok")
+        (should-not (lispm-desktop-genera--welcome-output 10 -2))))))
+
+(ert-deftest lispm-desktop-welcome-large-font-keeps-result ()
+  "Reserve a tall native prompt below the last SVG result and above the footer."
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'frame-char-height) (lambda (&optional _) 40)))
+      (let* ((lispm-desktop-genera--listener-output "Result 42")
+             (svg (lispm-desktop-genera-welcome-svg 1024 700))
+             (image (list 'image :type 'svg :data svg)))
+        (should (string-match "y=\"\\([0-9]+\\)\"[^>]+>Result 42</text>" svg))
+        (let ((baseline (string-to-number (match-string 1 svg))))
+          (lispm-desktop-genera-insert-canvas
+           image 1024 700 lispm-desktop-genera--welcome-cursor-xy t)
+          (should (get-text-property 1 'lispm-desktop-listener-columns))
+          (should (>= (nth 4 (car (get-text-property 1 'display))) (+ baseline 4))))
+        (erase-buffer)
+        (lispm-desktop-genera-insert-canvas image 640 200 '(120 . 130) t)
+        (should (get-text-property 4 'lispm-desktop-cursor-anchor))))))
+
 (provide 'lispm-desktop-welcome-test)
 ;;; lispm-desktop-welcome-test.el ends here

@@ -628,12 +628,15 @@ candidate box align with the inline `Command: █' prompt.")
           (force-mode-line-update)
           (lispm-desktop--render win))))))
 
-(defun lispm-desktop-genera--sync-desktop-listener ()
-  "Flush any deferred Listener drawing when the desktop comes forward."
-  (when lispm-desktop-genera--mirror-timer
+(defun lispm-desktop-genera--sync-desktop-listener (&optional app)
+  "Flush deferred Listener drawing on activation or when APP becomes the desktop."
+  (when (and (or (null app) (eq app 'desktop))
+             (or lispm-desktop-genera--mirror-timer lispm-desktop-genera--input-timer))
     (lispm-desktop-genera--draw-desktop-listener)))
 
 (add-hook 'lispm-desktop-activate-hook #'lispm-desktop-genera--sync-desktop-listener)
+;; Clicking the desktop behind a floating editor skips the activation hook.
+(add-hook 'lispm-desktop-apps-frontmost-functions #'lispm-desktop-genera--sync-desktop-listener)
 
 (defun lispm-desktop-genera--refresh-listener ()
   "Update the foreground Listener now, deferring the desktop behind it."
@@ -734,9 +737,17 @@ candidate box align with the inline `Command: █' prompt.")
 (with-eval-after-load 'lispm-bar
   (lispm-desktop-genera--ensure-agent-hooks))
 
+(defun lispm-desktop-genera--output-slice (text width rows tail)
+  "Bound TEXT for wrapping to WIDTH by ROWS, keeping the end if TAIL.
+Allow extra characters for combining marks and a partial line."
+  (let ((limit (* 2 (1+ rows) (1+ width))))
+    (cond ((<= (length text) limit) text)
+          (tail (concat "…" (substring text (- limit))))
+          (t (concat (substring text 0 limit) "…")))))
+
 (defun lispm-desktop-genera--wrap-lines (text max-cols)
   "Wrap TEXT into visual lines each at most MAX-COLS display columns wide."
-  (let ((max-cols (max 16 max-cols))
+  (let ((max-cols (max 1 max-cols))
         (result nil))
     (dolist (raw-line (split-string (or text "") "\n"))
       (if (<= (string-width raw-line) max-cols)
@@ -744,7 +755,7 @@ candidate box align with the inline `Command: █' prompt.")
         (let ((rem raw-line))
           (while (> (string-width rem) max-cols)
             (let* ((chunk (truncate-string-to-width rem max-cols))
-                   (len (max 1 (length chunk)))
+                   (len (length chunk))
                    (space-pos (let ((half (/ len 2))
                                     (pos nil)
                                     (i (1- len)))
@@ -753,7 +764,8 @@ candidate box align with the inline `Command: █' prompt.")
                                     (setq pos i))
                                   (setq i (1- i)))
                                 pos))
-                   (cut (if space-pos (1+ space-pos) len)))
+                   ;; A single wide character may exceed a narrow pane.
+                   (cut (if space-pos (1+ space-pos) (max 1 len))))
               (push (string-trim-right (substring rem 0 cut)) result)
               (setq rem (string-trim-left (substring rem cut)))))
           (when (> (length rem) 0)
@@ -884,7 +896,7 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
     (cons (apply #'concat (nreverse parts))
           (if (> rows 0) (+ (* rows btn-h) (* (1- rows) gap-y)) 0))))
 
-(defun lispm-desktop-genera--welcome-prompt-svg (width height col-x col-w cur-y max-y max-chars wrapped-out fg)
+(defun lispm-desktop-genera--welcome-prompt-svg (width height col-x col-w cur-y max-y max-chars output fg)
   "Render the Listener output and `Command: █' prompt block at CUR-Y."
   (let* ((line-h 17)
          (avail (max 1 (min 12 (/ (max 13 (- (+ max-y 20) cur-y 16)) line-h))))
@@ -892,9 +904,14 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
                          (fboundp 'lispm-system-agent)
                          (fboundp 'lispm-agent-working-p)
                          (ignore-errors (lispm-agent-working-p (lispm-system-agent)))))
+         (wrapped-out
+          (lispm-desktop-genera--wrap-listener-output
+           (lispm-desktop-genera--output-slice output max-chars avail streaming)
+           max-chars))
          (vis-lines
           (cond
            ((<= (length wrapped-out) avail) wrapped-out)
+           ((and streaming (= avail 1)) (last wrapped-out))
            ((= avail 1)
             (list (concat (truncate-string-to-width (car wrapped-out) (1- max-chars)) "…")))
            (streaming
@@ -903,7 +920,7 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
             (append (seq-take wrapped-out (1- avail))
                     (list (concat (truncate-string-to-width
                                    (nth (1- avail) wrapped-out)
-                                   (max 8 (- max-chars 2)))
+                                   (max 0 (- max-chars 2)))
                                   "…"))))))
          (n-lines (max 1 (length vis-lines)))
          (prompt-y (+ cur-y 8 (* n-lines line-h)))
@@ -936,12 +953,11 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
     (setq lispm-desktop-genera--welcome-hits
           (append lispm-desktop-genera--welcome-hits
                   (list (list 'command col-x (- cur-y 10) col-w (+ (* n-lines line-h) 24)))))
-    (let* ((char-h (or (and (fboundp 'frame-char-height)
-                            (ignore-errors (frame-char-height)))
-                       14))
-           (cur-px (min (max 1 (+ col-x (* 6 (+ 9 (string-width in-str)))))
+    ;; The SVG prompt and its preceding result have fixed baselines.
+    ;; Grow a tall native input row downward, keeping that result intact.
+    (let* ((cur-px (min (max 1 (+ col-x (* 6 (+ 9 (string-width in-str)))))
                         (max 1 (- width 16))))
-           (cur-py (min (max 1 (- (+ prompt-y 4) (max 10 char-h)))
+           (cur-py (min (max 1 (- prompt-y 15))
                         (max 1 (- height 2)))))
       (setq lispm-desktop-genera--welcome-cursor-xy (cons cur-px cur-py)))
     (concat
@@ -1072,12 +1088,11 @@ elements including the bottom 2-line Mouse Documentation Line."
     ;; The input must remain on screen even when the reply is long.
     (let* ((max-chars (max 2 (/ (- col-w 12) 7)))
            (out-raw (or lispm-desktop-genera--listener-output "Ready."))
-           (wrapped-out (lispm-desktop-genera--wrap-listener-output
-                         (lispm-desktop-genera--display-output out-raw) max-chars)))
+           (output (lispm-desktop-genera--display-output out-raw)))
       (setq prompt-svg
             (lispm-desktop-genera--welcome-prompt-svg
              width height col-x col-w (max 12 (min cur-y (- max-y 26)))
-             max-y max-chars wrapped-out fg)))
+             max-y max-chars output fg)))
     (let ((body
            (concat
             (lispm-desktop-genera--welcome-chrome-svg
@@ -1213,15 +1228,17 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
 
 (defun lispm-desktop-genera--welcome-output (width rows)
   "Return up to ROWS of Listener output fitted to WIDTH."
-  (let* ((raw (or lispm-desktop-genera--listener-output ""))
-         (message (lispm-desktop-genera--display-output raw))
-         (lines (lispm-desktop-genera--wrap-lines message width)))
-    (cond ((<= rows 0) nil)
-          ((<= (length lines) rows) lines)
-          (lispm-desktop-genera--listener-ai-active (last lines rows))
-          (t (append (seq-take lines (1- rows))
-                     (list (concat (truncate-string-to-width
-                                    (nth (1- rows) lines) (1- width)) "…")))))))
+  (when (> rows 0)
+    (let* ((raw (or lispm-desktop-genera--listener-output ""))
+           (slice (lispm-desktop-genera--output-slice
+                   (lispm-desktop-genera--display-output raw)
+                   width rows lispm-desktop-genera--listener-ai-active))
+           (lines (lispm-desktop-genera--wrap-lines slice width)))
+      (cond ((<= (length lines) rows) lines)
+            (lispm-desktop-genera--listener-ai-active (last lines rows))
+            (t (append (seq-take lines (1- rows))
+                       (list (concat (truncate-string-to-width
+                                      (nth (1- rows) lines) (1- width)) "…"))))))))
 
 (defun lispm-desktop-genera-welcome-text (width height &optional focused logo)
   "Lay out FOCUSED actions and native Listener text in WIDTH by HEIGHT.
@@ -1746,7 +1763,8 @@ positions the IME candidate window directly under `Command: █'."
     ((and `(,_ . ,cy)
           (guard (and native (integerp width) (integerp height)
                       (integerp cy) (> cy 0) (>= width 160)
-                      (< (+ cy (max 20 (frame-char-height))) height))))
+                      ;; Preserve the bottom label, scroll bar and documentation.
+                      (<= (+ cy (max 20 (frame-char-height))) (- height 64)))))
      (lispm-desktop-genera--insert-listener-row image width height cy))
     ((and `(,cx . ,cy)
           (guard (and (integerp width) (integerp height)
