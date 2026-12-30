@@ -6,68 +6,21 @@
 #
 #   curl -fsSL https://lispm.ai/install.sh | sh
 #
-# On GNU/Linux, Debian 12 and 13 and Ubuntu 22.04 and 24.04 (and the
-# systems made from them), it installs GNU Emacs 31.1 with xwidgets, as
-# linux/build-emacs.sh builds it, in /opt/lispm/emacs with apt, checks
-# out LispM in ~/.lispm, installs its packages, and adds the command
-# lispm and LispM to the applications menu.  Uninstalling is
+# Run again to update.  See README.org for platform requirements and
+# removal instructions.  Defaults are ~/.lispm for LISPM_HOME and
+# /Applications or ~/Applications for LISPM_APP_DIR.  Set LISPM_OPEN=0
+# to leave LispM closed, or LISPM_EMACS=32 for experimental macOS builds.
+# The Kernel panel uses LISPM_STEP=stage and LISPM_STEP=switch on macOS.
 #
-#   sudo apt remove lispm-emacs
-#   rm -rf ~/.lispm ~/.local/bin/lispm ~/.local/share/applications/lispm.desktop
-#
-# On FreeBSD (amd64 and arm64), it uses an installed GNU Emacs 30.1+ or
-# installs Emacs and git with pkg, checks out LispM in ~/.lispm, installs
-# its packages, and adds ~/.local/bin/lispm and the desktop entry.
-#
-# On macOS:
-#
-# LispM.app is GNU Emacs, under LispM's name and icon, running LispM
-# Desktop: nothing needs to be known about Emacs to use it.  This script
-#
-#   1. installs Apple's command line tools, when they are missing (git,
-#      and the compiler Emacs turns its packages into machine code with);
-#   2. checks out the latest release of lispm (the unified monorepo) and
-#      lispm-browser side by side in ~/.lispm, or updates them to it;
-#   3. downloads GNU Emacs, as built, signed and notarized by
-#      https://github.com/jimeh/emacs-builds, checks it, and makes
-#      LispM.app of it in /Applications (else ~/Applications);
-#   4. installs the Emacs packages LispM Desktop uses, and the native
-#      modules of its terminals and browser, so that the first start has
-#      nothing to fetch or build;
-#   5. opens LispM.
-#
-# Run it again to update.  The checkouts keep what Emacs writes too, the
-# packages and your settings, and ~/.lispm/skills holds the skills you
-# wrote for LispM's agents, if any; uninstalling is
-#
-#   rm -rf /Applications/LispM.app ~/.lispm
-#
-# The environment changes where things go:
-#
-#   LISPM_HOME     the checkouts, ~/.lispm by default
-#   LISPM_APP_DIR  the folder LispM.app goes in
-#   LISPM_OPEN     0 to leave LispM closed at the end
-#   LISPM_EMACS    the GNU Emacs LispM.app is made of: 31, the default, or
-#                  32, experimental (see below); by default, the one
-#                  LispM.app has, when it is there
-#
-# For example, the experimental LispM:
-#
-#   curl -fsSL https://lispm.ai/install.sh | LISPM_EMACS=32 sh
-#
-# LispM's Kernel panel switches LispM.app to another Emacs in two steps,
-# with LISPM_STEP:
-#
-#   stage   makes LispM.app of LISPM_EMACS's Emacs in ~/.lispm/staging,
-#           LispM running on: downloaded and checked, or the one kept in
-#           ~/.lispm/backup when it is that Emacs
-#   switch  once LispM has quit, keeps LispM.app in ~/.lispm/backup, puts
-#           the staged one in its place, and opens it
-#
-# Everything is in functions, called on the last line, so that a download
-# cut short runs nothing.
+# The final call is deliberately last so an incomplete pipe cannot start
+# the installation.  Keep the Emacs build pins here for the Kernel panel.
 
 set -eu
+
+# The helper is versioned with this script, even across a checkout update.
+# Pin its Git object (git hash-object) and SHA-256 (shasum -a 256).
+RUNTIME_BLOB=f48266af95d859efeb7057962e4ec6aad94dda11
+RUNTIME_SHA256=0962955d40bd43f323c39352386632ff27eac95c105e191ede077941fd9d225c
 
 # The Emacs LispM.app is made of, by default: its release, its build for
 # each processor, and the version it is.
@@ -290,7 +243,7 @@ settle_places() {
     DESKTOP_SHIM_PREFIX=../sys/lispm/desktop
     DESKTOP_REPO_NAME=lispm
   else
-    LISPM_LAYOUT=split
+    LISPM_LAYOUT="split"
     LISPM_REPO=$SYS_DIR/lispm-desktop
     DESKTOP=$LISPM_REPO
     DESKTOP_SHIM_PREFIX=../sys/lispm-desktop
@@ -580,7 +533,7 @@ prepare_user_dir() {
 # rewriting user shims.  Shims are updated in `finish_desktop_update' only
 # after all split dependencies are fetched and `check_desktop_update' passes.
 migrate_to_split_layout() {
-  LISPM_LAYOUT=split
+  LISPM_LAYOUT="split"
   LISPM_REPO=$SYS_DIR/lispm-desktop
   DESKTOP=$LISPM_REPO
   DESKTOP_SHIM_PREFIX=../sys/lispm-desktop
@@ -815,7 +768,8 @@ file_size() {
 }
 
 # Print the SHA-256 of FILE.
-sha256() {
+# Leave sha256 available to command -v and to FreeBSD's sha256 -q.
+file_sha256() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | cut -d' ' -f1
   elif command -v sha256 >/dev/null 2>&1; then
@@ -848,200 +802,6 @@ download() {
     note "The download stopped at $((size / 1000000)) MB; it goes on in $delay seconds."
     sleep "$delay"
   done
-}
-
-# Put Emacs.app, checked, at $WORK/LispM.app: the one in LispM.app, or in
-# its backup, when it is the build wanted, else downloaded.
-fetch_emacs() {
-  wanted=$EMACS_BUILD.$ARCH
-  for kept in "$APP" "$BACKUP"; do
-    if [ "$(installed_build "$kept")" = "$wanted" ]; then
-      ditto "$kept" "$WORK/LispM.app"
-      return
-    fi
-  done
-  say "Downloading $EMACS_NAME (about 190 MB)"
-  # The download is kept in LISPM_HOME until it is whole and checked, so
-  # that a run cut short loses none of it: the next one goes on with it.
-  cache=$LISPM_HOME/.cache
-  part=$cache/$wanted.dmg.part
-  mkdir -p "$cache"
-  for old in "$cache"/*.dmg.part; do
-    [ "$old" = "$part" ] || rm -f "$old"
-  done
-  if [ -s "$part" ]; then
-    note "Going on with the download begun before, at $(($(file_size "$part") / 1000000)) MB."
-  fi
-  download "$LISPM_GITHUB_URL/jimeh/emacs-builds/releases/download/$EMACS_RELEASE/$wanted.dmg" "$part" ||
-    fail "Emacs could not be downloaded; run this again to go on from where it stopped"
-  if [ "$(sha256 "$part")" != "$EMACS_SHA256" ]; then
-    rm -f "$part"
-    fail "the Emacs downloaded is not the one expected; nothing was installed"
-  fi
-  dmg=$WORK/emacs.dmg
-  mv "$part" "$dmg"
-  MOUNT=$WORK/emacs
-  mkdir "$MOUNT"
-  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MOUNT" "$dmg" 2>"$WORK/hdiutil.log" ||
-    fail "the Emacs disk image does not open: $(cat "$WORK/hdiutil.log")"
-  codesign --verify --strict "$MOUNT/Emacs.app" 2>/dev/null ||
-    fail "Emacs's signature does not hold; nothing was installed"
-  team=$(codesign -dv "$MOUNT/Emacs.app" 2>&1 | sed -n 's/^TeamIdentifier=//p')
-  [ "$team" = "$EMACS_TEAM" ] || fail "Emacs is signed by $team, not by its builder; nothing was installed"
-  ditto "$MOUNT/Emacs.app" "$WORK/LispM.app"
-  hdiutil detach -quiet "$MOUNT" || true
-  MOUNT=
-}
-
-# Set KEY of the property list PLIST to the string VALUE.
-plist_set() {
-  /usr/libexec/PlistBuddy -c "Delete :$2" "$1" >/dev/null 2>&1 || true
-  /usr/libexec/PlistBuddy -c "Add :$2 string $3" "$1"
-}
-
-# Make Emacs.app at $WORK/LispM.app into LispM.app: LispM's name, icon and
-# identity, the launcher as its executable, signed for this Mac.
-make_app() {
-  say "Making LispM.app"
-  contents=$WORK/LispM.app/Contents
-  plist=$contents/Info.plist
-  plist_set "$plist" CFBundleName LispM
-  plist_set "$plist" CFBundleDisplayName LispM
-  plist_set "$plist" CFBundleIdentifier "$APP_ID"
-  plist_set "$plist" CFBundleExecutable LispM
-  plist_set "$plist" CFBundleIconFile LispM.icns
-  plist_set "$plist" CFBundleGetInfoString "LispM, on GNU Emacs $EMACS_VERSION"
-  plist_set "$plist" LispMEmacsBuild "$EMACS_BUILD.$ARCH"
-  # Emacs's icon from the asset catalog would win over LispM's.
-  /usr/libexec/PlistBuddy -c 'Delete :CFBundleIconName' "$plist" >/dev/null 2>&1 || true
-  for key in NSAppleEventsUsageDescription NSDesktopFolderUsageDescription \
-    NSDocumentsFolderUsageDescription NSDownloadsFolderUsageDescription \
-    NSRemovableVolumesUsageDescription NSSpeechRecognitionUsageDescription; do
-    text=$(/usr/libexec/PlistBuddy -c "Print :$key" "$plist" 2>/dev/null) || continue
-    plist_set "$plist" "$key" "$(printf '%s' "$text" | sed 's/^Emacs requires/LispM requires/')"
-  done
-  # The Music library's songs lie in ~/Music, which macOS lets read only
-  # an application it asked, and it asks only one saying why: EMMS plays
-  # them through LispM.
-  plist_set "$plist" NSAppleMusicUsageDescription \
-    "LispM plays the songs of your Music library in EMMS, and only reads them."
-  # macOS keeps an application off the local network until it is allowed
-  # there, and asks without a word on why unless told one; refused, LispM
-  # reaches no other machine of the network, as the server an app works
-  # with ("No route to host").
-  plist_set "$plist" NSLocalNetworkUsageDescription \
-    "LispM connects to the computers of your local network that you or its apps ask it to reach, as the server an app works with."
-  i=0
-  while title=$(/usr/libexec/PlistBuddy -c "Print :NSServices:$i:NSMenuItem:default" "$plist" 2>/dev/null); do
-    plist_set "$plist" "NSServices:$i:NSMenuItem:default" "$(printf '%s' "$title" | sed 's|^Emacs\.app/|LispM/|')"
-    i=$((i + 1))
-  done
-  cp "$DESKTOP/macos/LispM.icns" "$contents/Resources/LispM.icns"
-  cc -O2 -Wall -Wextra -DLISPM_INIT_DIRECTORY="\"$INIT_DIRECTORY\"" \
-    -mmacosx-version-min=11.0 -o "$contents/MacOS/LispM" "$DESKTOP/macos/launcher.c"
-  # Emacs's own signature covered the property list changed above, so the
-  # application is signed again, for this Mac only.
-  { codesign --force --sign - --identifier "$APP_ID.emacs" "$contents/MacOS/Emacs" &&
-    codesign --force --sign - "$WORK/LispM.app" &&
-    codesign --verify --strict "$WORK/LispM.app"; } 2>"$WORK/codesign.log" ||
-    fail "LispM.app could not be signed: $(cat "$WORK/codesign.log")"
-}
-
-install_app() {
-  mkdir -p "$APP_DIR"
-  rm -rf "$APP"
-  mv "$WORK/LispM.app" "$APP"
-  "$LSREGISTER" -f "$APP" >/dev/null 2>&1 || true
-}
-
-# Show the packages a batch Emacs says it installs, on lines beginning with
-# LISPM-PACKAGE, and keep the rest of what it says in the log $1; succeed
-# as the Emacs did, which the line LISPM-STATUS ends with.
-show_packages() {
-  status=1
-  while IFS= read -r line; do
-    case $line in
-      "LISPM-PACKAGE "*) note "${line#LISPM-PACKAGE }" ;;
-      "LISPM-STATUS "*) status=${line#LISPM-STATUS } ;;
-      *) printf '%s\n' "$line" >>"$1" ;;
-    esac
-  done
-  return "$status"
-}
-
-# Install the packages LispM Desktop uses, by starting it once without a
-# display, as Emacs starts (a batch Emacs leaves the packages installed
-# before inactive); the first start then asks only how you like to work.
-# Each package is shown as it installs, as "magit (12/33)".
-install_packages() {
-  say "Installing LispM's Emacs packages (a few minutes the first time)"
-  log=$LISPM_HOME/install.log
-  recompile_packages || {
-    tail -n 20 "$LISPM_HOME/compile.log" >&2
-    fail "the packages could not be compiled again; the whole log is in $LISPM_HOME/compile.log"
-  }
-  : >"$log"
-  if ! {
-    status=0
-    "$EMACS_PROGRAM" --batch --init-directory="$USER_DIR" \
-      -l "$DESKTOP/early-init.el" --eval '(when package-enable-at-startup (package-activate-all))' \
-      -L "$DESKTOP/lisp" -l lispm-desktop-deps -f lispm-desktop-deps-batch-progress \
-      --eval '(setq user-init-file (expand-file-name "init.el" user-emacs-directory))' \
-      -l "$DESKTOP/init.el" -f lispm-desktop-store-install-defaults-batch 2>>"$log" || status=$?
-    printf '\nLISPM-STATUS %s\n' "$status"
-  } | show_packages "$log"; then
-    tail -n 20 "$log" >&2
-    fail "the packages could not all be installed; the whole log is in $log"
-  fi
-}
-
-# Compile the packages again when EMACS_BEFORE, the Emacs they were
-# compiled by, is not EMACS, whose LispM.app is at APP: this one might not
-# load that one's compiled code.  It runs before LispM loads them; the
-# output is in compile.log.
-recompile_packages() {
-  if [ -n "$EMACS_BEFORE" ] && [ "$EMACS_BEFORE" != "$EMACS" ]; then
-    note "Compiling LispM's packages again for Emacs $EMACS"
-    "$EMACS_PROGRAM" --batch --init-directory="$USER_DIR" \
-      -l "$DESKTOP/early-init.el" --eval '(when package-enable-at-startup (package-activate-all))' \
-      -L "$DESKTOP/lisp" -l lispm-desktop-deps \
-      --eval '(lispm-desktop-deps-recompile-all-parallel)' >"$LISPM_HOME/compile.log" 2>&1
-  fi
-}
-
-# The native modules: the browser's, for Chrome extensions, built where
-# the command line tools' Swift is; the terminals', downloaded as built for
-# this Mac by lispm-desktop's workflow and kept only when its SHA-256 is
-# the one the release pins, as LispM does itself.  Nobody has to build it.
-build_modules() {
-  webext=$SYS_DIR/lispm-browser/native/lispm-browser-webext
-  version=$(sw_vers -productVersion)
-  if [ -d "$webext" ] && command -v swift >/dev/null 2>&1 &&
-    [ "$(printf '15.4\n%s\n' "$version" | sort -t. -k1,1n -k2,2n | head -n 1)" = 15.4 ]; then
-    say "Building the browser's support for Chrome extensions"
-    (cd "$webext" && swift build -c release --product lispm_browser_webext >"$LISPM_HOME/webext.log" 2>&1) ||
-      note "It did not build (see $LISPM_HOME/webext.log); LispM tries again when you add an extension."
-  fi
-  fetch_terminals
-}
-
-fetch_terminals() {
-  if [ "$OS" = freebsd ]; then
-    if pinned=$("$EMACS_PROGRAM" -Q --batch -L "$DESKTOP/lisp" -l lispm-desktop-term \
-      --eval '(princ (if (lispm-desktop-term--pinned-sha256) "yes" "no"))' 2>"$LISPM_HOME/terminal.log"); then
-      if [ "$pinned" = no ]; then
-        note "No prebuilt native terminal module is published for FreeBSD yet; terminals will use Eat (or build locally with Rust's Cargo)."
-        return 0
-      fi
-    else
-      note "Could not check for a prebuilt terminal module (see $LISPM_HOME/terminal.log); LispM tries again at its next start."
-      return 0
-    fi
-  fi
-  say "Fetching LispM's terminals"
-  "$EMACS_PROGRAM" -Q --batch -L "$DESKTOP/lisp" -l lispm-desktop-term \
-    -f lispm-desktop-term-batch-download >"$LISPM_HOME/terminal.log" 2>&1 ||
-    note "They could not be fetched (see $LISPM_HOME/terminal.log); LispM tries again at its next start."
 }
 
 # Install with apt the packages, or .deb files, named.
@@ -1080,7 +840,7 @@ install_linux_emacs() {
     done
     download "$REPOSITORIES/lispm-desktop/releases/download/$LINUX_EMACS_RELEASE/$asset" "$part" ||
       fail "Emacs could not be downloaded; run this again to go on from where it stopped"
-    if [ "$(sha256 "$part")" != "$sum" ]; then
+    if [ "$(file_sha256 "$part")" != "$sum" ]; then
       rm -f "$part"
       fail "the Emacs downloaded is not the one expected; nothing was installed"
     fi
@@ -1130,34 +890,6 @@ install_freebsd_emacs() {
   fi
 }
 
-# The command lispm, in ~/.local/bin, and LispM in the applications menu,
-# with its icon: both start LispM's Emacs on the checkout.
-make_launcher() {
-  data=${XDG_DATA_HOME:-$HOME/.local/share}
-  mkdir -p "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/512x512/apps"
-  LAUNCHER=$HOME/.local/bin/lispm
-  cat >"$LAUNCHER" <<EOF
-#!/bin/sh
-# LispM: GNU Emacs, as install.sh installed it, on LispM Desktop.
-exec "$EMACS_PROGRAM" --init-directory="$USER_DIR" "\$@"
-EOF
-  chmod 755 "$LAUNCHER"
-  cp "$DESKTOP/linux/lispm.png" "$data/icons/hicolor/512x512/apps/lispm.png"
-  cat >"$data/applications/lispm.desktop" <<EOF
-[Desktop Entry]
-Type=Application
-Name=LispM
-GenericName=Lisp Machine
-Comment=The LispM desktop and its agents, on GNU Emacs
-Exec="$LAUNCHER" %F
-Icon=lispm
-Terminal=false
-Categories=Development;TextEditor;
-StartupWMClass=Emacs
-EOF
-  update-desktop-database "$data/applications" >/dev/null 2>&1 || true
-}
-
 cleanup() {
   if [ -n "${MOUNT:-}" ]; then
     hdiutil detach -quiet -force "$MOUNT" 2>/dev/null || true
@@ -1174,121 +906,69 @@ begin_work() {
   trap 'exit 130' INT TERM
 }
 
-# Make LispM.app of LISPM_EMACS's Emacs at STAGED, LispM running on.
-stage() {
-  check_tools
-  settle_places
-  choose_emacs
-  [ -d "$DESKTOP" ] || fail "LispM is not installed in $LISPM_HOME"
-  begin_work
-  fetch_emacs
-  make_app
-  rm -rf "$STAGED"
-  mkdir -p "$(dirname "$STAGED")"
-  mv "$WORK/LispM.app" "$STAGED"
-  say "LispM.app on $EMACS_NAME is ready"
+# Use a private copy so a simultaneous update cannot change what is sourced.
+# A piped install has no sibling script.  A release may predate the helper
+# even though fetch_branch already fetched its blob from main.
+copy_runtime() {
+  [ -f "$1" ] && cat "$1" >"$runtime" && [ "$(file_sha256 "$runtime")" = "$RUNTIME_SHA256" ]
 }
 
-# Once LispM has quit, keep LispM.app at BACKUP, put the one at STAGED in
-# its place, compile the packages again for its Emacs if need be, and
-# open it.  A switch that fails puts LispM.app back.
-switch() {
-  settle_places
-  [ -d "$STAGED" ] || fail "no LispM.app is staged in $(dirname "$STAGED"); nothing was switched"
-  refuse_running
-  EMACS_BEFORE=$(installed_emacs)
-  EMACS=$(installed_emacs "$STAGED")
-  say "Switching LispM.app to Emacs $EMACS"
-  if [ -d "$APP" ]; then
-    rm -rf "$BACKUP"
-    mkdir -p "$(dirname "$BACKUP")"
-    mv "$APP" "$BACKUP"
+load_runtime() {
+  runtime=$WORK/install-runtime.sh
+  helper=scripts/install/runtime.sh
+  if ! { { [ "${0##*/}" = install.sh ] && copy_runtime "$(dirname "$0")/$helper"; } ||
+         copy_runtime "$DESKTOP/$helper" ||
+         git -C "$LISPM_REPO" cat-file blob "$RUNTIME_BLOB" >"$runtime" 2>/dev/null; }; then
+    # Older or detached checkouts may have neither copy.  Never advance a
+    # checkout to get this file, or bypass a configured GitHub mirror.
+    if [ "$LISPM_GITHUB_URL" = https://github.com ]; then
+      url=https://api.github.com/repos/LispMachineLab/lispm-desktop/git/blobs/$RUNTIME_BLOB
+    else
+      url=$REPOSITORIES/lispm-desktop/raw/main/$helper
+    fi
+    curl -fsSL --connect-timeout 30 --max-time 90 --retry 2 \
+      -H 'Accept: application/vnd.github.raw+json' "$url" >"$runtime" ||
+      fail "could not fetch the matching $helper; run install.sh from its checkout"
   fi
-  if ! mv "$STAGED" "$APP"; then
-    [ -d "$BACKUP" ] && mv "$BACKUP" "$APP"
-    fail "the staged LispM.app could not be put in place; LispM.app is as it was"
-  fi
-  "$LSREGISTER" -f "$APP" >/dev/null 2>&1 || true
-  recompile_packages || note "The packages could not all be compiled again (see $LISPM_HOME/compile.log)"
-  note "The one before is kept in $BACKUP"
-  if [ "${LISPM_OPEN:-1}" != 0 ]; then
-    open "$APP"
-  fi
-}
-
-finish_xdg_install() {
-  say "LispM is installed"
-  case :$PATH: in
-    *":$HOME/.local/bin:"*) ;;
-    *) note "$HOME/.local/bin is not on your PATH yet: the command lispm runs once you log in again." ;;
-  esac
-  if [ "${LISPM_OPEN:-1}" != 0 ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
-    note "Opening it now; next time, open it from the applications menu, or run lispm."
-    nohup "$LAUNCHER" >/dev/null 2>&1 &
-  else
-    note "Open it from the applications menu, or run lispm (lispm -nw in a terminal)."
-  fi
-}
-
-install_linux() {
-  settle_places
-  refuse_running
-  begin_work
-  install_linux_emacs
-  prepare_user_dir
-  fetch_projects
-  EMACS_BEFORE=
-  install_packages
-  fetch_terminals
-  make_launcher
-  finish_xdg_install
-}
-
-install_freebsd() {
-  settle_places
-  refuse_running
-  begin_work
-  install_freebsd_emacs
-  prepare_user_dir
-  fetch_projects
-  EMACS_BEFORE=
-  install_packages
-  fetch_terminals
-  make_launcher
-  finish_xdg_install
-}
-
-install() {
-  check_tools
-  settle_places
-  refuse_running
-  choose_emacs
-  prepare_user_dir
-  fetch_projects
-  begin_work
-  fetch_emacs
-  make_app
-  install_app
-  install_packages
-  build_modules
-  say "LispM is in $APP_DIR"
-  if [ "${LISPM_OPEN:-1}" != 0 ]; then
-    note "Opening it now; next time, open it from Launchpad, Spotlight or the Dock."
-    open "$APP"
-  fi
+  [ "$(file_sha256 "$runtime")" = "$RUNTIME_SHA256" ] || fail "$helper checksum mismatch"
+  # shellcheck source=scripts/install/runtime.sh
+  . "$runtime"
 }
 
 main() {
   check_system
   case $OS.${LISPM_STEP:-} in
-    linux.) install_linux ;;
-    linux.*) fail "LISPM_STEP is for LispM.app, on macOS" ;;
-    freebsd.) install_freebsd ;;
-    freebsd.*) fail "LISPM_STEP is for LispM.app, on macOS" ;;
-    *.) install ;;
-    *.stage) stage ;;
-    *.switch) switch ;;
-    *) fail "LISPM_STEP is stage or switch, not $LISPM_STEP" ;;
+    macos.|macos.stage) check_tools ;;
+    macos.switch|linux.|freebsd.) ;;
+    macos.*) fail "LISPM_STEP is stage or switch, not $LISPM_STEP" ;;
+    *) fail "LISPM_STEP is for LispM.app, on macOS" ;;
+  esac
+  settle_places
+  case ${LISPM_STEP:-} in
+    stage)
+      choose_emacs
+      [ -d "$DESKTOP" ] || fail "LispM is not installed in $LISPM_HOME"
+      begin_work
+      load_runtime
+      stage ;;
+    switch)
+      [ -d "$STAGED" ] || fail "no LispM.app is staged in $(dirname "$STAGED"); nothing was switched"
+      refuse_running
+      begin_work
+      load_runtime
+      switch ;;
+    *)
+      refuse_running
+      begin_work
+      case $OS in
+        linux) install_linux_emacs ;;
+        freebsd) install_freebsd_emacs ;;
+        macos) choose_emacs ;;
+      esac
+      prepare_user_dir
+      fetch_projects
+      load_runtime
+      if [ "$OS" = macos ]; then finish_mac_install; else finish_xdg_install; fi ;;
   esac
 }
 

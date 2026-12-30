@@ -59,6 +59,59 @@
     (file-name-directory (or load-file-name buffer-file-name))))
   "Root directory of the `lispm-desktop' checkout.")
 
+(defun lispm-desktop-boundaries-test--files ()
+  "List source tree entries, including new files in a checkout."
+  (if (and (file-exists-p ".git") (executable-find "git"))
+      (with-temp-buffer
+        (should (zerop (process-file "git" nil t nil "ls-files" "-z" "--cached"
+                                     "--others" "--exclude-standard" "--" ".")))
+        (split-string (buffer-string) "\0" t))
+    ;; A source archive has no index.  Skip dependencies and build output.
+    (directory-files-recursively
+     default-directory "." nil
+     (lambda (dir)
+       (not (member (file-name-nondirectory dir)
+                    '(".git" ".deps" ".cache" "elpa" "eln-cache" "target" "prebuilt")))))))
+
+(defun lispm-desktop-boundaries-test--oversized (root)
+  "Return source files exceeding 1000 physical lines in ROOT."
+  (let ((default-directory (file-name-as-directory root))
+        (extensions '("el" "rs" "sh" "ps1" "cmd" "bat" "py" "swift" "c" "h"
+                      "m" "mm" "js" "ts" "yaml" "yml" "patch"))
+        oversized)
+    (dolist (file (lispm-desktop-boundaries-test--files))
+      (when (and (or (equal (file-name-nondirectory file) "Makefile")
+                     (member (file-name-extension file) extensions))
+                 (file-regular-p file) (not (file-symlink-p file)))
+        (with-temp-buffer
+          (insert-file-contents-literally file)
+          (let ((lines (count-lines (point-min) (point-max))))
+            (when (> lines 1000)
+              (push (format "%s (%d)" (file-relative-name file root) lines) oversized))))))
+    oversized))
+
+(ert-deftest lispm-desktop-boundaries-test-source-line-limit ()
+  "Limit each source, entry point and test file to 1000 physical lines."
+  (let ((oversized (lispm-desktop-boundaries-test--oversized
+                    lispm-desktop-boundaries-test--root)))
+    (when oversized
+      (ert-fail (concat "Over 1000 lines\n" (mapconcat #'identity (sort oversized) "\n"))))))
+
+(ert-deftest lispm-desktop-boundaries-test-source-line-limit-in-archive ()
+  "Check an extracted source tree without Git metadata, ignoring build products."
+  (let ((root (make-temp-file "desktop-sources-" t)))
+    (unwind-protect
+        (progn
+          (dolist (path '("test/nested/suite.el" ".deps/lib/helper.el" "native/term/target/output.rs"))
+            (let ((file (expand-file-name path root)))
+              (make-directory (file-name-directory file) t)
+              (with-temp-file file (insert (make-string 1000 ?\n) "x"))))
+          (with-temp-file (expand-file-name "install.sh" root)
+            (insert (make-string 1000 ?\n)))
+          (should (equal (lispm-desktop-boundaries-test--oversized root)
+                         '("test/nested/suite.el (1001)"))))
+      (delete-directory root t))))
+
 (defun lispm-desktop-boundaries-test--finder-dir ()
   "Return the bundled Finder directory in standalone or monorepo layouts."
   (or (seq-find #'file-directory-p

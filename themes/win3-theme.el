@@ -43,6 +43,8 @@
        ;; The VGA's sixteen colours.
        (grey "#C0C0C0")
        (dark-grey "#808080")
+       ;; A darker neutral for secondary text on VGA grey.
+       (secondary "#444444")
        (navy "#000080")
        (blue "#0000FF")
        (green "#008000")
@@ -65,8 +67,8 @@
    `(secondary-selection ((t :background ,cyan :extend t)))
    `(highlight ((t :background ,grey)))
    `(hl-line ((t :background "#F0F0F0" :extend t)))
-   `(shadow ((t :foreground ,dark-grey)))
-   `(line-number ((t :foreground ,dark-grey :background ,white)))
+   `(shadow ((t :foreground ,secondary)))
+   `(line-number ((t :foreground ,secondary :background ,white)))
    `(line-number-current-line ((t :foreground ,black :background ,white)))
    `(minibuffer-prompt ((t :foreground ,navy :weight bold)))
    `(link ((t :foreground ,blue :underline t)))
@@ -101,7 +103,7 @@
    `(font-lock-warning-face ((t :foreground ,red :weight bold)))
    ;; Chrome: lispm-desktop derives the rest from `lispm-desktop-platinum-colors'.
    `(mode-line ((t :background ,grey :foreground ,black)))
-   `(mode-line-inactive ((t :background ,grey :foreground ,dark-grey)))
+   `(mode-line-inactive ((t :background ,grey :foreground ,secondary)))
    `(header-line ((t :background ,grey :foreground ,black)))
    `(tab-bar ((t :background ,white :foreground ,black)))
    `(tab-line ((t :background ,grey :foreground ,black)))
@@ -169,7 +171,7 @@
    'win3
    `(lispm-desktop-platinum-colors '(:chrome ,grey :header ,grey :light ,white
                                      :shade ,dark-grey :frame ,dark-grey :muted ,dark-grey
-                                     :accent ,navy :outline ,black
+                                     :dim ,secondary :accent ,navy :outline ,black
                                      :highlight ,navy :highlight-dark ,navy :highlight-text ,white
                                      :thumb ,grey :thumb-light ,white :thumb-dark ,dark-grey
                                      :focus ,black

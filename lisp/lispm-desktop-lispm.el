@@ -87,7 +87,7 @@
 (declare-function lispm-system-agent-p "lispm-bar" (agent))
 (declare-function lispm-bar-open-p "lispm-bar" ())
 (declare-function lispm-desktop-genera--look-p "lispm-desktop-genera" (&optional look))
-(defvar lispm-bar--asked)
+(defvar lispm-bar-asked)
 (defvar lispm-bar-entrypoint nil)
 (defvar lispm-system-prompt-functions)
 (defvar lispm-request-context-functions nil)
@@ -562,9 +562,9 @@ Panels and its App Store, `lispm-desktop-skill-directory'."
   (let* ((entry-id (and (fboundp 'lispm-agent-entry)
                         (plist-get (ignore-errors (funcall 'lispm-agent-entry agent)) :id)))
          (from-bar-ask (and system-p
-                            (bound-and-true-p lispm-bar--asked)
+                            (bound-and-true-p lispm-bar-asked)
                             entry-id
-                            (equal entry-id (cdr lispm-bar--asked)))))
+                            (equal entry-id (cdr lispm-bar-asked)))))
     (cond
      ((and system-p
            from-bar-ask

@@ -15,6 +15,7 @@ on:
     paths:
       - native/lispm-desktop-term/**
       - lisp/lispm-desktop-term.el
+      - lisp/term/**
       - lisp/lispm-desktop-term-sums.eld
       - scripts/pin-term-module.py
       - .github/workflows/term-module.yml
@@ -22,6 +23,7 @@ on:
     paths:
       - native/lispm-desktop-term/**
       - lisp/lispm-desktop-term.el
+      - lisp/term/**
       - lisp/lispm-desktop-term-sums.eld
       - scripts/pin-term-module.py
       - .github/workflows/term-module.yml

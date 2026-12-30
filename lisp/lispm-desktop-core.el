@@ -224,7 +224,7 @@ See `lispm-desktop-themes' for the supported properties.  Return NAME."
   :assistant (list :order 3 :key ?w :label (lispm-desktop-tr-noop "Classic Win32")
                    :text (lispm-desktop-tr-noop "Navy captions and VGA grey."))
   :preview '(:colors ("#FFFFFF" "#000000" "#808080" "#000080")
-             :palette (:win3 t :desktop "#008080" :chrome "#C0C0C0" :title "#000080")
+             :palette (:win3 t :desktop "#C0C0C0" :chrome "#C0C0C0" :title "#000080")
              :code ("#000080" "#008080" "#008000" "#800000" "#000000")))
 
 (lispm-desktop-define-theme 'genera

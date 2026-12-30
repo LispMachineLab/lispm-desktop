@@ -1,0 +1,557 @@
+;;; lispm-desktop-test-window-management.el --- Window management tests  -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026  Ryan.K
+
+;; Author: Ryan.K
+;; URL: https://github.com/LispMachineLab/lispm-desktop
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;; This file is not part of GNU Emacs.
+
+;; This program is free software; you can redistribute it and/or modify
+;; it under the terms of the GNU Affero General Public License as published
+;; by the Free Software Foundation, either version 3 of the License, or
+;; (at your option) any later version.
+
+;; This program is distributed in the hope that it will be useful,
+;; but WITHOUT ANY WARRANTY; without even the implied warranty of
+;; MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+;; GNU Affero General Public License for more details.
+
+;; You should have received a copy of the GNU Affero General Public License
+;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+;;; Commentary:
+
+;; Loaded by lispm-desktop-test.el after the shared fixtures.
+
+;;; Code:
+
+;;;; Applications and the App Store
+
+(require 'package-vc)
+
+(ert-deftest lispm-desktop-test-define-app ()
+  "An application defined comes after the others in the Application menu;
+defined again it keeps its place; removed, it goes, and the desktop comes in
+front if it was there.  The applications' list is never changed in place."
+  (let* ((original lispm-desktop-apps)
+         (copy (copy-tree original))
+         (lispm-desktop-apps original)
+         (lispm-desktop-apps--frontmost nil))
+    (lispm-desktop-define-app 'elfeed :name "Elfeed" :activate #'ignore)
+    (should (eq (car (car (last lispm-desktop-apps))) 'elfeed))
+    (lispm-desktop-define-app 'other :name "Other" :activate #'ignore)
+    (lispm-desktop-define-app 'elfeed :name "Feeds" :activate #'ignore)
+    (should (equal (last (mapcar #'car lispm-desktop-apps) 2) '(elfeed other)))
+    (should (equal (plist-get (alist-get 'elfeed lispm-desktop-apps) :name) "Feeds"))
+    (setq lispm-desktop-apps--frontmost 'elfeed)
+    (lispm-desktop-remove-app 'elfeed)
+    (should-not (assq 'elfeed lispm-desktop-apps))
+    (should (eq (lispm-desktop-apps-frontmost) 'desktop))
+    (should (equal original copy))))
+
+(ert-deftest lispm-desktop-test-apps-functions-may-be-lambdas ()
+  "An application's :visible, :running and :menus may be lambdas as well as
+named functions; one whose function is not defined does not run."
+  (let ((lispm-desktop-apps `((desktop :name "Desktop" :activate ignore)
+                              (shown :name "Shown" :activate ignore :visible ,(lambda () t)
+                                     :menus ,(lambda () '((m "File" ignore))))
+                              (hidden :name "Hidden" :activate ignore :visible ,(lambda () nil))
+                              (missing :name "Missing" :activate ignore
+                                       :visible lispm-desktop-test-no-such-function)))
+        (lispm-desktop-apps--frontmost 'shown))
+    (should (equal (mapcar #'car (lispm-desktop-apps--available)) '(desktop shown)))
+    (should (equal (lispm-desktop-apps-menus) '((m "File" ignore))))))
+
+(ert-deftest lispm-desktop-test-apps-full-screen ()
+  "The floating windows hide only behind the editor or the browser filling
+the screen; any other application in front leaves them shown."
+  (let ((lispm-desktop-browser-floating nil))
+    (cl-letf (((symbol-function 'lispm-desktop-editor-floating-p) #'ignore))
+      (should (lispm-desktop-apps-full-screen-p 'editor))
+      (should (lispm-desktop-apps-full-screen-p 'browser))
+      (should-not (lispm-desktop-apps-full-screen-p 'desktop))
+      (should-not (lispm-desktop-apps-full-screen-p 'elfeed)))
+    (let ((lispm-desktop-browser-floating t))
+      (cl-letf (((symbol-function 'lispm-desktop-editor-floating-p) #'always))
+        (should-not (lispm-desktop-apps-full-screen-p 'editor))
+        (should-not (lispm-desktop-apps-full-screen-p 'browser))))))
+
+(ert-deftest lispm-desktop-test-app-window-follows-frontmost ()
+  "An application's window hides behind the full-screen editor and shows
+again with the desktop in front."
+  (let ((lispm-desktop-app-window--frames `((elfeed . ,(selected-frame))))
+        (visible t)
+        (calls nil))
+    (cl-letf (((symbol-function 'frame-visible-p) (lambda (_frame) visible))
+              ((symbol-function 'lispm-desktop-platinum-show-window)
+               (lambda (_frame) (push 'show calls) (setq visible t)))
+              ((symbol-function 'lispm-desktop-platinum-hide-window)
+               (lambda (_frame) (push 'hide calls) (setq visible nil)))
+              ((symbol-function 'lispm-desktop-platinum-raise-window) #'ignore)
+              ((symbol-function 'lispm-desktop-editor-floating-p) #'ignore))
+      (lispm-desktop-app-window--follow-frontmost 'editor)
+      (lispm-desktop-app-window--follow-frontmost 'desktop)
+      (lispm-desktop-app-window--follow-frontmost 'elfeed)
+      (should (equal (nreverse calls) '(hide show))))))
+
+(ert-deftest lispm-desktop-test-app-window-no-hscroll ()
+  "A floating window's own buffer, drawn to the window's width, never
+scrolls sideways after point, as the App Store's did when scrolling left
+point after a line of its grid."
+  (with-temp-buffer
+    (lispm-desktop-app-window-mode)
+    (should-not auto-hscroll-mode)
+    (should truncate-lines))
+  (with-temp-buffer
+    (lispm-desktop-store-mode)
+    (should-not auto-hscroll-mode)))
+
+(ert-deftest lispm-desktop-test-app-window-close-box ()
+  "The close box of an application's window returns a non-default buffer
+to the application's default buffer, and closes the floating window when
+already on the default buffer."
+  (let ((closed nil)
+        (win (selected-window))
+        (old-header (window-parameter (selected-window) 'header-line-format))
+        (old-mode (window-parameter (selected-window) 'mode-line-format)))
+    (cl-letf (((symbol-function 'lispm-desktop-app-window-close) (lambda (id) (setq closed id)))
+              ((symbol-function 'lispm-desktop-platinum-confirm-close) (lambda (_buf) t)))
+      (save-window-excursion
+        (delete-other-windows)
+        (let ((frame (selected-frame))
+              (lispm-desktop-apps '((elfeed :mode elfeed-search-mode)))
+              (default-buf (get-buffer-create " *test-elfeed-default*"))
+              (sub-buf (get-buffer-create " *test-elfeed-entry*")))
+          (set-frame-parameter frame 'lispm-desktop-window-kind 'elfeed)
+          (set-frame-parameter frame 'lispm-desktop-app-window 'elfeed)
+          (unwind-protect
+              (progn
+                (with-current-buffer default-buf
+                  (setq major-mode 'elfeed-search-mode
+                        lispm-desktop-app-ui--app 'elfeed))
+                (with-current-buffer sub-buf
+                  (setq major-mode 'elfeed-show-mode
+                        lispm-desktop-app-ui--app 'elfeed))
+                (set-window-buffer (selected-window) sub-buf)
+                ;; First close on non-default buffer returns to default buffer without closing frame.
+                (lispm-desktop-app-window-close-box (selected-window))
+                (should-not closed)
+                (should (eq (window-buffer (selected-window)) default-buf))
+                ;; Second close when already on default buffer closes the application frame.
+                (lispm-desktop-app-window-close-box (selected-window))
+                (should (eq closed 'elfeed)))
+            (set-frame-parameter frame 'lispm-desktop-window-kind nil)
+            (set-frame-parameter frame 'lispm-desktop-app-window nil)
+            (set-window-parameter win 'header-line-format old-header)
+            (set-window-parameter win 'mode-line-format old-mode)
+            (when (buffer-live-p default-buf) (kill-buffer default-buf))
+            (when (buffer-live-p sub-buf) (kill-buffer sub-buf))))))))
+
+(defmacro lispm-desktop-test--with-window-kinds (frames &rest body)
+  "Run BODY among the fake FRAMES, as `lispm-desktop-test--with-frames' does,
+each a floating window of the kind its parameter `lispm-desktop-window-kind'
+names, registered as open.  In BODY, `selected' is the frame selected,
+`focused' the frames given the keyboard, the latest first, `after' the
+frames whose keyboard went on, `behind' the window it went on to, its
+application in front, or nil for the screen, `activated' how often the
+desktop came in front, and `hidden' whether the desktop is hidden in the
+Dock.  A window is at (1 2 300 200), or at its parameter `geometry'."
+  (declare (indent 1))
+  `(lispm-desktop-test--with-frames ,frames
+       (let ((lispm-desktop-app-window--frames nil)
+             (lispm-desktop-app-window--pool nil)
+             (lispm-desktop-app-window--geometry nil)
+             (lispm-desktop-apps--frontmost nil)
+             (lispm-desktop-apps-frontmost-functions (list #'lispm-desktop-app-window--follow-frontmost))
+             (selected 'screen)
+             (focused nil)
+             (after nil)
+             (behind nil)
+             (activated 0)
+             (hidden nil))
+         (dolist (frame (mapcar #'car parameters))
+           (when-let* ((id (frame-parameter frame 'lispm-desktop-window-kind)))
+             (push (cons id frame) lispm-desktop-app-window--frames)))
+         (setq lispm-desktop-app-window--frames (nreverse lispm-desktop-app-window--frames))
+         (cl-letf (((symbol-function 'selected-frame) (lambda () selected))
+                   ((symbol-function 'select-frame-set-input-focus)
+                    (lambda (frame &rest _) (setq selected frame) (push frame focused)))
+                   ((symbol-function 'lispm-desktop-apps-focus-after)
+                    (lambda (frame)
+                      (push frame after)
+                      (setq selected (or behind 'screen))
+                      (when behind
+                        (lispm-desktop-apps-set-frontmost (frame-parameter behind 'lispm-desktop-app)))
+                      behind))
+                   ((symbol-function 'lispm-desktop-activate)
+                    (lambda () (cl-incf activated) (lispm-desktop-apps-set-frontmost 'desktop)))
+                   ((symbol-function 'lispm-desktop-apps-hidden-p) (lambda (&optional _) hidden))
+                   ((symbol-function 'lispm-desktop-apps-screen) (lambda () 'screen))
+                   ((symbol-function 'lispm-desktop-apps--geometry)
+                    (lambda (frame) (or (frame-parameter frame 'geometry) '(1 2 300 200))))
+                   ((symbol-function 'lispm-desktop-apps-keep-on-desktop) #'ignore)
+                   ((symbol-function 'lispm-desktop-platinum-show-window)
+                    (lambda (frame) (set-frame-parameter frame 'visibility t)))
+                   ((symbol-function 'lispm-desktop-platinum-hide-window)
+                    (lambda (frame) (set-frame-parameter frame 'visibility nil)))
+                   ((symbol-function 'lispm-desktop-platinum-raise-window) (lambda (frame) (push frame raised)))
+                   ((symbol-function 'lispm-desktop-platinum-rolled-up-height)
+                    (lambda (frame) (frame-parameter frame 'rolled)))
+                   ((symbol-function 'lispm-desktop-platinum-roll-down)
+                    (lambda (frame _height) (set-frame-parameter frame 'rolled nil)))
+                   ((symbol-function 'frame-root-window) (lambda (&optional _) (selected-window)))
+                   ((symbol-function 'delete-frame)
+                    (lambda (&optional frame _force)
+                      (run-hook-with-args 'delete-frame-functions frame)
+                      (setq parameters (assq-delete-all frame parameters)))))
+           (let ((delete-frame-functions (list #'lispm-desktop-app-window--forget)))
+             ,@body)))))
+
+(defconst lispm-desktop-test--window-kinds
+  '((screen (visibility . t))
+    (finder (lispm-desktop-window-kind . finder) (lispm-desktop-app . desktop) (visibility . t))
+    (settings-appearance (lispm-desktop-window-kind . settings-appearance)
+                         (lispm-desktop-app . settings-appearance) (visibility . t))
+    (store (lispm-desktop-window-kind . store) (lispm-desktop-app . store) (visibility . t))
+    (editor (lispm-desktop-window-kind . editor) (lispm-desktop-app . editor) (visibility . t))
+    (browser (lispm-desktop-window-kind . browser) (lispm-desktop-app . browser) (visibility . t)))
+  "The fake floating windows of `lispm-desktop-test--with-window-kinds':
+the Finder window, Control Panels, the App Store and the floating editor
+and browser, all shown.")
+
+(ert-deftest lispm-desktop-test-app-window-kinds-follow-frontmost ()
+  "The floating windows hide from the full-screen editor, the floating
+browser only from it; they show again with the desktop, and the window of
+the application in front comes over the others, the Finder window
+excepted, and the floating editor too, whose own code shows and hides it."
+  (lispm-desktop-test--with-window-kinds lispm-desktop-test--window-kinds
+    (let ((lispm-desktop-browser-floating t)
+          (floating nil))
+      (cl-letf (((symbol-function 'lispm-desktop-editor-floating-p) (lambda () floating)))
+        (cl-flet ((shown () (seq-filter #'frame-visible-p '(finder settings-appearance store editor browser))))
+          (lispm-desktop-apps-set-frontmost 'editor)
+          (should (equal (shown) '(editor)))
+          (setq raised nil)
+          (lispm-desktop-apps-set-frontmost 'desktop)
+          (should (equal (shown) '(finder settings-appearance store editor browser)))
+          (should-not raised)
+          (lispm-desktop-apps-set-frontmost 'store)
+          (should (equal raised '(store)))
+          (setq floating t raised nil)
+          (lispm-desktop-apps-set-frontmost 'editor)
+          (should (equal (shown) '(finder settings-appearance store editor browser)))
+          (should (equal raised '(editor)))
+          (setq lispm-desktop-browser-floating nil)
+          (lispm-desktop-apps-set-frontmost 'store)
+          (should (equal (shown) '(finder settings-appearance store editor browser))))))))
+
+(ert-deftest lispm-desktop-test-app-window-close-bookkeeping ()
+  "A floating window closed, by its close box or deleted as by C-x 5 0, is
+remembered where it was, at the height it rolls down to; the keyboard goes
+on only when it had it, and the desktop comes in front only when the
+window's application was in front.  A window closed twice is closed once."
+  (lispm-desktop-test--with-window-kinds lispm-desktop-test--window-kinds
+    (set-frame-parameter 'settings-appearance 'rolled 500)
+    (lispm-desktop-apps-set-frontmost 'store)
+    ;; Control Panels, behind the App Store and without the keyboard.
+    (lispm-desktop-app-window-close 'settings-appearance)
+    (should-not (lispm-desktop-app-window-open-p 'settings-appearance))
+    (should-not (frame-parameter 'settings-appearance 'rolled))
+    (should (equal (alist-get 'settings-appearance lispm-desktop-app-window--geometry) '(1 2 300 200)))
+    (should-not after)
+    (should (eq (lispm-desktop-apps-frontmost) 'store))
+    ;; The App Store, in front and with the keyboard, deleted as by C-x 5 0.
+    (setq selected 'store)
+    (set-frame-parameter 'store 'geometry '(10 20 640 640))
+    (delete-frame 'store)
+    (should-not (lispm-desktop-app-window-open-p 'store))
+    (should (equal (alist-get 'store lispm-desktop-app-window--geometry) '(10 20 640 640)))
+    (should (equal after '(store)))
+    (should (eq (lispm-desktop-apps-frontmost) 'desktop))
+    (lispm-desktop-app-window--retire 'store)
+    (should (equal after '(store)))))
+
+(defconst lispm-desktop-test--windows-behind
+  '((screen (visibility . t))
+    (outer-a (lispm-desktop-platinum-frames . a) (parent-frame . screen) (visibility . t))
+    (a (lispm-desktop-window . t) (parent-frame . outer-a) (lispm-desktop-platinum-frame . outer-a)
+       (lispm-desktop-app . settings-appearance) (visibility . t))
+    (b (lispm-desktop-window . t) (parent-frame . screen) (lispm-desktop-app . editor))
+    (outer-c (lispm-desktop-platinum-frames . c) (parent-frame . screen) (visibility . t))
+    (c (lispm-desktop-window . t) (parent-frame . outer-c) (lispm-desktop-platinum-frame . outer-c)
+       (lispm-desktop-app . desktop) (visibility . t)))
+  "Floating windows over the screen for `lispm-desktop-test--with-frames':
+A framed in front, B hidden, C framed at the back.")
+
+(ert-deftest lispm-desktop-test-focus-after-goes-to-the-window-behind ()
+  "A floating window going away gives the keyboard to the window shown
+right behind it, as Mac OS 9 made the next window active, and puts that
+window's application in front; with none behind, the screen takes the
+keyboard.  While the screen is hidden in the Dock, the window after is
+the one in front of those out on the computer's screen, and with none
+left the keyboard stays where it is."
+  (lispm-desktop-test--with-frames lispm-desktop-test--windows-behind
+    (let ((lispm-desktop-apps--frontmost 'settings-appearance)
+          (lispm-desktop-apps-frontmost-functions nil)
+          (order '(outer-a a b outer-c c))
+          (top '(screen))
+          (focused nil))
+      (cl-letf (((symbol-function 'frame-list-z-order)
+                 (lambda (&optional parent) (if (eq parent 'screen) order top)))
+                ((symbol-function 'select-frame-set-input-focus)
+                 (lambda (frame &rest _) (push frame focused))))
+        (should (equal (lispm-desktop-apps-windows-in-order 'screen) '(a b c)))
+        (should (eq (lispm-desktop-apps-focus-after 'a) 'c))
+        (should (equal focused '(c)))
+        (should (eq (lispm-desktop-apps-frontmost) 'desktop))
+        (setq order '(outer-c c) lispm-desktop-apps--frontmost 'settings-appearance)
+        (should-not (lispm-desktop-apps-focus-after 'c))
+        (should (equal focused '(screen c)))
+        (should (eq (lispm-desktop-apps-frontmost) 'settings-appearance))
+        ;; Hidden in the Dock, with C out on the computer's screen.
+        (set-frame-parameter 'screen 'lispm-desktop-hidden t)
+        (set-frame-parameter 'outer-c 'parent-frame nil)
+        (set-frame-parameter 'c 'lispm-desktop-out 'screen)
+        (setq top '(outer-c c screen) focused nil)
+        (should (eq (lispm-desktop-apps-focus-after 'a) 'c))
+        (should (equal focused '(c)))
+        (should (eq (lispm-desktop-apps-frontmost) 'desktop))
+        (should-not (lispm-desktop-apps-focus-after 'c))
+        (should (equal focused '(c)))))))
+
+(ert-deftest lispm-desktop-test-app-window-close-focuses-the-window-behind ()
+  "A window closed with the keyboard gives it to the window behind, whose
+application comes in front rather than the desktop.  A window closed from
+its application's menu had the keyboard, which the menu bar holds only
+for the menu; the Finder window only when it had it last."
+  (lispm-desktop-test--with-window-kinds lispm-desktop-test--window-kinds
+    (let ((lispm-desktop-browser-floating t)
+          (lispm-desktop-finder--had-focus nil))
+      (cl-letf (((symbol-function 'lispm-desktop-editor-floating-p) #'always))
+        ;; The App Store in front, closed by its close box.
+        (lispm-desktop-apps-set-frontmost 'store)
+        (setq selected 'store behind 'editor)
+        (lispm-desktop-app-window-close 'store)
+        (should (equal after '(store)))
+        (should (eq selected 'editor))
+        (should (eq (lispm-desktop-apps-frontmost) 'editor))
+        ;; Control Panels in front, closed from its File menu.
+        (lispm-desktop-apps-set-frontmost 'settings-appearance)
+        (setq selected 'screen behind 'browser)
+        (lispm-desktop-app-window-close 'settings-appearance)
+        (should (equal after '(settings-appearance store)))
+        (should (eq selected 'browser))
+        (should (eq (lispm-desktop-apps-frontmost) 'browser))
+        ;; The Finder window, closed from the desktop's File menu while the
+        ;; desktop had the keyboard.
+        (lispm-desktop-apps-set-frontmost 'desktop)
+        (setq selected 'screen)
+        (lispm-desktop-app-window-close 'finder)
+        (should (equal after '(settings-appearance store)))
+        (should (eq selected 'screen))))))
+
+(ert-deftest lispm-desktop-test-editor-close-focuses-the-window-behind ()
+  "The floating editor closed gives the keyboard to the window behind it,
+the desktop left behind; with no window behind, the desktop comes in
+front."
+  (let ((lispm-desktop-editor--closed nil)
+        (lispm-desktop-editor--frame 'editor)
+        (behind 'finder)
+        (hidden nil)
+        (activated 0))
+    (cl-letf (((symbol-function 'lispm-desktop-editor-floating-p) #'always)
+              ((symbol-function 'lispm-desktop-apps-focus-after) (lambda (_) behind))
+              ((symbol-function 'lispm-desktop-platinum-hide-window) (lambda (frame) (push frame hidden)))
+              ((symbol-function 'lispm-desktop-apps-hidden-p) #'ignore)
+              ((symbol-function 'lispm-desktop-activate) (lambda () (cl-incf activated))))
+      (lispm-desktop-editor-close)
+      (should lispm-desktop-editor--closed)
+      (should (equal hidden '(editor)))
+      (should (= activated 0))
+      (setq behind nil)
+      (lispm-desktop-editor-close)
+      (should (= activated 1)))))
+
+(ert-deftest lispm-desktop-test-browser-window-passes-the-keyboard ()
+  "The floating browser's window deleted with the keyboard gives it to the
+window behind; going full screen, to the screen it then fills."
+  (lispm-desktop-test--with-window-kinds
+      (cons '(stand-in (lispm-desktop-app . browser) (visibility . t))
+            lispm-desktop-test--window-kinds)
+    (let ((lispm-desktop-browser--frame 'browser)
+          (lispm-desktop-browser-floating t))
+      (cl-letf (((symbol-function 'lispm-desktop-browser-floating-p) (lambda () lispm-desktop-browser--frame))
+                ((symbol-function 'lispm-desktop-browser--unshade) #'ignore)
+                ((symbol-function 'lispm-desktop-apps-window-screen) (lambda (_) 'screen)))
+        (lispm-desktop-apps-set-frontmost 'browser)
+        (setq selected 'browser)
+        (lispm-desktop-browser--delete-frame t)
+        (should-not (frame-live-p 'browser))
+        (should (eq selected 'screen))
+        (should-not after)
+        (setq lispm-desktop-browser--frame 'stand-in selected 'stand-in behind 'finder)
+        (lispm-desktop-browser--delete-frame)
+        (should-not (frame-live-p 'stand-in))
+        (should (equal after '(stand-in)))
+        (should (eq selected 'finder))
+        (should (eq (lispm-desktop-apps-frontmost) 'desktop))))))
+
+(ert-deftest lispm-desktop-test-app-window-released ()
+  "The floating editor or browser going full screen is forgotten as its
+kind's window, its place remembered, the application in front and the
+keyboard left to its own code."
+  (lispm-desktop-test--with-window-kinds lispm-desktop-test--window-kinds
+    (lispm-desktop-apps-set-frontmost 'editor)
+    (setq selected 'editor)
+    (lispm-desktop-app-window-release 'editor)
+    (delete-frame 'editor)
+    (should-not (lispm-desktop-app-window-open-p 'editor))
+    (should (equal (alist-get 'editor lispm-desktop-app-window--geometry) '(1 2 300 200)))
+    (should (eq (lispm-desktop-apps-frontmost) 'editor))
+    (should-not after)))
+
+(ert-deftest lispm-desktop-test-app-window-opens-out-with-the-desktop-hidden ()
+  "A floating window opening brings the desktop in front first, unless the
+desktop is hidden in the Dock: the window then opens out on the computer's
+screen.  So does the browser quitting while in front; once another
+application came in front, as the window behind the floating browser
+took the keyboard, the desktop stays behind."
+  (lispm-desktop-test--with-window-kinds lispm-desktop-test--window-kinds
+    (lispm-desktop-app-window-ensure 'settings-appearance)
+    (should (= activated 1))
+    (setq hidden t)
+    (lispm-desktop-app-window-ensure 'settings-appearance)
+    (should (= activated 1))
+    (cl-letf (((symbol-function 'lispm-desktop-browser--close-workspace) #'ignore))
+      (lispm-desktop-apps-set-frontmost 'browser)
+      (lispm-desktop-browser--quit)
+      (should (= activated 1))
+      (setq hidden nil)
+      (lispm-desktop-browser--quit)
+      (should (= activated 2))
+      (lispm-desktop-apps-set-frontmost 'settings-appearance)
+      (lispm-desktop-browser--quit)
+      (should (= activated 2)))))
+
+(ert-deftest lispm-desktop-test-app-window-refocus ()
+  "After a menu bar menu, the window of the application in front takes the
+keyboard back; the Finder window only when it had it."
+  (lispm-desktop-test--with-window-kinds lispm-desktop-test--window-kinds
+    (let ((lispm-desktop-finder--had-focus nil))
+      (lispm-desktop-apps-set-frontmost 'settings-appearance)
+      (lispm-desktop-app-window--refocus)
+      (should (equal focused '(settings-appearance)))
+      (lispm-desktop-apps-set-frontmost 'desktop)
+      (setq selected 'screen)
+      (lispm-desktop-app-window--refocus)
+      (should (equal focused '(settings-appearance)))
+      (setq lispm-desktop-finder--had-focus t)
+      (lispm-desktop-app-window--refocus)
+      (should (equal focused '(finder settings-appearance))))))
+
+(ert-deftest lispm-desktop-test-app-window-first-places ()
+  "Each kind's window opens first where its kind puts it, under the menu
+bar, a window system or not; only windows that cascade count for the
+cascade of an application's window."
+  (lispm-desktop-test--with-window-kinds lispm-desktop-test--window-kinds
+    (let ((made nil))
+      (cl-letf (((symbol-function 'make-frame) (lambda (params) (setq made params) 'new))
+                ((symbol-function 'minibuffer-window) #'ignore)
+                ((symbol-function 'set-face-attribute) #'ignore)
+                ((symbol-function 'set-window-buffer) #'ignore)
+                ((symbol-function 'set-window-dedicated-p) #'ignore)
+                ((symbol-function 'lispm-desktop-finder--buffer) #'ignore)
+                ((symbol-function 'lispm-desktop-settings--buffer) #'ignore)
+                ((symbol-function 'frame-inner-width) (lambda (&optional _) 1200))
+                ((symbol-function 'frame-inner-height) (lambda (&optional _) 800))
+                ;; As in an Emacs without a window system.
+                ((symbol-function 'tab-bar-height) nil))
+        (cl-flet ((place (id)
+                    (setq lispm-desktop-app-window--frames
+                          (assq-delete-all id lispm-desktop-app-window--frames))
+                    (lispm-desktop-app-window-make-frame id 'screen)
+                    (list (alist-get 'left made) (alist-get 'top made))))
+          (should (equal (place 'finder) '(40 30)))
+          (should (equal (place 'settings-appearance) '(340 50)))
+          (should (equal (place 'editor) '(72 20)))
+          (should (equal (place 'browser) '(18 8)))
+          (should (equal (alist-get 'width made) '(text-pixels . 1164)))
+          (should (equal (alist-get 'height made) '(text-pixels . 768)))
+          ;; When the desktop is hidden, Browser sizes itself against the
+          ;; monitor's workarea rather than the unseen desktop frame.
+          (cl-letf (((symbol-function 'frame-live-p) (lambda (f) (eq f 'screen)))
+                    ((symbol-function 'lispm-desktop-apps-hidden-p) (lambda (f) (eq f 'screen)))
+                    ((symbol-function 'frame-monitor-workarea) (lambda (_f) '(0 33 1728 1084)))
+                    ((symbol-function 'lispm-desktop-apps--screen-origin) (lambda (_f) '(100 . 50))))
+            (should (equal (lispm-desktop-browser--default-geometry 'screen)
+                           '(-31 26 1590 998))))
+          ;; The App Store, the only window open that cascades, is not counted
+          ;; for itself; an application's window cascades from it.
+          (setq lispm-desktop-app-window--frames
+                (seq-filter (lambda (entry) (eq (car entry) 'store)) lispm-desktop-app-window--frames))
+          (lispm-desktop-app-window-make-frame 'elfeed 'screen)
+          (should (equal (list (alist-get 'left made) (alist-get 'top made)) '(82 62)))
+          (should (eq (alist-get 'lispm-desktop-app-window made) 'elfeed))
+          (should (eq (alist-get 'lispm-desktop-close-function made) 'lispm-desktop-app-window-close-box))
+          (lispm-desktop-app-window-make-frame 'editor 'screen)
+          (should-not (assq 'lispm-desktop-app-window made))
+          (should-not (assq 'lispm-desktop-close-function made)))))))
+
+(ert-deftest lispm-desktop-test-app-window-modes ()
+  "The Finder window's, Control Panels' and the App Store's buffers derive
+from the floating windows' mode: no cursor, no fringes, no wrapped lines."
+  (dolist (mode '(lispm-desktop-finder-mode lispm-desktop-settings-mode lispm-desktop-store-mode))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'lispm-desktop-store--refit) #'ignore))
+        (funcall mode))
+      (should (derived-mode-p 'lispm-desktop-app-window-mode))
+      (should-not cursor-type)
+      (should truncate-lines)
+      (should (eql left-fringe-width 0)))))
+
+(defun lispm-desktop-test--runs (svg y width)
+  "Return row Y of SVG, WIDTH pixels long, as runs: (COLOR . COUNT)s."
+  (let ((runs nil))
+    (dotimes (x width)
+      (let ((color (lispm-desktop-test--pixel svg x y)))
+        (if (and runs (equal color (caar runs)))
+            (setcdr (car runs) (1+ (cdar runs)))
+          (push (cons color 1) runs))))
+    (nreverse runs)))
+
+(ert-deftest lispm-desktop-test-platinum-progress-bar ()
+  "A progress bar is Mac OS 9's, as its startup screen drew it half full,
+pixel for pixel: etched, outlined, a tube of the variation colour closed
+by a black line, then a groove."
+  (let* ((palette (lispm-desktop-test--platinum-palette))
+         (svg (lispm-desktop-platinum-draw-progress-bar palette 162 0.5)))
+    (should (equal (lispm-desktop-test--size svg) '(162 . 14)))
+    (should (equal (lispm-desktop-test--runs svg 0 162) '(("#AAAAAA" . 161) (nil . 1))))
+    (should (equal (lispm-desktop-test--runs svg 13 162) '((nil . 1) ("#FFFFFF" . 161))))
+    (should (equal (lispm-desktop-test--runs svg 2 162)
+                   '(("#AAAAAA" . 1) ("#000000" . 1) ("#6666CC" . 2) ("#333399" . 77) ("#000000" . 1)
+                     ("#555555" . 1) ("#888888" . 76) ("#BBBBBB" . 1) ("#000000" . 1) ("#FFFFFF" . 1))))
+    (should (equal (lispm-desktop-test--runs svg 3 162)
+                   '(("#AAAAAA" . 1) ("#000000" . 1) ("#6666CC" . 1) ("#9999FF" . 1) ("#6666CC" . 76)
+                     ("#000055" . 1) ("#000000" . 1) ("#555555" . 1) ("#888888" . 1) ("#BBBBBB" . 75)
+                     ("#DDDDDD" . 1) ("#000000" . 1) ("#FFFFFF" . 1))))
+    (should (equal (lispm-desktop-test--runs svg 6 162)
+                   '(("#AAAAAA" . 1) ("#000000" . 1) ("#6666CC" . 1) ("#EEEEEE" . 75) ("#CCCCFF" . 1)
+                     ("#333399" . 1) ("#000055" . 1) ("#000000" . 1) ("#555555" . 1) ("#888888" . 1)
+                     ("#BBBBBB" . 75) ("#DDDDDD" . 1) ("#000000" . 1) ("#FFFFFF" . 1))))
+    (should (equal (lispm-desktop-test--runs svg 11 162)
+                   '(("#AAAAAA" . 1) ("#000000" . 1) ("#6666CC" . 1) ("#333399" . 1) ("#000055" . 77)
+                     ("#000000" . 1) ("#555555" . 1) ("#888888" . 1) ("#DDDDDD" . 76) ("#000000" . 1)
+                     ("#FFFFFF" . 1))))
+    ;; Empty, the groove runs from the outline; full, the tube does.
+    (let ((empty (lispm-desktop-platinum-draw-progress-bar palette 100 0))
+          (full (lispm-desktop-platinum-draw-progress-bar palette 100 1)))
+      (should (equal (lispm-desktop-test--pixel empty 2 5) "#555555"))
+      (should (equal (lispm-desktop-test--pixel empty 97 5) "#DDDDDD"))
+      (should (equal (lispm-desktop-test--pixel full 2 5) "#6666CC"))
+      (should (equal (lispm-desktop-test--pixel full 97 5) "#000055")))))
+
+(provide 'lispm-desktop-test-window-management)
+;;; lispm-desktop-test-window-management.el ends here

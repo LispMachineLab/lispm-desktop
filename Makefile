@@ -22,8 +22,8 @@ LISPM_KERNEL ?= ../lispm-kernel/lisp
 STICKIES = $(if $(wildcard $(LISPM_STICKIES)/lispm-stickies.el),-L $(LISPM_STICKIES))
 LISPM_FINDER_DIR := $(if $(wildcard builtin/finder/lispm-finder.el),builtin/finder,$(if $(wildcard ../builtin/finder/lispm-finder.el),../builtin/finder,))
 FINDER_LOAD = $(if $(LISPM_FINDER_DIR),-L $(LISPM_FINDER_DIR))
-FINDER_SOURCES = $(if $(LISPM_FINDER_DIR),$(wildcard $(LISPM_FINDER_DIR)/*.el))
-FINDER_ELCS = $(if $(LISPM_FINDER_DIR),$(LISPM_FINDER_DIR)/*.elc)
+FINDER_SOURCES = $(if $(LISPM_FINDER_DIR),$(wildcard $(LISPM_FINDER_DIR)/*.el $(LISPM_FINDER_DIR)/*/*.el))
+FINDER_ELCS = $(FINDER_SOURCES:.el=.elc)
 # Package workflow tests must never discover the user's installed packages.
 TEST_PROFILE = --eval '(setq user-emacs-directory (file-name-as-directory (make-temp-file "lispm-desktop-test-profile-" t)) package-user-dir (expand-file-name "elpa" user-emacs-directory) package-directory-list nil package-alist nil)'
 BENCH_REPEATS ?= 4
@@ -51,6 +51,10 @@ test:
 	  -l test/lispm-desktop-bundles-test.el \
 	  -l test/lispm-desktop-split-compat-test.el \
 	  -l test/lispm-desktop-welcome-test.el \
+	  -l test/lispm-desktop-visual-controls-test.el \
+	  -l test/lispm-desktop-visual-genera-test.el \
+	  -l test/lispm-desktop-visual-sidebar-test.el \
+	  -l test/lispm-desktop-visual-surface-test.el \
 	  -l test/lispm-desktop-pointer-interaction-test.el \
 	  -l test/lispm-desktop-sidebar-interaction-test.el \
 	  -l test/lispm-desktop-early-test.el \
@@ -70,8 +74,8 @@ i18n:
 # sources of a checkout Emacs loads from.
 compile:
 	$(EMACS) -Q --batch --eval '(package-initialize)' --eval '(setq byte-compile-error-on-warn t)' -L lisp $(FINDER_LOAD) $(LISPM_UI_LOAD) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) \
-	  -f batch-byte-compile lisp/*.el $(FINDER_SOURCES) bench/*.el; \
-	status=$$?; rm -f lisp/*.elc $(FINDER_ELCS) bench/*.elc $(LISPM_UI)/*.elc $(LISPM_BROWSER)/*.elc $(LISPM_AGENT)/*.elc; exit $$status
+	  -f batch-byte-compile lisp/*.el lisp/*/*.el $(FINDER_SOURCES) bench/*.el; \
+	status=$$?; rm -f lisp/*.elc lisp/*/*.elc $(FINDER_ELCS) bench/*.elc $(LISPM_UI)/*.elc $(LISPM_BROWSER)/*.elc $(LISPM_AGENT)/*.elc; exit $$status
 
 bench:
 	python3 scripts/bench-frp-csp.py --emacs $(EMACS) --repeats $(BENCH_REPEATS) \
