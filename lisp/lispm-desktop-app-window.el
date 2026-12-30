@@ -659,6 +659,17 @@ This is one of `delete-frame-functions'."
 
 ;;;; With the application in front
 
+(defun lispm-desktop-app-window--front-window (app)
+  "Prefer the window of APP that has just received the keyboard.
+Several windows may belong to the same application.  Registration
+order can put a rolled-up note ahead of the one now being edited."
+  (let ((selected (selected-frame)))
+    (if (and (rassq selected lispm-desktop-app-window--frames)
+             (eq (frame-parameter selected 'lispm-desktop-app) app)
+             (lispm-desktop-apps-focusable-p selected))
+        selected
+      (lispm-desktop-app-window-of-app app))))
+
 (defun lispm-desktop-app-window--follow-frontmost (app)
   "Show the floating windows unless the application APP in front hides them,
 as the full-screen editor and browser do, which they would cover; hide
@@ -679,7 +690,7 @@ This is one of `lispm-desktop-apps-frontmost-functions'."
                  (lispm-desktop-platinum-show-window frame))
                 ((and (not shown) (frame-visible-p frame))
                  (lispm-desktop-platinum-hide-window frame))))))
-    (when-let* ((front (lispm-desktop-app-window-of-app app))
+    (when-let* ((front (lispm-desktop-app-window--front-window app))
                 ((lispm-desktop-app-window--get (lispm-desktop-app-window-id front) :raise t))
                 ((frame-visible-p front))
                 ((or showed-any (not (eq front lispm-desktop-app-window--presenting)))))

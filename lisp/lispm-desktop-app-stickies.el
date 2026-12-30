@@ -129,10 +129,17 @@ colour they are of: (COLOR . REMAPS), or nil before they are made.")
   (delq nil (mapcar #'lispm-desktop-app-stickies--frame (lispm-stickies-note-buffers))))
 
 (defun lispm-desktop-app-stickies--front-frame ()
-  "Return the window of the note in front, or nil when none is open."
-  (let ((frames (lispm-desktop-app-stickies--frames)))
-    (or (seq-find (lambda (frame) (memq frame frames))
-                  (lispm-desktop-apps-windows-in-order (lispm-desktop-apps-screen)))
+  "Return the front note with visible content, or nil if none is open.
+Keep a fallback for reopening Stickies when all notes are rolled up."
+  (let* ((frames (lispm-desktop-app-stickies--frames))
+         (screen (lispm-desktop-apps-screen))
+         (windows (if (lispm-desktop-apps-hidden-p screen)
+                      (lispm-desktop-apps-windows-out-in-order screen)
+                    (lispm-desktop-apps-windows-in-order screen)))
+         (notes (seq-filter (lambda (frame) (memq frame frames)) windows)))
+    (or (seq-find #'lispm-desktop-apps-focusable-p notes)
+        (seq-find #'lispm-desktop-apps-focusable-p (reverse frames))
+        (car notes)
         (car (last frames)))))
 
 (defun lispm-desktop-app-stickies--front-note ()

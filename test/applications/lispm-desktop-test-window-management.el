@@ -403,6 +403,62 @@ left the keyboard stays where it is."
       (should-not (lispm-desktop-app-window-rolled-p 'store))
       (should (eq selected 'store)))))
 
+(ert-deftest lispm-desktop-test-rolled-note-hands-menus-to-sibling ()
+  "The note that receives the keyboard also gets menu commands and focus."
+  (lispm-desktop-test--with-frames
+      '((screen (visibility . t))
+        (a (visibility . t) (parent-frame . screen) (lispm-desktop-window . t)
+           (lispm-desktop-window-kind . a) (lispm-desktop-app . stickies)
+           (lispm-desktop-platinum-rolled-up . (note . 200)))
+        (b (visibility . t) (parent-frame . screen) (lispm-desktop-window . t)
+           (lispm-desktop-window-kind . b) (lispm-desktop-app . stickies)))
+    (let ((selected 'a)
+          (order '(a b))
+          (lispm-desktop-apps--frontmost 'stickies)
+          (lispm-desktop-apps-frontmost-functions '(lispm-desktop-app-window--follow-frontmost))
+          (lispm-desktop-platinum-menu-closed-hook '(lispm-desktop-app-stickies--refocus
+                                                    lispm-desktop-app-window--refocus))
+          (lispm-desktop-app-window--frames '((a . a) (b . b)))
+          (lispm-desktop-app-window-kinds '((a :app stickies :refocus-p ignore)
+                                            (b :app stickies :refocus-p ignore)))
+          acted)
+      (cl-letf (((symbol-function 'frame-list-z-order) (lambda (&optional _) order))
+                ((symbol-function 'raise-frame)
+                 (lambda (frame &rest _) (setq order (cons frame (remq frame order)))))
+                ((symbol-function 'selected-frame) (lambda () selected))
+                ((symbol-function 'select-frame-set-input-focus)
+                 (lambda (frame &rest _) (setq selected frame) (raise-frame frame)))
+                ((symbol-function 'lispm-desktop-app-stickies--frames) (lambda () '(b a)))
+                ((symbol-function 'lispm-desktop-app-stickies--key) #'ignore))
+        ;; A is registered first.  The frontmost hook must raise B when
+        ;; collapsing A passes the keyboard to B.
+        (lispm-desktop-app-window--yield-keyboard 'a)
+        (should (eq selected 'b))
+        (should (equal order '(b a)))
+        ;; A rolled title can still be stacked over an open note.  The
+        ;; menu moves focus to the screen until its action or Escape.
+        (setq order '(a b) selected 'screen)
+        (dlet ((features (cons 'lispm-stickies features)))
+          (run-hooks 'lispm-desktop-platinum-menu-closed-hook))
+        (should (eq selected 'b))
+        (setq order '(a b) selected 'screen)
+        (let ((item (lispm-desktop-app-stickies--item
+                     "Paste" (lambda () (interactive) (setq acted (selected-frame))))))
+          (funcall (plist-get item :action)))
+        (should (eq acted 'b))
+        (should (lispm-desktop-app-window-rolled-p 'a))
+        ;; Detached notes use their own stacking order.  When every note
+        ;; is rolled up the first title is still available to reopen.
+        (set-frame-parameter 'screen 'lispm-desktop-hidden t)
+        (dolist (note '(a b))
+          (set-frame-parameter note 'parent-frame nil)
+          (set-frame-parameter note 'lispm-desktop-out 'screen))
+        (set-frame-parameter 'a 'lispm-desktop-platinum-rolled-up nil)
+        (should (eq (lispm-desktop-app-stickies--front-frame) 'b))
+        (dolist (note '(a b))
+          (set-frame-parameter note 'lispm-desktop-platinum-rolled-up '(note . 200)))
+        (should (eq (lispm-desktop-app-stickies--front-frame) 'b))))))
+
 (ert-deftest lispm-desktop-test-workspaces-focus-editor-from-finder ()
   "A child frame's default tab must not keep focus after a switch."
   (save-window-excursion
