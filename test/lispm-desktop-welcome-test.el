@@ -457,6 +457,20 @@
       (should-not answers)
       (should (equal lispm-desktop-genera--listener-input "y")))))
 
+(ert-deftest lispm-desktop-welcome-approval-narrow-second-window ()
+  "Do not approve a shared page whose target is cropped by a narrower window."
+  (lispm-desktop-test--with-listener-question
+    (let* ((wide (selected-window))
+           (narrow (split-window wide -27 'right)))
+      (setq question "Write file: private/important-report.txt\ny yes · n no")
+      (lispm-desktop-genera--sync-ai-output)
+      (should (lispm-desktop-genera--visible-approval-p))
+      (select-window narrow)
+      ;; Even a truncated line can pass pos-visible-in-window-p.
+      (call-interactively #'lispm-desktop-editor-splash-self-insert)
+      (should-not answers)
+      (should (equal lispm-desktop-genera--listener-input "y")))))
+
 (ert-deftest lispm-desktop-welcome-approval-requires-complete-svg ()
   (lispm-desktop-test--with-listener-question
     (let ((lispm-desktop-look 'genera)
@@ -471,18 +485,39 @@
             (lispm-desktop-genera-welcome-svg 640 height)
             (lispm-desktop-genera-insert-canvas
              '(image :type svg) 640 height lispm-desktop-genera--welcome-cursor-xy t)
-            (should (eq (not (null (lispm-desktop-genera--visible-approval-p)))
-                        (= height 480)))))))))
+            (dolist (width '(320 640))
+              (cl-letf (((symbol-function 'window-body-width)
+                         (lambda (&rest _) width)))
+                (should (eq (not (null (lispm-desktop-genera--visible-approval-p)))
+                            (and (= width 640) (= height 480))))))))))))
 
 (ert-deftest lispm-desktop-welcome-approval-does-not-follow-another-entry ()
   (lispm-desktop-test--with-listener-question
     (setq lispm-bar-asked (cons "other bar request" "other"))
     (setf (lispm-agent-entry agent) '(:id "other"))
     (lispm-desktop-genera--sync-ai-output)
+    (should-not lispm-desktop-genera--listener-ai-active)
     (should-not (string-search "other bar request" (buffer-string)))
     (should-not (string-search "Write File" (buffer-string)))
     (call-interactively #'lispm-desktop-editor-splash-self-insert)
     (should-not answers)))
+
+(ert-deftest lispm-desktop-welcome-abort-only-interrupts-owned-turn ()
+  "Escape must not stop another request, including before a state redraw."
+  (dolist (state '(own queued replaced))
+    (lispm-desktop-test--with-listener-question
+      (pcase state
+        ('queued (setf (lispm-agent-inbox agent) (list '(:id "own"))
+                       (lispm-agent-entry agent) '(:id "other")))
+        ('replaced (setq lispm-bar-asked (cons "from bar" "other"))
+                   (setf (lispm-agent-entry agent) '(:id "other"))))
+      (cl-letf (((symbol-function 'lispm-agent-busy-p) #'always)
+                ((symbol-function 'lispm-abort)
+                 (lambda (a) (push (plist-get (lispm-agent-entry a) :id) answers))))
+        (call-interactively #'lispm-desktop-editor-splash-abort)
+        (should (equal answers (when (eq state 'own) '("own"))))
+        (should-not lispm-desktop-genera--listener-ai-active)
+        (should-not lispm-desktop-genera--approval)))))
 
 (provide 'lispm-desktop-welcome-test)
 ;;; lispm-desktop-welcome-test.el ends here

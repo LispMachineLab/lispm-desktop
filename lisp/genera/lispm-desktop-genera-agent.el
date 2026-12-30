@@ -156,16 +156,28 @@ candidate box align with the inline `Command: █' prompt.")
 (defvar lispm-desktop-genera--approval nil
   "Snapshot of the current question, including the exact call awaiting consent.")
 
-(defun lispm-desktop-genera--pending-approval ()
-  "Identify the question for the Listener's own running turn.
-A nested call can ask twice under one ID, even with identical wording."
+(defun lispm-desktop-genera--running-agent ()
+  "Return the system agent only while it works on this Listener's request."
   (when-let* ((asked (bound-and-true-p lispm-bar-asked))
               ((and lispm-desktop-genera--listener-ai-active
                     (eq asked lispm-desktop-genera--listener-request)
-                    (cdr asked) (fboundp 'lispm-awaiting)
-                    (fboundp 'lispm-bar--question)))
-              (agent (lispm-system-agent))
-              ((eq (lispm-bar-asked-state agent) 'working))
+                    (cdr asked) (fboundp 'lispm-system-agent)
+                    (fboundp 'lispm-bar-asked-state)))
+              (agent (lispm-system-agent)))
+    (and (eq (lispm-bar-asked-state agent) 'working) agent)))
+
+(defun lispm-desktop-genera--end-request (output)
+  "Detach from the last request and show OUTPUT without touching the agent."
+  (setq lispm-desktop-genera--listener-ai-active nil
+        lispm-desktop-genera--listener-request nil
+        lispm-desktop-genera--approval nil
+        lispm-desktop-genera--listener-output output))
+
+(defun lispm-desktop-genera--pending-approval ()
+  "Identify the question for the Listener's own running turn.
+A nested call can ask twice under one ID, even with identical wording."
+  (when-let* ((agent (lispm-desktop-genera--running-agent))
+              ((and (fboundp 'lispm-awaiting) (fboundp 'lispm-bar--question)))
               (question (lispm-bar--question agent))
               (target (car (lispm-awaiting agent)))
               ((or (consp target) (fboundp 'lispm-agent-pending)))
@@ -174,7 +186,7 @@ A nested call can ask twice under one ID, even with identical wording."
               ((or (consp target) (null (plist-get call :turn))
                    (equal (plist-get call :turn) (lispm-agent-turn agent))))
               ((not (string-blank-p question))))
-    (list :agent agent :turn (lispm-agent-turn agent) :request asked
+    (list :agent agent :turn (lispm-agent-turn agent) :request lispm-desktop-genera--listener-request
           :id (unless (consp target) target) :call call
           :asking (or (lispm-asked-condition agent) (plist-get call :asking))
           :text (string-trim-right (substring-no-properties question)))))
@@ -229,16 +241,21 @@ A nested call can ask twice under one ID, even with identical wording."
 (defun lispm-desktop-genera--sync-ai-output ()
   "Sync `lispm-desktop-genera--listener-output' from the system agent and redraw."
   (setq lispm-desktop-genera--listener-timer nil)
-  (let* ((approval (lispm-desktop-genera--pending-approval))
-         ;; Give consent the whole output area, ahead of even a long request.
-         (formatted (or (plist-get approval :text)
-                        (lispm-desktop-genera--format-ai-output))))
-    (unless (and (lispm-desktop-genera--same-approval-p approval)
-                 (or (null formatted) (equal formatted lispm-desktop-genera--listener-output)))
-      (setq lispm-desktop-genera--approval
-            (and approval (plist-put approval :token (make-symbol "question")))
-            lispm-desktop-genera--listener-output (or formatted "Ready."))
-      (lispm-desktop-genera--refresh-listener))))
+  (when (and lispm-desktop-genera--listener-ai-active lispm-desktop-genera--listener-request)
+    (if (not (eq lispm-desktop-genera--listener-request (bound-and-true-p lispm-bar-asked)))
+        (progn
+          (lispm-desktop-genera--end-request "Ready.")
+          (lispm-desktop-genera--refresh-listener))
+      (let* ((approval (lispm-desktop-genera--pending-approval))
+             ;; Give consent the whole output area, ahead of even a long request.
+             (formatted (or (plist-get approval :text)
+                            (lispm-desktop-genera--format-ai-output))))
+        (unless (and (lispm-desktop-genera--same-approval-p approval)
+                     (equal formatted lispm-desktop-genera--listener-output))
+          (setq lispm-desktop-genera--approval
+                (and approval (plist-put approval :token (make-symbol "question")))
+                lispm-desktop-genera--listener-output (or formatted "Ready."))
+          (lispm-desktop-genera--refresh-listener))))))
 
 (defun lispm-desktop-genera--on-agent-state (agent)
   "Update `Dynamic Lisp Listener 1' immediately when LispM's state changes."

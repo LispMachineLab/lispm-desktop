@@ -406,7 +406,15 @@ evaluation when no agent is configured."
               ((zerop (window-hscroll)))
               (start (text-property-any (point-min) (point-max) 'lispm-listener-approval token))
               (end (text-property-any start (point-max) 'lispm-desktop-welcome-cursor t)))
-    (and (pos-visible-in-window-p start) (pos-visible-in-window-p end))))
+    ;; Two windows can show the same buffer.  A cropped line still counts
+    ;; as visible, so measure the full text (including the left margin)
+    ;; or the canvas slice against the window receiving the keystroke.
+    (and (pos-visible-in-window-p start) (pos-visible-in-window-p end)
+         (<= (or (get-text-property start 'lispm-listener-approval-pixels)
+                 (save-excursion
+                   (goto-char start)
+                   (car (window-text-pixel-size nil (line-beginning-position) end t))))
+             (window-body-width nil t)))))
 
 (defun lispm-desktop-genera--listener-answer-approval (yes)
   "Answer only the visible, still-current Listener question with YES or no."
@@ -456,6 +464,7 @@ Keep the double frame and hatch pattern along both sides of the row."
          (columns (/ (- right edge) (frame-char-width)))
          (break (propertize "\n" 'line-height t)))
     (insert (propertize (lispm-desktop-genera--canvas-strip image 0 0 width y)
+                        'lispm-listener-approval-pixels width
                         'lispm-listener-approval
                         (unless lispm-desktop-genera--welcome-output-truncated-p
                           (lispm-desktop-genera--approval-token))
@@ -643,19 +652,14 @@ or answer an inline AI approval prompt with `y' or `n' when input is empty."
           lispm-desktop-genera--listener-working-text nil
           lispm-desktop-genera--listener-history-index nil
           lispm-desktop-genera--listener-output "Aborted."))
-   ((and lispm-desktop-genera--listener-ai-active
-         (fboundp 'lispm-system-agent)
-         (fboundp 'lispm-agent-busy-p)
-         (let ((agent (lispm-system-agent)))
-           (when (lispm-agent-busy-p agent)
-             (when (fboundp 'lispm-abort)
-               (lispm-abort agent))
-             t)))
-    (setq lispm-desktop-genera--listener-ai-active nil
-          lispm-desktop-genera--listener-output "Interrupted."))
    (t
-    (setq lispm-desktop-genera--listener-ai-active nil
-          lispm-desktop-genera--listener-output "Ready.")))
+    (if-let* ((agent (lispm-desktop-genera--running-agent))
+              ((and (fboundp 'lispm-abort) (fboundp 'lispm-agent-busy-p)
+                    (lispm-agent-busy-p agent))))
+        (progn
+          (lispm-desktop-genera--end-request "Interrupted.")
+          (lispm-abort agent))
+      (lispm-desktop-genera--end-request "Ready."))))
   (lispm-desktop-genera--refresh-listener))
 
 (defun lispm-desktop-genera-listener-yank (&optional text)
