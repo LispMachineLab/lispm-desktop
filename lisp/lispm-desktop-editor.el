@@ -1153,10 +1153,10 @@ listed an application's windows."
            (graphic (and (display-images-p (and (window-live-p win) (window-frame win)))
                          (image-type-available-p 'svg)))
            (width (if graphic
-                      (max 320 (if (window-live-p win) (window-body-width win t) 800))
+                      (max 1 (window-body-width win t))
                     (max 40 (if (window-live-p win) (window-body-width win) 80))))
            (height (if graphic
-                       (max 220 (if (window-live-p win) (1- (window-body-height win t)) 600))
+                       (max 1 (1- (window-body-height win t)))
                      (max 14 (if (window-live-p win) (window-body-height win) 24)))))
       (with-current-buffer buffer
         (let ((state (list width height lispm-desktop-editor--splash-focused

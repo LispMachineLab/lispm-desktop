@@ -776,7 +776,7 @@ candidate box align with the inline `Command: █' prompt.")
       (list bg fg dim chrome))))
 
 (declare-function lispm-desktop-agent-lispm-new "lispm-desktop-lispm" (&optional role))
-(declare-function lispm-desktop-shell-toggle "lispm-desktop-shells" ())
+(declare-function lispm-desktop-eat-new "lispm-desktop-shells" ())
 (declare-function lispm-desktop-guide "lispm-desktop-guide" ())
 (declare-function lispm-terminal-quit "lispm-terminal" ())
 
@@ -799,10 +799,14 @@ candidate box align with the inline `Command: █' prompt.")
                             (lispm-desktop-lispm-terminal-available-p))))
         (agent-cmd (lispm-desktop-genera--welcome-agent-command)))
     `((file ,(lispm-desktop-tr "New File…") find-file "C-x C-f")
-      (project ,(lispm-desktop-tr "Open Project…") project-switch-project "C-c p")
+      (project ,(lispm-desktop-tr "Open Project…") project-switch-project "C-x p p")
       ,@(when agent-cmd
-          `((agent "New Agent" ,agent-cmd "C-c a")))
-      (terminal "New Terminal" lispm-desktop-shell-toggle "C-c t")
+          `((agent "New Agent" ,agent-cmd
+                   ,(if (eq agent-cmd 'lispm-desktop-agent-lispm-new)
+                        "C-c a l"
+                      (when-let* ((keys (where-is-internal agent-cmd nil t)))
+                        (key-description keys))))))
+      (terminal "New Terminal" lispm-desktop-eat-new "C-c t")
       ,@(when has-focus
           `((focus ,(if in-focus
                         "Leave Focus Mode"
@@ -815,12 +819,12 @@ candidate box align with the inline `Command: █' prompt.")
   "Return (SVG . HEIGHT) for ACTIONS in a centered grid at CX, Y within COL-W.
 Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
   (setq lispm-desktop-genera--welcome-hits nil)
-  (let* ((cols (if (>= col-w 440) 3 2))
+  (let* ((cols (cond ((>= col-w 440) 3) ((>= col-w 300) 2) (t 1)))
          (gap-x 10)
          (gap-y 8)
          (btn-h 24)
          (grid-w (min col-w (if (= cols 3) 500 360)))
-         (btn-w (max 110 (/ (- grid-w (* (1- cols) gap-x)) cols)))
+         (btn-w (/ (- grid-w (* (1- cols) gap-x)) cols))
          (actual-w (+ (* cols btn-w) (* (1- cols) gap-x)))
          (start-x (- cx (/ actual-w 2)))
          (rows (/ (+ (length actions) (1- cols)) cols))
@@ -831,7 +835,10 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
              (c (% idx cols))
              (bx (+ start-x (* c (+ btn-w gap-x))))
              (by (+ y (* r (+ btn-h gap-y))))
-             (text (format "%s (%s)" label shortcut))
+             (caption (if shortcut (format "%s (%s)" label shortcut) label))
+             (text (if (> (* 6 (string-width caption)) (- btn-w 8))
+                       (truncate-string-to-width label (max 1 (/ (- btn-w 8) 6)) nil nil "…")
+                     caption))
              (is-focused (eq key focused)))
         (push (list key bx by btn-w btn-h) lispm-desktop-genera--welcome-hits)
         (push (concat
@@ -900,7 +907,7 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
    (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">Press Symbol-</text>"
            col-x (+ rule-y 118) fg)
    (lispm-desktop-genera--svg-keycap (+ col-x 74) (+ rule-y 118) "HELP" bg fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">(or C-c a) to switch or create an AI Agent session.</text>"
+   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">(or C-c a l) to create a LispM Agent session.</text>"
            (+ col-x 110) (+ rule-y 118) fg)
    (format "<line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" stroke=\"%s\" stroke-width=\"1\"/>"
            col-x (+ rule-y 126) col-r (+ rule-y 126) fg)))
@@ -930,7 +937,7 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
          (prompt-y (+ cur-y 3 (* n-lines line-h)))
          (in-raw (or lispm-desktop-genera--listener-input ""))
          (work-raw (or lispm-desktop-genera--listener-working-text ""))
-         (in-max (max 12 (- max-chars 10)))
+         (in-max (max 1 (- max-chars 10)))
          (work-str (if (> (string-width work-raw) in-max)
                        (truncate-string-to-width work-raw (max 1 (1- in-max)) nil nil "…")
                      work-raw))
@@ -1085,7 +1092,7 @@ elements including the bottom 2-line Mouse Documentation Line."
                (pane-b (max 20 (- doc-y (if genera-chrome 4 12))))
                (bar-y (max 20 (- pane-b 18)))
                (label-y (max 20 (- pane-b 11)))
-               (col-w (min 560 (max 260 (- width (if genera-chrome 68 36)))))
+               (col-w (min 560 (max 1 (- width (if genera-chrome 68 36)))))
                (col-x (- cx (/ col-w 2)))
                (col-r (+ col-x col-w))
                (max-y (if standalone (- height 18) (- bar-y 40)))
@@ -1095,7 +1102,8 @@ elements including the bottom 2-line Mouse Documentation Line."
                (logo-y (max 18 (min 32 (/ pane-b 22))))
                (top-y (+ logo-y logo-size 20))
                (show-sub (and (>= col-w 360) (<= (+ top-y 68) max-y)))
-               (cur-y (+ top-y (if show-sub 82 50)))
+               (compact (or (< col-w 300) (< max-y 210)))
+               (cur-y (if compact 24 (+ top-y (if show-sub 82 50))))
                (host (lispm-desktop-genera--xml-escape (or (system-name) "LISPM-HOST")))
                (root-dir (lispm-desktop-genera--xml-escape
                           (abbreviate-file-name (or lispm-desktop-directory default-directory))))
@@ -1111,8 +1119,10 @@ elements including the bottom 2-line Mouse Documentation Line."
       (let ((res (lispm-desktop-genera--svg-buttons
                   cx cur-y col-w (lispm-desktop-genera-welcome-actions)
                   focused bg fg chrome)))
-        (setq buttons-svg (car res)
-              cur-y (+ cur-y (cdr res) 18))))
+        (if (<= (+ cur-y (cdr res) 42) max-y)
+            (setq buttons-svg (car res)
+                  cur-y (+ cur-y (cdr res) 18))
+          (setq lispm-desktop-genera--welcome-hits nil))))
     ;; 2. LispM subsystem components table (shown when width & height permit).
     (when (and (>= col-w 460) (<= (+ cur-y 88) max-y))
       (setq table-svg (lispm-desktop-genera--welcome-table-svg col-x cur-y fg dim)
@@ -1122,7 +1132,7 @@ elements including the bottom 2-line Mouse Documentation Line."
       (setq rules-svg (lispm-desktop-genera--welcome-rules-svg col-x col-r cur-y bg fg)
             cur-y (+ cur-y 142)))
     ;; 4. LispM configuration tip & status block (shown when height permits).
-    (let* ((max-chars (max 24 (/ (- col-w 12) 6)))
+    (let* ((max-chars (max 2 (/ (- col-w 12) 6)))
            (out-raw (or lispm-desktop-genera--listener-output "Ready."))
            (wrapped-out (lispm-desktop-genera--wrap-listener-output out-raw max-chars))
            (extra-h (* 13 (min 6 (max 0 (1- (length wrapped-out)))))))
@@ -1130,16 +1140,16 @@ elements including the bottom 2-line Mouse Documentation Line."
         (setq notice-svg (lispm-desktop-genera--welcome-notice-svg col-x cur-y fg dim)
               cur-y (+ cur-y 70)))
       ;; 5. Listener prompt (`Ready.' / AI reply / `Command: █'), guaranteed not to overlap.
-      (when (and (>= col-w 300) (<= (+ cur-y 18) (+ max-y 24)))
-        (setq prompt-svg
-              (lispm-desktop-genera--welcome-prompt-svg
-               width height col-x col-w cur-y max-y max-chars wrapped-out fg))))
+      (setq prompt-svg
+            (lispm-desktop-genera--welcome-prompt-svg
+             width height col-x col-w (max 12 (min cur-y (- max-y 20)))
+             max-y max-chars wrapped-out fg)))
     (let ((body
            (concat
             (lispm-desktop-genera--welcome-chrome-svg
              width height doc-y pane-b bar-y label-y genera-chrome bg fg dim)
             ;; LispM rainbow lambda logo and workstation herald.
-            (when (and (> width 240) (> height 160))
+            (unless compact
               (lispm-desktop-genera--welcome-herald-svg
                cx logo-y logo-size top-y show-sub host root-dir fg dim))
             buttons-svg table-svg rules-svg notice-svg prompt-svg
@@ -1194,12 +1204,12 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
     (keymap-set map "<down-mouse-1>" #'ignore)
     (keymap-set map "<mouse-1>" run)
     (keymap-set map "RET" run)
-    (propertize (format " [ %s (%s) ] " label shortcut)
+    (propertize (if shortcut (format " [ %s (%s) ] " label shortcut) (format " [ %s ] " label))
                 'face face
                 'keymap map
                 'mouse-face `(:foreground ,bg :background ,fg :weight bold)
                 'lispm-desktop-welcome-action key
-                'help-echo (format "%s (%s)" label shortcut))))
+                'help-echo (if shortcut (format "%s (%s)" label shortcut) label))))
 
 (defun lispm-desktop-genera--welcome-button-rows (actions width focused bg fg chrome center)
   "Format ACTIONS into centered text button rows of at most WIDTH columns."
@@ -1297,8 +1307,8 @@ and Focus Mode windows of WIDTH columns by HEIGHT lines."
     (when (>= height 22)
       (push rule lines)
       (dolist (krow '(("RET"     "LispM Command Processor"  "C-c T"   "Focus Mode (Agent & Listener)")
-                      ("C-x C-f" "Open or Create File"      "C-c a"   "Switch / Create AI Agent")
-                      ("C-c p"   "Switch Project Workspace" "C-c ?"   "LispM Desktop Guide")))
+                      ("C-x C-f" "Open or Create File"      "C-c a l" "Create LispM Agent")
+                      ("C-x p p" "Switch Project Workspace" "C-c ?"   "LispM Desktop Guide")))
         (push (funcall center
                        (format "%-8s %-26s  %-8s %-28s"
                                (nth 0 krow) (nth 1 krow) (nth 2 krow) (nth 3 krow))
