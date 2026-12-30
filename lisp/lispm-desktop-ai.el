@@ -93,15 +93,21 @@ the repository's workspace; project-less chats share the default workspace."
   "Show agent BUFFER in Focus's listener or its desktop workspace.
 Focus owns its frame layout; switching desktop workspaces there would
 replace its Sessions pane before the Agent display action can run."
-  (if (and (fboundp 'lispm-terminal-p) (lispm-terminal-p))
-      (pop-to-buffer-same-window buffer)
+  (with-current-buffer buffer
+    (setq-local lispm-desktop-conversation-buffer t))
+  (if (or (and (fboundp 'lispm-terminal-p) (lispm-terminal-p))
+          (eq (frame-parameter nil 'lispm-desktop-window-kind) 'lispm))
+      (lispm-desktop-switch-to-buffer-in-place buffer)
     (lispm-desktop-agent--show-in-workspace buffer)))
 
 (defun lispm-desktop-agent--show-work (buffer)
   "Show work view BUFFER in the host's existing session area.
 Focus keeps its listener; other desktop frames keep their session column."
-  (if (and (fboundp 'lispm-terminal-p) (lispm-terminal-p))
-      (pop-to-buffer-same-window buffer)
+  (with-current-buffer buffer
+    (setq-local lispm-desktop-conversation-buffer t))
+  (if (or (and (fboundp 'lispm-terminal-p) (lispm-terminal-p))
+          (eq (frame-parameter nil 'lispm-desktop-window-kind) 'lispm))
+      (lispm-desktop-switch-to-buffer-in-place buffer)
     (lispm-desktop-sidebar-show-in-main buffer)))
 
 (defun lispm-desktop-agent--show-in-workspace (buffer)
@@ -245,7 +251,7 @@ This is one of `lispm-desktop-platinum-buffer-icon-functions'."
 (defun lispm-desktop-agent--display-region-action (agent-buffer source-buffer position)
   "Show AGENT-BUFFER in the session column and keep SOURCE-BUFFER at POSITION."
   (if (and (fboundp 'lispm-terminal-p) (lispm-terminal-p))
-      (pop-to-buffer-same-window agent-buffer)
+      (lispm-desktop-switch-to-buffer-in-place agent-buffer)
     (lispm-agents-show agent-buffer)
     (when (and (buffer-live-p source-buffer)
                (not (eq source-buffer agent-buffer)))

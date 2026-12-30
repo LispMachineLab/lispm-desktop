@@ -120,6 +120,21 @@ Falls back to `lispm-ui-menu--run' on older `lispm-ui' releases."
       (lispm-ui-menu-run item)
     (lispm-ui-menu--run item)))
 
+(defun lispm-desktop-switch-to-buffer-in-place (buffer &optional window)
+  "Show BUFFER in WINDOW without display actions or splitting.
+WINDOW defaults to the selected window.  Preserve its dedication, including
+on error; the caller has already chosen the content area to replace."
+  (let* ((window (or window (selected-window)))
+         (dedicated (window-dedicated-p window)))
+    (unwind-protect
+        (progn
+          (set-window-dedicated-p window nil)
+          (with-selected-window window
+            (let ((switch-to-buffer-obey-display-actions nil))
+              (switch-to-buffer buffer))))
+      (when (window-live-p window)
+        (set-window-dedicated-p window dedicated)))))
+
 (defun lispm-desktop-core--set-signal (sym value)
   "Update reactive signal stored in symbol SYM to VALUE when initialized."
   (when (and (boundp sym)

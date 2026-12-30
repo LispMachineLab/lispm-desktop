@@ -48,6 +48,21 @@
         (setq major-mode mode)
         (should (eq (lispm-desktop-preview-buffer-kind (current-buffer)) expected))))))
 
+(ert-deftest lispm-desktop-preview-test-no-auto-export-for-conversations ()
+  "Session tabs must not launch full-document export during redisplay."
+  (with-temp-buffer
+    (setq buffer-file-name (expand-file-name "session.org" temporary-file-directory))
+    (setq-local lispm-desktop-preview-auto t
+                lispm-desktop-preview-auto-types '(org))
+    (should (lispm-desktop-preview--auto-enabled-p (current-buffer)))
+    (setq-local lispm-session-mode t)
+    (should-not (lispm-desktop-preview--auto-enabled-p (current-buffer)))
+    (setq-local lispm-session-mode nil
+                lispm-desktop-conversation-buffer t)
+    (should-not (lispm-desktop-preview--auto-enabled-p (current-buffer)))
+    ;; Classification stays available for explicit manual previews.
+    (should (eq (lispm-desktop-preview-buffer-kind (current-buffer)) 'org))))
+
 (ert-deftest lispm-desktop-preview-test-resolve-image ()
   "Verify local, `file://', and LaTeX extensionless image resolution."
   (let* ((dir (make-temp-file "lispm-preview-img-" t))
