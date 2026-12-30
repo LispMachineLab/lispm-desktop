@@ -19225,6 +19225,26 @@ LispM's agent's, which follows the desktop's too; told when it changes."
                      (list :title "Choose a Picture" :file "/tmp/bob.png"
                            :directory "/tmp/" :predicate #'ignore :preview t))))))
 
+(defun lispm-desktop-test--batch-ui-eval (form)
+  "Evaluate FORM in a child batch Emacs with Desktop and LispM UI on `load-path'."
+  (let* ((kit-dir (file-name-directory (locate-library "lispm-kit-i18n")))
+         (dlg-dir (file-name-directory (locate-library "lispm-ui-file-dialog")))
+         (ui-lib (locate-library "lispm-ui"))
+         (ui-root (and ui-lib (file-name-directory ui-lib)))
+         (src-dir (and ui-root (expand-file-name "src" ui-root)))
+         (dirs (delete-dups
+                (delq nil
+                      (append (list (expand-file-name "lisp" lispm-desktop-directory)
+                                    kit-dir dlg-dir ui-root)
+                              (when (and src-dir (file-directory-p src-dir))
+                                (seq-filter #'file-directory-p
+                                            (directory-files src-dir t "\\`[^.]"))))))))
+    (apply #'call-process
+           (expand-file-name invocation-name invocation-directory) nil t nil
+           "-Q" "--batch"
+           (append (cl-mapcan (lambda (dir) (list "-L" dir)) dirs)
+                   (list "--eval" (prin1-to-string form))))))
+
 (ert-deftest lispm-desktop-test-file-dialog-history-compat ()
   "History saved under the old name becomes LispM UI's Recent menu."
   (require 'savehist)
@@ -19248,21 +19268,14 @@ LispM's agent's, which follows the desktop's too; told when it changes."
                       ("/tmp/new.png" "/tmp/shared.png" "/tmp/old.png"))))
       (with-temp-buffer
         (should
-         (eq 0 (call-process
-                (expand-file-name invocation-name invocation-directory) nil t nil
-                "-Q" "--batch"
-                "-L" (expand-file-name "lisp" lispm-desktop-directory)
-                "-L" (file-name-directory (locate-library "lispm-ui"))
-                "-l" "lispm-ui"
-                "--eval"
-                (prin1-to-string
-                 `(progn
-                    (setq ,old ',previous lispm-ui-choose-recent ',current)
-                    (require 'lispm-desktop-ui-compat)
-                    (let ((restored (list (symbol-value ',old) lispm-ui-choose-recent)))
-                      (setq lispm-ui-choose-recent '("/tmp/fresh.png"))
-                      (load "lispm-desktop-ui-compat" nil t)
-                      (prin1 (list restored (symbol-value ',old) lispm-ui-choose-recent))))))))
+         (eq 0 (lispm-desktop-test--batch-ui-eval
+                `(progn
+                   (setq ,old ',previous lispm-ui-choose-recent ',current)
+                   (require 'lispm-desktop-ui-compat)
+                   (let ((restored (list (symbol-value ',old) lispm-ui-choose-recent)))
+                     (setq lispm-ui-choose-recent '("/tmp/fresh.png"))
+                     (load "lispm-desktop-ui-compat" nil t)
+                     (prin1 (list restored (symbol-value ',old) lispm-ui-choose-recent)))))))
         (should
          (string-suffix-p
           (prin1-to-string (list (list expected expected)
@@ -19286,48 +19299,41 @@ LispM's agent's, which follows the desktop's too; told when it changes."
               (when (or (cdr variables) (null current))
                 (with-temp-buffer
                   (should
-                   (eq 0 (call-process
-                          (expand-file-name invocation-name invocation-directory) nil t nil
-                          "-Q" "--batch"
-                          "-L" (expand-file-name "lisp" lispm-desktop-directory)
-                          "-L" (file-name-directory (locate-library "lispm-ui"))
-                          "-l" "lispm-ui"
-                          "--eval"
-                          (prin1-to-string
-                           `(progn
-                              (require 'lispm-ui-file-dialog)
-                              (require 'savehist)
-                              (setq savehist-file ,file
-                                    savehist-autosave-interval nil
-                                    savehist-save-minibuffer-history nil
-                                    savehist-additional-variables
-                                    '(lispm-desktop-test-history-shared ,@variables)
-                                    lispm-desktop-test-history-shared
-                                    (let ((shared (list "same"))) (list shared shared))
-                                    ,old '("/tmp/shared.png" "/tmp/old.png")
-                                    lispm-ui-choose-recent ',current
-                                    lispm-desktop-test-history-evaluations 0)
-                              (savehist-save)
-                              ;; savehist evaluates this once; the migration
-                              ;; must only read its data, never evaluate it.
-                              (with-temp-buffer
-                                (insert "\n(setq lispm-desktop-test-history-evaluations (1+ lispm-desktop-test-history-evaluations))\n")
-                                (append-to-file (point-min) (point-max) savehist-file))
-                              (setq ,old nil lispm-ui-choose-recent nil)
-                              ,@(when (memq restore '(before stopped))
-                                  '((savehist-mode 1)))
-                              ,@(when (eq restore 'stopped) '((savehist-mode -1)))
-                              (require 'lispm-desktop-ui-compat)
-                              ,@(when (eq restore 'after) '((savehist-mode 1)))
-                              (let ((restored (list (symbol-value ',old) lispm-ui-choose-recent)))
-                                (setq lispm-ui-choose-recent '("/tmp/fresh.png"))
-                                (load "lispm-desktop-ui-compat" nil t)
-                                (savehist-mode -1)
-                                (savehist-mode 1)
-                                (prin1 (list restored (symbol-value ',old) lispm-ui-choose-recent
-                                             (not (memq #'lispm-desktop-ui-compat--restore-recent
-                                                        savehist-mode-hook))
-                                             lispm-desktop-test-history-evaluations))))))))
+                   (eq 0 (lispm-desktop-test--batch-ui-eval
+                          `(progn
+                             (require 'lispm-ui-file-dialog)
+                             (require 'savehist)
+                             (setq savehist-file ,file
+                                   savehist-autosave-interval nil
+                                   savehist-save-minibuffer-history nil
+                                   savehist-additional-variables
+                                   '(lispm-desktop-test-history-shared ,@variables)
+                                   lispm-desktop-test-history-shared
+                                   (let ((shared (list "same"))) (list shared shared))
+                                   ,old '("/tmp/shared.png" "/tmp/old.png")
+                                   lispm-ui-choose-recent ',current
+                                   lispm-desktop-test-history-evaluations 0)
+                             (savehist-save)
+                             ;; savehist evaluates this once; the migration
+                             ;; must only read its data, never evaluate it.
+                             (with-temp-buffer
+                               (insert "\n(setq lispm-desktop-test-history-evaluations (1+ lispm-desktop-test-history-evaluations))\n")
+                               (append-to-file (point-min) (point-max) savehist-file))
+                             (setq ,old nil lispm-ui-choose-recent nil)
+                             ,@(when (memq restore '(before stopped))
+                                 '((savehist-mode 1)))
+                             ,@(when (eq restore 'stopped) '((savehist-mode -1)))
+                             (require 'lispm-desktop-ui-compat)
+                             ,@(when (eq restore 'after) '((savehist-mode 1)))
+                             (let ((restored (list (symbol-value ',old) lispm-ui-choose-recent)))
+                               (setq lispm-ui-choose-recent '("/tmp/fresh.png"))
+                               (load "lispm-desktop-ui-compat" nil t)
+                               (savehist-mode -1)
+                               (savehist-mode 1)
+                               (prin1 (list restored (symbol-value ',old) lispm-ui-choose-recent
+                                            (not (memq #'lispm-desktop-ui-compat--restore-recent
+                                                       savehist-mode-hook))
+                                            lispm-desktop-test-history-evaluations)))))))
                   (let ((expected (delete-dups
                                    (append current '("/tmp/shared.png" "/tmp/old.png") nil))))
                     (should
@@ -19361,38 +19367,31 @@ LispM's agent's, which follows the desktop's too; told when it changes."
             (delete-file file))
           (with-temp-buffer
             (should
-             (eq 0 (call-process
-                    (expand-file-name invocation-name invocation-directory) nil t nil
-                    "-Q" "--batch"
-                    "-L" (expand-file-name "lisp" lispm-desktop-directory)
-                    "-L" (file-name-directory (locate-library "lispm-ui"))
-                    "-l" "lispm-ui"
-                    "--eval"
-                    (prin1-to-string
-                     `(progn
-                        (require 'lispm-ui-file-dialog)
-                        (setq savehist-file ,file savehist-autosave-interval nil)
-                        (lispm-ui-file-dialog--remember "/tmp/before.png")
-                        (require 'lispm-desktop-ui-compat)
-                        (lispm-ui-file-dialog--remember "/tmp/shared.png")
-                        ;; Exercise the savehist autoload and a disable call
-                        ;; before its first restoration, with more choices later.
-                        (savehist-mode -1)
-                        (lispm-ui-file-dialog--remember "/tmp/after.png")
-                        (savehist-mode 1)
-                        (let ((restored (list (symbol-value ',old) lispm-ui-choose-recent)))
-                          (setq lispm-ui-choose-recent nil)
-                          (load "lispm-desktop-ui-compat" nil t)
-                          (savehist-mode -1)
-                          (savehist-mode 1)
-                          (princ (format "\n%S" (list restored
-                                                      (symbol-value ',old) lispm-ui-choose-recent
-                                                      (not (memq #'lispm-desktop-ui-compat--restore-recent
-                                                                 savehist-mode-hook))
-                                                      (not (advice-member-p
-                                                            #'lispm-desktop-ui-compat--capture-recent
+             (eq 0 (lispm-desktop-test--batch-ui-eval
+                    `(progn
+                       (require 'lispm-ui-file-dialog)
+                       (setq savehist-file ,file savehist-autosave-interval nil)
+                       (lispm-ui-file-dialog--remember "/tmp/before.png")
+                       (require 'lispm-desktop-ui-compat)
+                       (lispm-ui-file-dialog--remember "/tmp/shared.png")
+                       ;; Exercise the savehist autoload and a disable call
+                       ;; before its first restoration, with more choices later.
+                       (savehist-mode -1)
+                       (lispm-ui-file-dialog--remember "/tmp/after.png")
+                       (savehist-mode 1)
+                       (let ((restored (list (symbol-value ',old) lispm-ui-choose-recent)))
+                         (setq lispm-ui-choose-recent nil)
+                         (load "lispm-desktop-ui-compat" nil t)
+                         (savehist-mode -1)
+                         (savehist-mode 1)
+                         (princ (format "\n%S" (list restored
+                                                     (symbol-value ',old) lispm-ui-choose-recent
+                                                     (not (memq #'lispm-desktop-ui-compat--restore-recent
+                                                                savehist-mode-hook))
+                                                     (not (advice-member-p
+                                                           #'lispm-desktop-ui-compat--capture-recent
                                                             'savehist-mode)))))
-                          (savehist-mode -1)))))))
+                          (savehist-mode -1))))))
             (let ((expected (append '("/tmp/after.png" "/tmp/shared.png" "/tmp/before.png")
                                     (and (memq 'lispm-ui-choose-recent variables)
                                          '("/tmp/saved-ui.png"))
