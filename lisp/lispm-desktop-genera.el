@@ -484,8 +484,10 @@ paper white over a 1px black rule."
 black-outlined box on paper white with a 1px drop edge when active."
   (let ((svg (svg-create width height))
         (outline (plist-get palette :outline))
-        (active (not (eq state 'inactive))))
-    (lispm-ui-svg-paint svg 0 0 width height (plist-get palette (if active :content :chrome)))
+        (active (not (eq state 'inactive)))
+        (pressed (eq state 'pressed)))
+    (lispm-ui-svg-paint svg 0 0 width height
+                        (if pressed outline (plist-get palette (if active :content :chrome))))
     (lispm-ui-svg-outline svg 0 0 width height outline)
     (when active
       (lispm-ui-svg-paint svg 1 (1- height) (1- width) 1 outline)
@@ -494,7 +496,7 @@ black-outlined box on paper white with a 1px drop edge when active."
       (let ((font (or font (lispm-ui-svg-font 'lispm-ui-list))))
         (lispm-ui-svg-label svg label (/ width 2.0)
                             (round (+ (/ height 2.0) (* 0.35 (plist-get font :size))))
-                            outline font)))
+                            (if pressed (plist-get palette :content) outline) font)))
     svg))
 
 (cl-defmethod lispm-desktop-platinum-draw-tab (palette label width
@@ -597,21 +599,42 @@ and the 2-line inverse-video black Mouse Documentation Line."
                  (lispm-desktop-genera--frame-screen-xy frame (car xy) (cdr xy))))
       (lispm-desktop-genera-system-menu sx sy window))))
 
+(defun lispm-desktop-genera--press-placard (event target action)
+  "Track EVENT over TARGET and call ACTION on the original pane on release."
+  (when-let* (((lispm-ui-modal-mouse-down-p event))
+              (start (event-start event))
+              (window (posn-window start))
+              ((window-live-p window))
+              ((eq (posn-area start) 'mode-line))
+              ((eq target (lispm-desktop-platinum--press-target start)))
+              (buffer (window-buffer window))
+              (tick (buffer-chars-modified-tick buffer))
+              (same (lispm-desktop-platinum-same-target-p start))
+              (unchanged (lambda ()
+                           (and (window-live-p window)
+                                (eq (window-buffer window) buffer)
+                                (= tick (buffer-chars-modified-tick buffer))))))
+    ;; Timers can replace the buffer or rewrite it in place.  A repaint
+    ;; that changes only text properties leaves the same pane in place.
+    (unwind-protect
+        (lispm-desktop-platinum-press
+         start
+         (lambda (pos) (and (funcall unchanged) (funcall same pos)))
+         (lambda () (when (funcall unchanged) (funcall action window))))
+      ;; The shared tracker clears live windows.  A deleted window can
+      ;; return with its parameters when a configuration is restored.
+      (unless (window-live-p window)
+        (set-window-parameter window 'lispm-ui-pressed nil)))))
+
 (defun lispm-desktop-genera-mouse-bury-window (event)
-  "Bury the window whose `[Bury]' placard EVENT clicked."
+  "Track EVENT on [Bury] and bury the pane if released on it."
   (interactive "e")
-  (let* ((posn (event-start event))
-         (window (or (and posn (windowp (posn-window posn)) (posn-window posn))
-                     (selected-window))))
-    (lispm-desktop-genera-bury-window window)))
+  (lispm-desktop-genera--press-placard event 'genera-bury #'lispm-desktop-genera-bury-window))
 
 (defun lispm-desktop-genera-mouse-kill-window (event)
-  "Kill the window whose `[Kill]' placard EVENT clicked."
+  "Track EVENT on [Kill] and close the pane if released on it."
   (interactive "e")
-  (let* ((posn (event-start event))
-         (window (or (and posn (windowp (posn-window posn)) (posn-window posn))
-                     (selected-window))))
-    (lispm-desktop-genera-kill-window window)))
+  (lispm-desktop-genera--press-placard event 'genera-kill #'lispm-desktop-genera-kill-window))
 
 (defvar-keymap lispm-desktop-genera-who-line-map
   :doc "Keymap of Genera's Who-Line and Select placard."
@@ -622,15 +645,17 @@ and the 2-line inverse-video black Mouse Documentation Line."
 
 (defvar-keymap lispm-desktop-genera-bury-placard-map
   :doc "Keymap of Genera's `[Bury]' placard."
-  "<mode-line> <down-mouse-1>" #'ignore
-  "<mode-line> <mouse-1>" #'lispm-desktop-genera-mouse-bury-window
+  "<mode-line> <down-mouse-1>" #'lispm-desktop-genera-mouse-bury-window
+  "<mode-line> <mouse-1>" #'ignore
+  "<mode-line> <drag-mouse-1>" #'ignore
   "<mode-line> <down-mouse-3>" #'lispm-desktop-genera-mouse-window-menu
   "<mode-line> <mouse-3>" #'ignore)
 
 (defvar-keymap lispm-desktop-genera-kill-placard-map
   :doc "Keymap of Genera's `[Kill]' placard."
-  "<mode-line> <down-mouse-1>" #'ignore
-  "<mode-line> <mouse-1>" #'lispm-desktop-genera-mouse-kill-window
+  "<mode-line> <down-mouse-1>" #'lispm-desktop-genera-mouse-kill-window
+  "<mode-line> <mouse-1>" #'ignore
+  "<mode-line> <drag-mouse-1>" #'ignore
   "<mode-line> <down-mouse-3>" #'lispm-desktop-genera-mouse-window-menu
   "<mode-line> <mouse-3>" #'ignore)
 
@@ -643,11 +668,11 @@ of a window's bottom edge."
          :help "Click for LispM System Menu (Select / Create / Window Operations)")
         (lispm-desktop-platinum-placard
          "[Bury]"
-         :active active :keymap lispm-desktop-genera-bury-placard-map
+         :active active :target 'genera-bury :keymap lispm-desktop-genera-bury-placard-map
          :help "Click to bury this pane behind Dynamic Lisp Listener 1")
         (lispm-desktop-platinum-placard
          "[Kill]"
-         :active active :keymap lispm-desktop-genera-kill-placard-map
+         :active active :target 'genera-kill :keymap lispm-desktop-genera-kill-placard-map
          :help "Click to close (Kill) this pane")))
 
 (defface lispm-desktop-genera-who-line

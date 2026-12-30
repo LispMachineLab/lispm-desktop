@@ -35,6 +35,8 @@
 (require 'subr-x)
 (require 'svg)
 (require 'lispm-desktop-platinum-frames)
+(require 'lispm-desktop-platinum-control-frames "platinum/lispm-desktop-platinum-control-frames")
+(require 'mwheel)
 
 ;;;; Scroll bars
 ;;
@@ -105,8 +107,19 @@ desktop say no; the sidebar's lists say yes.")
       (keymap-set map press #'lispm-desktop-platinum-scroll-press))
     (dolist (release '("<mouse-1>" "<double-mouse-1>" "<triple-mouse-1>" "<drag-mouse-1>"))
       (keymap-set map release #'ignore))
-    (keymap-set map "<wheel-up>" #'lispm-desktop-platinum-scroll-wheel)
-    (keymap-set map "<wheel-down>" #'lispm-desktop-platinum-scroll-wheel)
+    ;; For a mouse event on a non-selected child frame, Emacs can
+    ;; remap commands in the selected document.  Bind the wheel keys
+    ;; directly on the image as well as remapping in the bar buffer.
+    (dolist (event '(wheel-up wheel-down))
+      (define-key map (vector event) #'lispm-desktop-platinum-scroll-wheel)
+      (dolist (binding mouse-wheel-scroll-amount)
+        (when (consp binding)
+          (define-key map (vector (event-convert-list (append (car binding) (list event))))
+                      #'lispm-desktop-platinum-scroll-wheel))))
+    (keymap-set map "<touch-end>" #'lispm-desktop-platinum-scroll-wheel)
+    (dolist (command '(pixel-scroll-precision pixel-scroll-start-momentum
+                       mwheel-scroll mouse-wheel-text-scale))
+      (define-key map (vector 'remap command) #'lispm-desktop-platinum-scroll-wheel))
     map)
   "Keymap of a scroll bar's buffer.")
 
@@ -158,10 +171,68 @@ It takes no focus and hooks run for new frames do not see it."
 (defvar-local lispm-desktop-platinum--scroll-target nil
   "The window whose scroll bar this buffer draws.")
 
-(defun lispm-desktop-platinum--scroll-image (height thumb active)
-  "Return cached scroll bar SVG image for HEIGHT, THUMB and ACTIVE state."
+(defconst lispm-desktop-platinum--scroll-insets
+  (lispm-desktop-platinum-control-insets '(top bottom))
+  "Top and bottom NS safe rows for a bar narrower than two corners.")
+
+(defun lispm-desktop-platinum--scroll-position (frame x y height)
+  "Place FRAME at X, Y with HEIGHT and return its top and bottom insets.
+Return nil if the native resize corners cover the entire bar.
+AppKit can resize a child behind Emacs's back, so compare actual
+dimensions and position even when the desired geometry is unchanged."
+  (unless (and (= (frame-pixel-width frame) lispm-ui-scroll-width)
+               (= (frame-pixel-height frame) height))
+    (let ((window-min-width 1) (window-safe-min-width 1)
+          (window-min-height 1) (window-safe-min-height 1)
+          (frame-resize-pixelwise t))
+      (set-frame-size frame lispm-ui-scroll-width height t)))
+  (unless (equal (frame-position frame) (cons x y))
+    (set-frame-position frame x y))
+  ;; AppKit needs a mapped window for the first probe.  Do not remap a
+  ;; hidden fallback frame on every sync while it is still too short.
+  (unless (or (frame-visible-p frame)
+              (eq (frame-parameter frame 'lispm-desktop-control-ns) 'inset))
+    (make-frame-visible frame))
+  (if (not (lispm-desktop-platinum--control-pad-p frame))
+      '(0 0)
+    (if (> height (apply #'+ lispm-desktop-platinum--scroll-insets))
+        (progn
+          (unless (frame-visible-p frame) (make-frame-visible frame))
+          lispm-desktop-platinum--scroll-insets)
+      (when (frame-visible-p frame)
+        (set-frame-parameter frame 'lispm-ui-scroll-thumb nil)
+        (set-frame-parameter frame 'lispm-desktop-platinum-scroll-key nil)
+        (make-frame-invisible frame t))
+      nil)))
+
+(defun lispm-desktop-platinum--scroll-layout-at (height top)
+  "Place the controls of HEIGHT below TOP rows without mutating a shared layout."
+  (let ((layout (lispm-ui-scroll-layout height)))
+    (if (zerop top) layout
+      (let ((placed (copy-sequence layout)))
+        (dolist (key '(:track :up :down))
+          (setq placed (plist-put placed key (+ top (plist-get layout key)))))
+        placed))))
+
+(defun lispm-desktop-platinum--scroll-drawing (height thumb active top bottom)
+  "Draw a bar of HEIGHT with THUMB in frame coordinates and ACTIVE state.
+TOP and BOTTOM reserve non-interactive rows on an unlocked NS child."
+  (let* ((size (- height top bottom))
+         (local (and thumb (cons (- (car thumb) top) (cdr thumb))))
+         (bar (lispm-ui-draw-scroll-bar lispm-ui-current-palette size local active)))
+    (if (zerop top) bar
+      (let ((canvas (svg-create lispm-ui-scroll-width height)))
+        (svg-rectangle canvas 0 0 lispm-ui-scroll-width height
+                       :fill (lispm-ui-color :chrome))
+        (dom-set-attribute bar 'y top)
+        (dom-append-child canvas bar)
+        canvas))))
+
+(defun lispm-desktop-platinum--scroll-image (height thumb active top bottom)
+  "Return cached scroll bar SVG image for HEIGHT, THUMB and ACTIVE state.
+TOP and BOTTOM are the rows outside the controls."
   (let ((key (list lispm-ui-palette-generation (bound-and-true-p lispm-ui-look)
-                   height thumb active)))
+                   height thumb active top bottom)))
     (or (gethash key lispm-desktop-platinum--scroll-images)
         (progn
           (when (>= (hash-table-count lispm-desktop-platinum--scroll-images) 64)
@@ -181,8 +252,8 @@ It takes no focus and hooks run for new frames do not see it."
                            lispm-desktop-platinum--scroll-images)
                   (dolist (k victims)
                     (remhash k lispm-desktop-platinum--scroll-images))))))
-          (let ((svg (lispm-ui-draw-scroll-bar
-                      lispm-ui-current-palette height thumb active)))
+          (let ((svg (lispm-desktop-platinum--scroll-drawing
+                      height thumb active top bottom)))
             (puthash key
                      (if (image-type-available-p 'svg)
                          (svg-image svg :ascent 100 :scale 1)
@@ -206,7 +277,8 @@ It takes no focus and hooks run for new frames do not see it."
 (declare-function image-scroll-down "image" (&optional n))
 
 (defun lispm-desktop-platinum--window-thumb (window height)
-  "Compute the scroll bar thumb `(TOP . LENGTH)' for WINDOW of pixel HEIGHT."
+  "Compute WINDOW's thumb `(TOP . LENGTH)' for a bar of pixel HEIGHT.
+The bar may be shorter than the viewport to leave NS corners clear."
   (let ((buffer (window-buffer window)))
     (with-current-buffer buffer
       (cond ((derived-mode-p 'doc-view-mode)
@@ -224,9 +296,10 @@ It takes no focus and hooks run for new frames do not see it."
                          (img-h (and (fboundp 'image-display-size)
                                      (cdr (ignore-errors
                                             (image-display-size spec t (window-frame window))))))
-                         ((> img-h height)))
+                         (viewport (window-body-height window t))
+                         ((> img-h viewport)))
                (let* ((start (window-vscroll window t))
-                      (end (min img-h (+ start height))))
+                      (end (min img-h (+ start viewport))))
                  (lispm-ui-scroll-thumb height start end 0 img-h))))
             (t
              (lispm-ui-scroll-thumb height (window-start window)
@@ -295,28 +368,27 @@ scroll all the way to their final line."
 (defun lispm-desktop-platinum--scroll-step-fn (window down-p unit)
   "Return a zero-arg function scrolling WINDOW in direction DOWN-P by UNIT."
   (let ((mode (buffer-local-value 'major-mode (window-buffer window)))
-        (lines (if (eq unit 'wheel) 3 1))
         (ui-p (lispm-desktop-platinum-scroll-ui-window-p window)))
     (cond ((provided-mode-derived-p mode 'doc-view-mode)
            (cond ((and down-p (eq unit 'page)) #'doc-view-next-page)
                  ((eq unit 'page) #'doc-view-previous-page)
-                 (down-p (lambda () (doc-view-next-line-or-next-page lines)))
-                 (t (lambda () (doc-view-previous-line-or-previous-page lines)))))
+                 (down-p (lambda () (doc-view-next-line-or-next-page 1)))
+                 (t (lambda () (doc-view-previous-line-or-previous-page 1)))))
           ((provided-mode-derived-p mode 'image-mode)
            (cond ((and down-p (eq unit 'page)) #'image-scroll-up)
                  ((eq unit 'page) #'image-scroll-down)
-                 (down-p (lambda () (image-next-line lines)))
-                 (t (lambda () (image-previous-line lines)))))
+                 (down-p (lambda () (image-next-line 1)))
+                 (t (lambda () (image-previous-line 1)))))
           ((and down-p ui-p)
            (lambda ()
              (let ((max-start (lispm-desktop-platinum-scroll--max-start window)))
                (when (< (window-start window) max-start)
-                 (if (eq unit 'page) (scroll-up) (scroll-up lines))
+                 (if (eq unit 'page) (scroll-up) (scroll-up 1))
                  (lispm-desktop-platinum-scroll--clamp-window window)))))
           ((and down-p (eq unit 'page)) #'scroll-up)
           ((eq unit 'page) #'scroll-down)
-          (down-p (lambda () (scroll-up lines)))
-          (t (lambda () (scroll-down lines))))))
+          (down-p (lambda () (scroll-up 1)))
+          (t (lambda () (scroll-down 1))))))
 
 (defun lispm-desktop-platinum--scroll-to-fraction (window fraction)
   "Move WINDOW's viewport to FRACTION in `[0.0, 1.0]' during thumb drag."
@@ -331,8 +403,7 @@ scroll all the way to their final line."
                                 (image-get-display-property)))
                      (img-h (cdr (ignore-errors
                                    (image-display-size spec t (window-frame window)))))
-                     (inside (window-inside-pixel-edges window))
-                     (win-h (max 1 (- (nth 3 inside) (nth 1 inside))))
+                     (win-h (window-body-height window t))
                      ((> img-h win-h)))
            (set-window-vscroll window (round (* fraction (- img-h win-h))) t)))
         ((lispm-desktop-platinum-scroll-ui-window-p window)
@@ -365,40 +436,36 @@ scroll all the way to their final line."
                  (window-scroll-bar-width window)
                  width))
            (y (nth 1 inside))
-           (height (max 1 (- (nth 3 inside) y)))
-           (thumb (lispm-desktop-platinum--window-thumb window height))
-           (active (eq window (frame-selected-window (window-frame window))))
-           (place (list x y height))
-           (key (list lispm-ui-palette-generation (bound-and-true-p lispm-ui-look)
-                      height thumb active)))
-      (unless (equal place (frame-parameter frame 'lispm-desktop-platinum-scroll-place))
-        (set-frame-parameter frame 'lispm-desktop-platinum-scroll-place place)
-        ;; Sized in pixels, below the width of the ten columns a window
-        ;; may otherwise not shrink under.
-        (unless (and (= (frame-pixel-width frame) width)
-                     (= (frame-pixel-height frame) height))
-          (let ((window-min-width 1)
-                (window-safe-min-width 1))
-            (set-frame-size frame width height t)))
-        (unless (equal (frame-position frame) (cons x y))
-          (set-frame-position frame x y)))
-      (unless (equal key (frame-parameter frame 'lispm-desktop-platinum-scroll-key))
-        (set-frame-parameter frame 'lispm-desktop-platinum-scroll-key key)
-        ;; Keep hit testing in step with the image until the next idle sync.
-        (set-frame-parameter frame 'lispm-ui-scroll-thumb (and active thumb))
-        (set-frame-parameter frame 'lispm-desktop-platinum-scroll-geometry
-                             (lispm-ui-scroll-layout height))
-        (lispm-desktop-platinum-set-background frame (lispm-ui-color :chrome))
-        (let ((root (frame-root-window frame)))
-          (with-current-buffer (window-buffer root)
-            (let ((inhibit-read-only t))
-              (erase-buffer)
-              (insert (propertize " " 'display
-                                  (lispm-desktop-platinum--scroll-image height thumb active)))))
-          (set-window-point root 1)
-          (set-window-hscroll root 0)))
-      (unless (frame-visible-p frame)
-        (make-frame-visible frame)))))
+           (height (max 1 (- (nth 3 inside) y))))
+      (when-let* ((insets (lispm-desktop-platinum--scroll-position frame x y height)))
+        (lispm-desktop-platinum--scroll-paint window frame height insets)))))
+
+(defun lispm-desktop-platinum--scroll-paint (window frame height insets)
+  "Draw WINDOW's bar in FRAME of HEIGHT pixels inside INSETS."
+  (let* ((top (car insets))
+         (bottom (cadr insets))
+         (size (- height top bottom))
+         (local (lispm-desktop-platinum--window-thumb window size))
+         (thumb (and local (cons (+ top (car local)) (cdr local))))
+         (active (eq window (frame-selected-window (window-frame window))))
+         (key (list lispm-ui-palette-generation (bound-and-true-p lispm-ui-look)
+                    height thumb active top bottom)))
+    (unless (equal key (frame-parameter frame 'lispm-desktop-platinum-scroll-key))
+      (set-frame-parameter frame 'lispm-desktop-platinum-scroll-key key)
+      ;; Keep hit testing in step with the image until the next idle sync.
+      (set-frame-parameter frame 'lispm-ui-scroll-thumb (and active thumb))
+      (set-frame-parameter frame 'lispm-desktop-platinum-scroll-geometry
+                           (lispm-desktop-platinum--scroll-layout-at size top))
+      (lispm-desktop-platinum-set-background frame (lispm-ui-color :chrome))
+      (let ((root (frame-root-window frame)))
+        (with-current-buffer (window-buffer root)
+          (let ((inhibit-read-only t))
+            (erase-buffer)
+            (insert (propertize " " 'keymap lispm-desktop-platinum--scroll-map
+                                'display
+                                (lispm-desktop-platinum--scroll-image height thumb active top bottom)))))
+        (set-window-point root 1)
+        (set-window-hscroll root 0)))))
 
 (defun lispm-desktop-platinum--scroll-drop (window frame)
   "Take WINDOW's scroll bar, held in child FRAME, away."
@@ -467,13 +534,35 @@ take the bars of windows gone or no longer wanting one away."
   (lispm-desktop-platinum--scroll-update window)
   (redisplay t))
 
-(defun lispm-desktop-platinum--scroll-repeat (window step)
-  "Call STEP in WINDOW, and again and again while the mouse button is held.
-As Mac OS 9's arrows and track did, holding repeats after a pause."
-  (lispm-desktop-platinum--scroll-in window step)
-  (when (sit-for 0.35)
-    (while (sit-for 0.05)
-      (lispm-desktop-platinum--scroll-in window step))))
+(defun lispm-desktop-platinum--scroll-under-pointer (frame)
+  "Return the live control under the pointer on the bar in FRAME.
+Use screen pixels even when the mouse is outside the bar.  AppKit
+can deliver no movement within one image glyph."
+  (when-let* ((thumb (frame-parameter frame 'lispm-ui-scroll-thumb))
+              (pointer (mouse-absolute-pixel-position))
+              (origin (lispm-desktop-platinum-origin (frame-parent frame)))
+              (offset (frame-position frame))
+              (x (- (car pointer) (car origin) (car offset)))
+              (y (- (cdr pointer) (cdr origin) (cdr offset)))
+              ((<= 0 x (1- (frame-pixel-width frame))))
+              ((<= 0 y (1- (frame-pixel-height frame)))))
+    (lispm-desktop-platinum--scroll-hit
+     (lispm-desktop-platinum--scroll-layout frame) thumb y)))
+
+(defun lispm-desktop-platinum--scroll-repeat (window step frame hit)
+  "Take STEP in WINDOW while the original control HIT is held in FRAME.
+A page can move the thumb past the mouse in a single step.  Never
+turn a held page press into another action or scroll a new buffer."
+  (let ((buffer (window-buffer window)))
+    (lispm-desktop-platinum--scroll-in window step)
+    (when (sit-for 0.35)
+      (while (and (sit-for 0.05)
+                  (window-live-p window) (eq buffer (window-buffer window))
+                  (frame-live-p frame) (frame-visible-p frame)
+                  (eq (frame-parameter frame 'lispm-desktop-platinum-scroll-target) window)
+                  (eq window (frame-selected-window (window-frame window)))
+                  (equal hit (lispm-desktop-platinum--scroll-under-pointer frame)))
+        (lispm-desktop-platinum--scroll-in window step)))))
 
 (defun lispm-desktop-platinum-track-press (window motion &optional interval)
   "Track a primary press on WINDOW and return its release, or nil on cancel.
@@ -589,18 +678,39 @@ The enclosing borders have no action."
       ('drag (lispm-desktop-platinum--scroll-drag window frame (- y (car thumb)) thumb))
       (`(,unit . ,direction)
        (lispm-desktop-platinum--scroll-repeat
-        window (lispm-desktop-platinum--scroll-step-fn window (eq direction 'down) unit))))))
+        window (lispm-desktop-platinum--scroll-step-fn window (eq direction 'down) unit)
+        frame (cons unit direction))))))
 
 (defun lispm-desktop-platinum-scroll-wheel (event)
-  "Scroll the window of the scroll bar the mouse wheel turned over, by EVENT."
+  "Scroll the bar's document exactly as a wheel EVENT over its text.
+Retarget the window without altering the event that Emacs supplied.
+Preserve modifiers, acceleration, direction, line counts, pixel deltas
+and the document mode's local wheel functions."
   (interactive "e")
-  (let ((window (frame-parameter (window-frame (posn-window (event-start event)))
-                                 'lispm-desktop-platinum-scroll-target)))
-    (when (window-live-p window)
-      (lispm-desktop-platinum--scroll-in
-       window
-       (lispm-desktop-platinum--scroll-step-fn
-        window (not (eq (event-basic-type event) 'wheel-up)) 'wheel)))))
+  (when-let* ((start (event-start event))
+              (bar (posn-window start))
+              ((window-live-p bar))
+              (frame (window-frame bar))
+              (window (frame-parameter frame 'lispm-desktop-platinum-scroll-target))
+              ((window-live-p window)))
+    (with-selected-window window
+      ;; A mode may bind the wheel to a command without an EVENT
+      ;; argument (e.g. Calendar).  Supply both the interactive "e"
+      ;; argument and the event variables used by mwheel and scaling.
+      (let* ((input (cons (car event) (cons (cons window (cdr start)) (cddr event))))
+             (last-input-event input)
+             (last-command-event input)
+             (last-nonmenu-event input)
+             (binding (key-binding (vector (car event))))
+             (command (or binding (unless (eq (car event) 'touch-end) #'mwheel-scroll))))
+        (when (and (commandp command t)
+                   (not (eq command #'lispm-desktop-platinum-scroll-wheel)))
+          (call-interactively command nil (vector input)))))
+    (when (and (window-live-p window) (frame-live-p frame)
+               (eq (frame-parameter frame 'lispm-desktop-platinum-scroll-target) window))
+      ;; The window-scroll hook runs on redisplay, after this first draw.
+      (lispm-desktop-platinum-scroll--clamp-window window)
+      (lispm-desktop-platinum--scroll-update window))))
 
 (defun lispm-desktop-platinum--scroll-on-window-scroll (window _start)
   "Clamp UI window scroll bounds and schedule a scroll-bar refresh for WINDOW."

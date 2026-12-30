@@ -80,7 +80,7 @@
 (declare-function lispm-desktop-standalone-own-process-p "lispm-desktop-standalone" (app))
 (declare-function lispm-desktop-console-error "lispm-desktop-console"
                   (source message &optional details))
-(declare-function lispm-desktop-platinum-drag-outline "lispm-desktop-platinum-frames" (frame kind))
+(declare-function lispm-desktop-platinum-drag-outline "lispm-desktop-platinum-frames" (frame kind &optional press))
 (declare-function lispm-desktop-auth-started-hidden-p "lispm-desktop-auth" ())
 (declare-function lispm-desktop-auth-prepare "lispm-desktop-auth" (&optional apps))
 (declare-function lispm-desktop-auth-setup "lispm-desktop-auth" (&optional apps))
@@ -592,9 +592,10 @@ so, and draws the cursor there so; the application comes in front."
 
 ;;;; Following LispM's windows
 
-(defun lispm-desktop-display--drag-outline (drag frame kind)
+(defun lispm-desktop-display--drag-outline (drag frame kind &rest args)
   "Move FRAME as DRAG does it, KIND `move' or `grow', unless FRAME is drawn
-in an application's process and moves: then that window moves as the
+in an application's process and moves.  Pass ARGS through to DRAG
+when LispM handles the gesture.  Otherwise that window moves as the
 computer's windows do, LispM's following once it stops, see
 `lispm-desktop-display--moved'.  This is around
 `lispm-desktop-platinum-drag-outline'."
@@ -605,7 +606,7 @@ computer's windows do, LispM's following once it stops, see
         (process-put client :down nil)
         (lispm-desktop-display--send client :op "drag")
         nil)
-    (funcall drag frame kind)))
+    (apply drag frame kind args)))
 
 (defun lispm-desktop-display--frame-changed (frame)
   "Move or size the window of the process FRAME is drawn in as FRAME now is.

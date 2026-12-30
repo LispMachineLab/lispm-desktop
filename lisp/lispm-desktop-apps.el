@@ -196,8 +196,7 @@ and those of its windows that are out.  They carry the frame parameter
 (defun lispm-desktop-apps--screen-origin (screen)
   "Return where SCREEN's inside starts on the computer's screen: (X . Y).
 A child frame's position counts from there."
-  (pcase-let ((`(,left ,top . ,_) (frame-edges screen 'native-edges)))
-    (cons left top)))
+  (lispm-desktop-platinum-origin screen))
 
 (defun lispm-desktop-apps--geometry (frame)
   "Return where FRAME is: (LEFT TOP TEXT-WIDTH TEXT-HEIGHT) in pixels, over
@@ -641,12 +640,11 @@ This is `lispm-desktop-platinum-licence-function'."
   (describe-copying))
 
 (defun lispm-desktop-apps-window-area (frame)
-  "Return where FRAME, one of the desktop's windows, may zoom to: (LEFT
-TOP WIDTH HEIGHT), in the space `lispm-desktop-platinum-window-position'
-counts a window's place in.  Out on the computer's screen it is that
-screen's work area, as the window system's green button gives it; over the
-desktop it is the desktop's area, less what the desktop keeps around its
-windows.
+  "Return the usable area of FRAME as (LEFT TOP WIDTH HEIGHT).
+Use the coordinates of `lispm-desktop-platinum-window-position'.
+Over the desktop it bounds moves, growth and zoom, excluding space
+reserved for desktop controls.  A detached window zooms to the host
+screen's work area.
 This is `lispm-desktop-platinum-window-area-function'."
   (if (lispm-desktop-apps-out-p frame)
       (lispm-desktop-apps--workarea frame)

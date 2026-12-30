@@ -61,6 +61,9 @@ test:
 	  -l test/lispm-desktop-agent-optional-test.el \
 	  -l test/lispm-desktop-boundaries-test.el \
 	  -f ert-run-tests-batch-and-exit
+	$(EMACS) -Q --batch $(TEST_PROFILE) --eval '(setq native-comp-enable-subr-trampolines nil)' \
+	  $(FINDER_LOAD) $(LISPM_UI_LOAD) \
+	  -l $(LISPM_FINDER_DIR)/test/lispm-finder-test.el -f ert-run-tests-batch-and-exit
 	EMACS="$(EMACS)" sh test/install-update-safety.sh
 
 # The messages each catalog of i18n/ lacks, and those it holds that the code

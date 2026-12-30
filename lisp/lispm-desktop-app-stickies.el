@@ -163,7 +163,7 @@ it rolls down to."
   (pcase-let ((`(,left . ,top) (lispm-desktop-platinum-window-position frame)))
     (when-let* ((screen (and (not (lispm-desktop-platinum-window-parent frame))
                              (lispm-desktop-apps-out-p frame))))
-      (pcase-let ((`(,x ,y . ,_) (frame-edges screen 'native-edges)))
+      (pcase-let ((`(,x . ,y) (lispm-desktop-apps--screen-origin screen)))
         (setq left (- left x) top (- top y))))
     (list left top (frame-text-width frame)
           (or (lispm-desktop-platinum-rolled-up-height frame) (frame-text-height frame)))))
@@ -418,7 +418,7 @@ moved a window by its title bar."
   (interactive "e")
   (let ((window (posn-window (event-start event))))
     (when (windowp window)
-      (lispm-desktop-platinum-drag-outline (window-frame window) 'move))))
+      (lispm-desktop-platinum-drag-outline (window-frame window) 'move event))))
 
 (defun lispm-desktop-app-stickies--title-double-click (event)
   "Roll the note whose title bar EVENT double-clicked up, or down."
@@ -521,7 +521,7 @@ GrowWindow did."
   (interactive "e")
   (let ((window (posn-window (event-start event))))
     (when (windowp window)
-      (lispm-desktop-platinum-drag-outline (window-frame window) 'grow))))
+      (lispm-desktop-platinum-drag-outline (window-frame window) 'grow event))))
 
 (defun lispm-desktop-app-stickies--bottom ()
   "The mode line of a note's window: its bottom, see

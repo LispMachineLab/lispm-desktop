@@ -105,7 +105,6 @@ Strip's greys; Platinum names Mac OS 9's."
   "Tabs stand on the pane's edge: the one in front opens into the pane in
 its colour, those behind are darker with the pane's outline under them."
   (let* ((palette (lispm-desktop-test--platinum-palette))
-         (font '(:family "Geneva" :size 12 :weight "normal" :synthetic nil))
          (front (lispm-desktop-platinum-draw-tab palette "Desktop" 70 :front t))
          (back (lispm-desktop-platinum-draw-tab palette "Fonts" 50))
          (edge (lispm-desktop-platinum-draw-tab-edge palette 8)))
@@ -640,8 +639,164 @@ it was; a press let go where it was is handed on as a click."
                                           (cons '(502 . 301) '(mouse-1 (nil))))
     (should-not (lispm-desktop-platinum-drag-outline 'window 'move))
     (should-not moves)
+    (should-not outlines)
     (should (= ran 0))
     (should (equal unread-command-events '((mouse-1 (nil)))))))
+
+(ert-deftest lispm-desktop-test-outline-measures-from-the-press ()
+  "A fast drag can be over by the first absolute pointer sample.
+The tab and mode line press positions count from the whole window."
+  (let ((window (selected-window)))
+    (cl-letf (((symbol-function 'window-frame) (lambda (&optional _) 'window))
+              ((symbol-function 'window-pixel-edges) (lambda (&optional _) '(0 0 681 432)))
+              ((symbol-function 'window-inside-pixel-edges) (lambda (&optional _) '(0 43 681 410)))
+              ((symbol-function 'window-at-side-p) #'always))
+      ;; The content frame is at (100,50) within the desktop.  Release
+      ;; 100 pixels right and 20 down from (280,60), without a move event.
+      (lispm-desktop-test--with-outline (list (cons '(380 . 80) '(drag-mouse-1 (nil) (nil))))
+        (should (lispm-desktop-platinum--title-press
+                 (list 'down-mouse-1 (list window 'tab-line '(180 . 10)))))
+        (should (equal moves '((outer 194 69))))
+        (should (= ran 1)))
+      ;; A delayed first sample and a further move before button-up.
+      (lispm-desktop-test--with-outline (list (cons '(790 . 490) nil)
+                                              (cons '(804 . 499) '(drag-mouse-1 (nil) (nil))))
+        (should (lispm-desktop-platinum--grow-press
+                 (list 'down-mouse-1 (list window 'mode-line '(664 . 419)))))
+        (should (member '(94 49 439 1 nil) (car (last outlines))))
+        (should (equal sizes '((window 440 330))))
+        (should (= ran 1))))))
+
+(ert-deftest lispm-desktop-test-outline-anchor-on-another-screen ()
+  "Window edges, nested frames and a negative monitor origin add up once."
+  (let ((window (selected-window)))
+    (lispm-desktop-test--with-frames lispm-desktop-test--window-frames
+      (set-frame-parameter 'screen 'position '(-1200 . 125))
+      (cl-letf (((symbol-function 'window-frame) (lambda (&optional _) 'window))
+                ((symbol-function 'window-pixel-edges) (lambda (&optional _) '(33 50 351 302)))
+                ((symbol-function 'window-inside-pixel-edges) (lambda (&optional _) '(45 71 351 280))))
+        (should (equal (lispm-desktop-platinum--press-pixels
+                        (list 'down-mouse-1 (list window 'tab-line '(83 . 10))))
+                       '(-984 . 235)))
+        (should (equal (lispm-desktop-platinum--press-pixels
+                        (list 'down-mouse-1 (list window 1 '(83 . 10))))
+                       '(-972 . 256)))
+        (should-not (lispm-desktop-platinum--press-pixels '(down-mouse-1 (nil))))))))
+
+(ert-deftest lispm-desktop-test-outline-ns-toolbar-offset ()
+  "Native edges can include a 24 px toolbar absent from child coordinates."
+  (let ((window (selected-window))
+        (backend 'ns)
+        (bottom 894))
+    (lispm-desktop-test--with-frames lispm-desktop-test--window-frames
+      (set-frame-parameter 'screen 'size '(1216 . 740))
+      (cl-letf (((symbol-function 'framep) (lambda (_) backend))
+                ((symbol-function 'window-frame) (lambda (&optional _) 'window))
+                ((symbol-function 'window-pixel-edges) (lambda (&optional _) '(0 0 681 432)))
+                ((symbol-function 'frame-edges)
+                 (lambda (frame kind)
+                   (should (eq frame 'screen))
+                   (should (eq kind 'native-edges))
+                   (list 168 130 1384 bottom))))
+        (let ((press (list 'down-mouse-1 (list window 'tab-line '(180 . 10)))))
+          (should (equal (lispm-desktop-platinum--press-pixels press) '(448 . 214)))
+          (should (equal (lispm-desktop-apps--screen-origin 'screen) '(168 . 154)))
+          (should (equal (lispm-desktop-coherence--screen-rectangle 'screen) '(168 154 1216 740)))
+          (setq bottom 870)
+          (should (equal (lispm-desktop-platinum--press-pixels press) '(448 . 190)))
+          (setq bottom 894 backend 'x)
+          (should (equal (lispm-desktop-platinum--press-pixels press) '(448 . 190)))
+          ;; A detached note stores its location relative to the same view.
+          (setq backend 'ns)
+          (set-frame-parameter 'outer 'parent-frame nil)
+          (set-frame-parameter 'outer 'position '(262 . 203))
+          (set-frame-parameter 'window 'lispm-desktop-out 'screen)
+          (should (equal (lispm-desktop-app-stickies--frame-geometry 'window)
+                         '(100 50 400 300))))))))
+
+(ert-deftest lispm-desktop-test-outline-growth-stops-at-the-desktop ()
+  "Grow into the remaining 20 pixels without moving the opposite corner.
+A move this small also stays inside.  Detached windows grow freely."
+  (let ((lispm-desktop-platinum-window-area-function (lambda (_) '(0 25 1200 755)))
+        (drag (list (cons '(500 . 300) nil)
+                    (cons '(525 . 323) nil)
+                    (cons '(539 . 338) '(drag-mouse-1 (nil) (nil)))))
+        (start '(767 . 452)))
+    (lispm-desktop-test--with-outline drag
+      (set-frame-parameter 'outer 'position start)
+      (should (lispm-desktop-platinum-drag-outline 'window 'grow))
+      (should (= (length outlines) 1))
+      (should (member '(767 452 433 1 nil) (car outlines)))
+      (should (equal sizes '((window 420 320))))
+      (should-not moves))
+    (lispm-desktop-test--with-outline drag
+      (set-frame-parameter 'outer 'position start)
+      (should (lispm-desktop-platinum-drag-outline 'window 'move))
+      (should (equal (caar outlines) '(787 472 413 2 nil)))
+      (should (equal moves '((outer 787 472)))))
+    (lispm-desktop-test--with-outline drag
+      (set-frame-parameter 'outer 'parent-frame nil)
+      (set-frame-parameter 'outer 'position start)
+      (should (lispm-desktop-platinum-drag-outline 'window 'grow))
+      (should (equal sizes '((window 439 338)))))))
+
+(ert-deftest lispm-desktop-test-outline-keys-reverse-at-the-visible-edge ()
+  "At a limit the first step back moves or shrinks by a full step."
+  (let ((lispm-desktop-platinum-window-area-function (lambda (_) '(0 25 1200 755)))
+        (lispm-desktop-platinum-window-drop-function nil)
+        (keys (mapcar (lambda (key) (cons '(500 . 300) key))
+                      '(right right down down left up return))))
+    (dolist (kind '(move grow))
+      (lispm-desktop-test--with-outline keys
+        ;; With 23 pixels left on both axes, stepping back ends a pixel
+        ;; from the start.  Mouse jitter filtering would discard that.
+        (set-frame-parameter 'outer 'position '(764 . 449))
+        (should (lispm-desktop-platinum-drag-outline 'window kind))
+        (if (eq kind 'move)
+            (should (equal moves '((outer 763 448))))
+          (should (equal sizes '((window 399 299)))))
+        (should (= ran 1))))))
+
+(ert-deftest lispm-desktop-test-outline-blocked-at-edge ()
+  "Outward motion alone at a hard stop draws and commits nothing."
+  (let ((lispm-desktop-platinum-window-area-function (lambda (_) '(0 25 1200 755)))
+        (lispm-desktop-platinum-window-drop-function nil))
+    (dolist (kind '(move grow))
+      (dolist (events '((((500 . 300) . right) ((500 . 300) . return))
+                        (((500 . 300)) ((550 . 340) mouse-1 (nil)))
+                        (((500 . 300)) ((550 . 340) drag-mouse-1 (nil) (nil)))))
+        (lispm-desktop-test--with-outline events
+          (set-frame-parameter 'outer 'position '(787 . 472))
+          (should-not (lispm-desktop-platinum-drag-outline 'window kind))
+          (should-not (or moves sizes outlines unread-command-events))
+          (should (= ran 0)))))))
+
+(ert-deftest lispm-desktop-test-outline-allows-a-drop-outside-the-desktop ()
+  "Coherence can still take a window out by dragging most of it off screen."
+  (let ((lispm-desktop-platinum-window-area-function (lambda (_) '(0 25 1200 755)))
+        (lispm-desktop-platinum-window-drop-function #'lispm-desktop-coherence--drop-action)
+        (lispm-desktop-coherence-drag-out t))
+    (cl-letf (((symbol-function 'lispm-desktop-coherence-available-p) #'always))
+      (lispm-desktop-test--with-outline (list (cons '(500 . 300) nil)
+                                              (cons '(1500 . 300) '(drag-mouse-1 (nil) (nil))))
+        (set-frame-parameter 'screen 'position '(-1200 . 125))
+        (should (lispm-desktop-platinum-drag-outline 'window 'move))
+        (should (equal (caar outlines) '(1094 49 413 2 nil)))
+        (should (equal moves '((outer 1094 49))))
+        (should (eq (lispm-desktop-coherence--drop-action 'window) 'out)))
+      ;; Continuing outward by keyboard can still cross the drop threshold.
+      (lispm-desktop-test--with-outline
+          (append (make-list 10 '((500 . 300) . right)) '(((500 . 300) . return)))
+        (set-frame-parameter 'outer 'position '(787 . 49))
+        (should (lispm-desktop-platinum-drag-outline 'window 'move))
+        (should (equal moves '((outer 1027 49))))
+        (should (eq (lispm-desktop-coherence--drop-action 'window) 'out)))
+      (let ((lispm-desktop-coherence-drag-out nil))
+        (lispm-desktop-test--with-outline (list (cons '(500 . 300) nil)
+                                                (cons '(1500 . 300) '(drag-mouse-1 (nil) (nil))))
+          (should (lispm-desktop-platinum-drag-outline 'window 'move))
+          (should (equal (caar outlines) '(787 49 413 2 nil)))
+          (should (equal moves '((outer 787 49)))))))))
 
 (ert-deftest lispm-desktop-test-outline-grows-the-window-once ()
   "Grown by its outline, a window is given its new size once, when the

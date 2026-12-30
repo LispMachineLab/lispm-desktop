@@ -66,6 +66,7 @@
 (require 'subr-x)
 (require 'lispm-desktop-core)
 (require 'lispm-desktop-platinum)
+(require 'lispm-desktop-platinum-control-frames "platinum/lispm-desktop-platinum-control-frames")
 (require 'lispm-desktop-popup)
 (require 'lispm-ui-modal)
 (require 'lispm-desktop-apps)
@@ -300,9 +301,12 @@ or the tab alone while the strip is collapsed."
   "Return the kind of segment PART is drawn as."
   (if (consp part) 'module part))
 
+(defvar lispm-desktop-strip--insets nil
+  "Left and right padding when NS still owns the strip's corners.")
+
 (defun lispm-desktop-strip--x (part)
   "Return how far into the strip PART starts, in pixels, or nil."
-  (let ((x 0))
+  (let ((x (or (car lispm-desktop-strip--insets) 0)))
     (catch 'found
       (dolist (each (lispm-desktop-strip--parts))
         (when (equal each part) (throw 'found x))
@@ -379,9 +383,9 @@ one with Option, Alt or Super moves it too, where a key gives those."
 
 (defun lispm-desktop-strip--width ()
   "Return the strip's width in pixels."
-  (apply #'+ (mapcar (lambda (part)
-                       (lispm-desktop-platinum-strip-segment-width (lispm-desktop-strip--kind part)))
-                     (lispm-desktop-strip--parts))))
+  (+ (apply #'+ lispm-desktop-strip--insets)
+     (cl-loop for part in (lispm-desktop-strip--parts)
+              sum (lispm-desktop-platinum-strip-segment-width (lispm-desktop-strip--kind part)))))
 
 ;;;; The strip's frame
 
@@ -423,6 +427,7 @@ screen, counted as a child frame's position is; nil while it is hidden."
                      (before-make-frame-hook nil))
                  (make-frame
                   `((parent-frame . ,screen) (name . "Control Strip")
+                    (lispm-desktop-control-strip . t)
                     (minibuffer . nil) (no-accept-focus . t) (no-focus-on-map . t)
                     (undecorated . t) (unsplittable . t) (no-other-frame . t)
                     (skip-taskbar . t) (desktop-dont-save . t)
@@ -470,6 +475,8 @@ above the bottom: (X . Y), kept within the bounds."
       (with-current-buffer (lispm-desktop-strip--buffer)
         (let ((inhibit-read-only t))
           (erase-buffer)
+          (when lispm-desktop-strip--insets
+            (insert (lispm-desktop-platinum-space (car lispm-desktop-strip--insets))))
           (insert (lispm-desktop-strip--line))))
       (set-window-start window 1)
       (set-window-hscroll window 0))
@@ -543,9 +550,16 @@ Configured by `:control-strip' in `lispm-ui-look-define' (by default t)."
   (interactive)
   (when (and (display-graphic-p) (lispm-desktop-strip-look-p))
     (unless (lispm-desktop-strip--live-p)
-      (setq lispm-desktop-strip--frame (lispm-desktop-strip--make-frame (lispm-desktop-apps-screen))))
+      (setq lispm-desktop-strip--insets nil
+            lispm-desktop-strip--frame (lispm-desktop-strip--make-frame (lispm-desktop-apps-screen))))
     (lispm-desktop-strip--render)
     (make-frame-visible lispm-desktop-strip--frame)
+    ;; A collapsed tab is only 17 px wide.  Without protection even a
+    ;; click on its center can become an AppKit resize.
+    (when (and (lispm-desktop-platinum--control-pad-p lispm-desktop-strip--frame)
+               (not lispm-desktop-strip--insets))
+      (setq lispm-desktop-strip--insets (lispm-desktop-platinum-control-insets '(left right)))
+      (lispm-desktop-strip--render))
     (lispm-desktop-strip--keep-above)))
 
 (defun lispm-desktop-strip-hide ()
@@ -553,7 +567,8 @@ Configured by `:control-strip' in `lispm-ui-look-define' (by default t)."
   (interactive)
   (when (lispm-desktop-strip--live-p)
     (delete-frame lispm-desktop-strip--frame))
-  (setq lispm-desktop-strip--frame nil))
+  (setq lispm-desktop-strip--frame nil
+        lispm-desktop-strip--insets nil))
 
 (defun lispm-desktop-strip-sync (&rest _)
   "Show or hide the Control Strip according to whether the look uses it."
@@ -627,30 +642,62 @@ item chosen once the module is let go; return the item, or nil."
         (lispm-desktop-strip--render))
       (lispm-desktop-core--ui-menu-run chosen))))
 
-(defun lispm-desktop-strip--drag-tab ()
-  "Follow the mouse dragging the tab: the modules shown follow it, the tab
-going away from the strip's edge showing more.  A click that does not
-drag collapses the strip."
-  (let* ((start (car (mouse-absolute-pixel-position)))
+(defun lispm-desktop-strip--part-at (position)
+  "Return the strip part at mouse POSITION, if any."
+  (when-let* ((window (posn-window position))
+              ((window-live-p window))
+              (point (posn-point position))
+              ((integerp point)))
+    (with-current-buffer (window-buffer window)
+      (when (and (<= (point-min) point) (< point (point-max)))
+        (get-text-property point 'lispm-desktop-strip-part)))))
+
+(defun lispm-desktop-strip--drag-tab (event)
+  "Track a tab press from EVENT until release or cancellation.
+Preview the number of modules as the tab moves horizontally.  A vertical
+drag is still a drag.  Only a click released on the tab toggles the strip."
+  (let* ((window (posn-window (event-start event)))
+         (buffer (window-buffer window))
+         (anchor (lispm-desktop-platinum--press-pixels event))
          (count (length (lispm-desktop-strip--modules)))
          (from (lispm-desktop-strip--shown count))
          (step (lispm-desktop-platinum-strip-segment-width 'module))
          (away (if (eq (lispm-desktop-strip--side) 'right) -1 1))
-         (moved nil))
-    (track-mouse
-      (while (mouse-movement-p (let ((echo-keystrokes 0)) (read-event)))
-        (let ((dx (* away (- (car (mouse-absolute-pixel-position)) start))))
-          (when (lispm-ui-modal-moved-p (cons dx 0)) (setq moved t))
-          (let ((shown (max 1 (min count (+ from (round dx step))))))
-            (unless (= shown (lispm-desktop-strip--shown count))
-              (setq lispm-desktop-strip-width shown)
-              (lispm-desktop-strip--render)
-              (redisplay t))))))
-    (if moved
-        (lispm-desktop-strip--save 'lispm-desktop-strip-width
-                                   (and (< (lispm-desktop-strip--shown count) count)
-                                        (lispm-desktop-strip--shown count)))
-      (lispm-desktop-strip-collapse))))
+         (width lispm-desktop-strip-width)
+         (first lispm-desktop-strip--first)
+         moved committed)
+    (unwind-protect
+        (let ((release
+               (car (lispm-desktop-platinum-track
+                     (lambda (delta)
+                       (when (lispm-ui-modal-moved-p delta) (setq moved t))
+                       (let* ((dx (* away (car delta)))
+                              (shown (max 1 (min count (+ from (round dx step))))))
+                         (unless (or lispm-desktop-strip-collapsed
+                                     (= shown (lispm-desktop-strip--shown count)))
+                           (setq lispm-desktop-strip-width shown)
+                           (lispm-desktop-strip--render)
+                           (redisplay t))))
+                     nil anchor))))
+          (when (and (lispm-ui-modal-mouse-up-p release)
+                     (window-live-p window) (eq buffer (window-buffer window))
+                     (eq (window-frame window) lispm-desktop-strip--frame))
+            (let ((end (event-end release))
+                  (shown (lispm-desktop-strip--shown count)))
+              (cond
+               ((/= shown from)
+                (lispm-desktop-strip--save 'lispm-desktop-strip-width
+                                           (and (< shown count) shown))
+                (setq committed t))
+               ((and (not moved) (eq window (posn-window end))
+                     (eq 'tab (lispm-desktop-strip--part-at end)))
+                (lispm-desktop-strip-collapse lispm-desktop-strip-collapsed))))))
+      ;; A temporary expansion can shift the first visible module too.
+      (unless (or committed (and (equal width lispm-desktop-strip-width)
+                                 (= first lispm-desktop-strip--first)))
+        (setq lispm-desktop-strip-width width
+              lispm-desktop-strip--first first)
+        (lispm-desktop-strip--render)))))
 
 (defun lispm-desktop-strip--moved (bounds start pointer)
   "Return where the strip moves within BOUNDS, as `lispm-desktop-strip--bounds'
@@ -709,9 +756,7 @@ see `lispm-desktop-strip--drag-move'; elsewhere act as a press.  A press
 let go where it was does nothing."
   (interactive "e")
   (let* ((position (event-start event))
-         (part (and (windowp (posn-window position)) (posn-point position)
-                    (get-text-property (posn-point position) 'lispm-desktop-strip-part
-                                       (window-buffer (posn-window position))))))
+         (part (lispm-desktop-strip--part-at position)))
     (if (eq part 'tab)
         (lispm-desktop-strip--drag-move)
       (lispm-desktop-strip-press event))))
@@ -733,17 +778,13 @@ let go where it was does nothing."
   "Act on the part of the Control Strip EVENT pressed."
   (interactive "e")
   (let* ((position (event-start event))
-         (part (and (windowp (posn-window position)) (posn-point position)
-                    (get-text-property (posn-point position) 'lispm-desktop-strip-part
-                                       (window-buffer (posn-window position))))))
+         (part (lispm-desktop-strip--part-at position)))
     (pcase part
       (`(module . ,key) (lispm-desktop-strip--open key))
       ('collapse (lispm-desktop-strip-collapse))
       ('left (lispm-desktop-strip-scroll -1))
       ('right (lispm-desktop-strip-scroll 1))
-      ('tab (if lispm-desktop-strip-collapsed
-                (lispm-desktop-strip-collapse t)
-              (lispm-desktop-strip--drag-tab))))))
+      ('tab (lispm-desktop-strip--drag-tab event)))))
 
 (defun lispm-desktop-strip--focus-on (key)
   "Ring module KEY as the keyboard's, scrolled into view."

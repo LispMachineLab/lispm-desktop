@@ -49,6 +49,29 @@ top at TOP, standing them at MARGINS: the close box and the last box, as
     (list (list (+ left lead) y (+ left lead s) (+ y s))
           (list (- right trail s) y (- right trail) (+ y s)))))
 
+(ert-deftest lispm-desktop-test-title-help-follows-the-window-and-look ()
+  "A Win3 caption describes zoom, including when minimize is also available."
+  (let* ((lispm-desktop-look 'win3)
+         (lispm-ui-current-palette (lispm-desktop-test--theme-palette 'win3))
+         (controls '(on on on)))
+    (cl-letf (((symbol-function 'lispm-desktop-platinum--movable-p) #'always)
+              ((symbol-function 'window-at-side-p) #'always))
+      (let* ((bar (lispm-desktop-platinum-draw-title-bar 400 t nil "Notes" nil controls nil "Online"))
+             (index (text-property-any 0 (length bar) 'keymap lispm-desktop-platinum-title-map bar))
+             (help (get-text-property index 'help-echo bar)))
+        (should (string-match-p "Online" help))
+        (should (string-match-p "Drag to move" help))
+        (should (string-match-p "Double-click to zoom or restore" help))
+        (should-not (string-match-p "roll up" help))))
+    (let ((lispm-desktop-look 'platinum))
+      (cl-letf (((symbol-function 'lispm-desktop-platinum--movable-p) #'ignore))
+        (let ((help (lispm-desktop-platinum-title-help nil controls)))
+          (should (string-match-p "swap" help))
+          (should (string-match-p "Double-click to roll up" help)))
+        (should (string-match-p "zoom" (lispm-desktop-platinum-title-help nil '(on on nil))))
+        (should-not (string-match-p "Double-click"
+                                    (lispm-desktop-platinum-title-help nil '(on nil nil))))))))
+
 (ert-deftest lispm-desktop-test-box-margins-clear-resize-corners ()
   "A title bar's outermost boxes stand clear of every corner macOS resizes
 their frame from, and no further in than that takes, Mac OS 9's margin

@@ -131,7 +131,7 @@
     (unwind-protect
         (cl-letf (((symbol-function 'frame-pixel-height) (lambda (&optional _) 200))
                   ((symbol-function 'lispm-desktop-platinum--scroll-repeat)
-                   (lambda (_ step) (setq action step)))
+                   (lambda (_ step _frame _hit) (setq action step)))
                   ((symbol-function 'lispm-desktop-platinum--scroll-step-fn)
                    (lambda (_ down unit) (cons unit (if down 'down 'up))))
                   ((symbol-function 'lispm-desktop-platinum--scroll-drag)

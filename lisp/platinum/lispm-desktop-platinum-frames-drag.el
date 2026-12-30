@@ -410,12 +410,23 @@ from a longer outline are hidden."
       (when (and (frame-live-p frame) (frame-visible-p frame))
         (make-frame-invisible frame t)))))
 
+(defun lispm-desktop-platinum-view-edges (frame)
+  "Return FRAME's view edges in the coordinates used by child frames.
+On NS, native edges include the toolbar above the Emacs view even
+when tool-bar-lines is zero.  The view ends at the native bottom.
+Use its pixel height to exclude just the toolbar, retaining borders."
+  (let ((edges (frame-edges frame 'native-edges)))
+    (if (eq (framep frame) 'ns)
+        (pcase-let ((`(,left ,_ ,right ,bottom) edges))
+          (list left (- bottom (frame-pixel-height frame)) right bottom))
+      edges)))
+
 (defun lispm-desktop-platinum-origin (parent)
   "Return where PARENT's inside starts on the computer's screen, (X . Y),
 or (0 . 0) when PARENT is nil, the computer's screen itself."
   (if (null parent)
       '(0 . 0)
-    (pcase-let ((`(,left ,top . ,_) (frame-edges parent 'native-edges)))
+    (pcase-let ((`(,left ,top . ,_) (lispm-desktop-platinum-view-edges parent)))
       (cons left top))))
 
 (defun lispm-desktop-platinum-tty-pointer ()
@@ -447,7 +458,7 @@ TTY scales steps to character cells instead of pixels."
             ((or (eq basic 'up) (memq event '(?\C-p ?p))) (cons 0 (- sy)))
             ((or (eq basic 'down) (memq event '(?\C-n ?n))) (cons 0 sy))))))
 
-(defun lispm-desktop-platinum-track (step &optional pointer start)
+(defun lispm-desktop-platinum-track (step &optional pointer start key-limit)
   "Follow the mouse while its button is held, calling STEP with how far it
 has moved from START, (DX . DY) in pixels, whenever that changes.
 POINTER, a function of no arguments, tells where the mouse is, (X . Y),
@@ -464,7 +475,8 @@ DELTA the last move, or nil when it never moved.
 Mac OS 9's mouse had one button, so any of the three let go ends the
 drag: none leaves it following the mouse once every button is up.
 Arrow keys and C-b/C-f/C-p/C-n also step DELTA from the keyboard, and
-Return or Space confirms."
+Return or Space confirms.  Optional KEY-LIMIT maps a keyboard delta
+to its constrained displacement for the next step back."
   (let* ((tty (lispm-desktop-tty-p))
          (pointer (or pointer
                       (if tty
@@ -487,7 +499,8 @@ Return or Space confirms."
                        (fboundp 'lispm-ui-modal-coalesce-mouse-move))
               (setq event (lispm-ui-modal-coalesce-mouse-move event)))
             (let ((key-step (lispm-desktop-platinum--track-key-step event tty)))
-              (cond ((memq event '(escape ?\e ?\C-g))
+              (cond ((or (eq event 'lispm-ui-touch-cancel)
+                         (and event (lispm-ui-modal-cancel-p event)))
                      (setq done t event nil))
                     ((memq event '(return ?\r ?\n ?\s))
                      (setq done t))
@@ -496,6 +509,13 @@ Return or Space confirms."
                           (seq-intersection (event-modifiers event) '(click drag)))
                      (setq done t))
                     (key-step
+                     ;; Keep outward steps for a possible Coherence drop.
+                     ;; Discard excess only on the axis reversing direction,
+                     ;; without rebasing the absolute mouse position.
+                     (when key-limit
+                       (pcase-let ((`(,x . ,y) (funcall key-limit (cons kb-dx kb-dy))))
+                         (when (< (* (car key-step) (- kb-dx x)) 0) (setq kb-dx x))
+                         (when (< (* (cdr key-step) (- kb-dy y)) 0) (setq kb-dy y))))
                      (setq kb-dx (+ kb-dx (car key-step))
                            kb-dy (+ kb-dy (cdr key-step)))
                      (let* ((place (and (not tty) (funcall pointer)))
@@ -542,9 +562,68 @@ see `lispm-desktop-app-window--tty-geometry'."
         (cons (/ width 8) (/ height 16))
       (cons width height))))
 
-(defun lispm-desktop-platinum-drag-outline (frame kind)
+(defun lispm-desktop-platinum--press-pixels (event)
+  "Return the screen pixel of the initial mouse press EVENT, if known.
+On NS a child frame's edges count from its parent's view origin.
+A tab, header or mode line reports a position within the whole window, while
+text reports a position within its body.  Use these coordinates only
+for the anchor.  Motion and release still need absolute pointer samples,
+even when the mouse stays over a single image glyph."
+  (when-let* ((event)
+              (posn (event-start event))
+              (window (posn-window posn))
+              ((window-live-p window))
+              (xy (posn-x-y posn))
+              ((and (consp xy) (numberp (car xy)) (numberp (cdr xy)))))
+    (pcase-let* ((edges (if (memq (posn-area posn) '(tab-line header-line mode-line))
+                            (window-pixel-edges window)
+                          (window-inside-pixel-edges window)))
+                 (x (+ (car edges) (car xy)))
+                 (y (+ (cadr edges) (cdr xy)))
+                 (frame (window-frame window)))
+      (while (frame-parent frame)
+        (pcase-let ((`(,left . ,top) (frame-position frame)))
+          (setq x (+ x left)
+                y (+ y top)
+                frame (frame-parent frame))))
+      (pcase-let ((`(,left . ,top) (lispm-desktop-platinum-origin frame)))
+        (cons (+ left x) (+ top y))))))
+
+(defvar lispm-desktop-platinum-window-area-function nil
+  "Function returning the usable area for a floating window.
+The area is (LEFT TOP WIDTH HEIGHT) in the coordinate system of
+`lispm-desktop-platinum-window-position'.  It bounds moves, growth
+and zoom over a desktop.  A detached window only uses it to zoom to
+the host screen's work area.")
+
+(defvar lispm-desktop-platinum-window-drop-function nil
+  "Function of a floating window and its proposed outer rectangle.
+Return `out' if dropped there, beyond the desktop, it would detach.")
+
+(defun lispm-desktop-platinum--move-rectangle (frame rectangle area)
+  "Fit FRAME's proposed outer RECTANGLE on AREA unless it would detach.
+Keep out-of-desktop windows moving freely on their host screen."
+  (if (not area) rectangle
+    (pcase-let* ((`(,left ,top ,width ,height) area)
+                 (`(,x ,y ,w ,h) rectangle)
+                 (fit-x (max left (min x (- (+ left width) w))))
+                 (fit-y (max top (min y (- (+ top height) h)))))
+      (if (or (and (= x fit-x) (= y fit-y))
+              (and lispm-desktop-platinum-window-drop-function
+                   (eq 'out (funcall lispm-desktop-platinum-window-drop-function frame rectangle))))
+          rectangle
+        (list fit-x fit-y w h)))))
+
+(defun lispm-desktop-platinum--grow-length (length delta least limit)
+  "Grow LENGTH by DELTA, keeping between LEAST change and LIMIT size.
+A window already outside a bound stays put on an untouched axis."
+  (+ length (max (min 0 least)
+                 (if limit (min delta (max 0 (- limit length))) delta))))
+
+(defun lispm-desktop-platinum-drag-outline (frame kind &optional press)
   "Move floating window FRAME, KIND `move', or grow it, KIND `grow', by an
 outline the mouse drags, as Mac OS 9's DragWindow and GrowWindow did.
+PRESS is the original button-down event, absent for keyboard commands.
 The outline follows the mouse from where the button was pressed, see
 `lispm-desktop-platinum-outline-lines'; the window moves or grows once,
 when the button rises, comes in front and has the keyboard, and
@@ -558,9 +637,17 @@ up.  Return non-nil when the window moved or grew."
          (parent (frame-parent outer))
          (origin (lispm-desktop-platinum-origin parent))
          (live (lispm-desktop-tty-p frame))
+         (anchor (unless live (lispm-desktop-platinum--press-pixels press)))
          (position (frame-position outer))
+         (area (and parent (not live) lispm-desktop-platinum-window-area-function
+                    (funcall lispm-desktop-platinum-window-area-function frame)))
+         ;; Grow only into the free space below and to the right.
+         (room (when (and area (eq kind 'grow))
+                 (pcase-let ((`(,left ,top ,w ,h) area))
+                   (cons (- (+ left w) (car position)) (- (+ top h) (cdr position))))))
          (width (frame-pixel-width outer))
          (height (frame-pixel-height outer))
+         (initial (list (car position) (cdr position) width height))
          (text (cons (frame-text-width frame) (frame-text-height frame)))
          (title (and (eq kind 'grow) (not (eq outer frame)) lispm-ui-title-bar-height))
          (least (let ((smallest (lispm-desktop-platinum--window-min-size frame)))
@@ -568,18 +655,44 @@ up.  Return non-nil when the window moved or grew."
          (rectangle
           (lambda (delta)
             (if (eq kind 'move)
-                (list (+ (car position) (car delta)) (+ (cdr position) (cdr delta)) width height)
+                (lispm-desktop-platinum--move-rectangle
+                 frame (list (+ (car position) (car delta))
+                             (+ (cdr position) (cdr delta)) width height) area)
               (list (car position) (cdr position)
-                    (+ width (max (min 0 (car least)) (car delta)))
-                    (+ height (max (min 0 (cdr least)) (cdr delta)))))))
+                    (lispm-desktop-platinum--grow-length width (car delta) (car least) (car room))
+                    (lispm-desktop-platinum--grow-length height (cdr delta) (cdr least) (cdr room))))))
+         (keyboard nil)
+         (key-limit
+          (unless live
+            (lambda (delta)
+              (setq keyboard t)
+              (pcase-let ((`(,x ,y ,w ,h) (funcall rectangle delta)))
+                (if (eq kind 'move)
+                    (cons (- x (car position)) (- y (cdr position)))
+                  (cons (- w width) (- h height)))))))
          (place
-          (lambda (delta)
-            (pcase-let ((`(,x ,y ,new-width ,new-height) (funcall rectangle delta)))
+          (lambda (bounds)
+            (pcase-let ((`(,x ,y ,new-width ,new-height) bounds))
               (if (eq kind 'move)
                   (set-frame-position outer x y)
                 (set-frame-size frame (+ (car text) (- new-width width))
                                 (+ (cdr text) (- new-height height)) t)
                 (lispm-desktop-platinum-frame-update frame)))))
+         (shown nil)
+         (preview
+          (lambda (delta)
+            ;; A key step back can land just one pixel from the initial
+            ;; rectangle.  Jitter suppression applies to the mouse alone.
+            (let* ((rect (and (or keyboard (lispm-desktop-platinum--moved-p delta))
+                              (funcall rectangle delta)))
+                   (next (unless (equal rect initial) rect)))
+              (unless (equal shown next)
+                (setq shown next)
+                (if next
+                    (lispm-desktop-platinum-show-outline
+                     parent (apply #'lispm-desktop-platinum-outline-lines kind
+                                   (append next (list title))) origin)
+                  (lispm-desktop-platinum-hide-outline))))))
          (result
           (progn
             (when live
@@ -587,19 +700,14 @@ up.  Return non-nil when the window moved or grew."
               (lispm-desktop-platinum-raise-window frame))
             (unwind-protect
                 (lispm-desktop-platinum-track
-                 (if live
-                     place
-                   (lambda (delta)
-                     (lispm-desktop-platinum-show-outline
-                      parent (apply #'lispm-desktop-platinum-outline-lines kind
-                                    (append (funcall rectangle delta) (list title)))
-                      origin))))
+                 (if live (lambda (delta) (funcall place (funcall rectangle delta))) preview)
+                 nil anchor key-limit)
               (lispm-desktop-platinum-hide-outline))))
          (event (car result))
          (delta (cdr result)))
-    (cond ((and event (lispm-desktop-platinum--moved-p delta live))
+    (cond ((and event (if live (lispm-desktop-platinum--moved-p delta t) shown))
            (unless live
-             (funcall place delta))
+             (funcall place shown))
            (select-frame-set-input-focus frame)
            (lispm-desktop-platinum-raise-window frame)
            (run-hook-with-args 'lispm-desktop-platinum-frame-moved-functions frame)
@@ -608,10 +716,11 @@ up.  Return non-nil when the window moved or grew."
            ;; Given up, or a click: a window that followed the mouse goes
            ;; back where it was.
            (when (and live delta)
-             (funcall place '(0 . 0)))
+             (funcall place initial))
            (when event
              ;; A click: what a click there does, it does.
-             (if (memq 'click (event-modifiers event))
+             (if (and (memq 'click (event-modifiers event))
+                      (not (lispm-desktop-platinum--moved-p delta live)))
                  (push event unread-command-events)
                (select-frame-set-input-focus frame)))
            nil))))
