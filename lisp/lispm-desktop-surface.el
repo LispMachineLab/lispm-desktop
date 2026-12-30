@@ -80,6 +80,7 @@
 (declare-function lispm-desktop-finder-home "lispm-desktop-finder" ())
 (declare-function lispm-desktop-finder-open-directory "lispm-desktop-finder" (directory))
 (declare-function lispm-desktop-finder-shown-p "lispm-desktop-finder" ())
+(declare-function lispm-desktop-finder-can-open-p "lispm-desktop-finder" ())
 (declare-function lispm-desktop-finder-open "lispm-desktop-finder" (&optional external))
 (declare-function lispm-desktop-finder-close "lispm-desktop-finder" ())
 (declare-function lispm-desktop-finder--buffer "lispm-desktop-finder" ())
@@ -724,7 +725,7 @@ removed in place of being moved to the Trash."
     `((:label ,(lispm-desktop-tr "New Folder…") :action lispm-desktop-finder-new-folder
               :enabled ,(and finder (lispm-desktop-finder-real-p) t))
       (:label ,(lispm-desktop-tr "Open") :action ,(if in-finder 'lispm-desktop-finder-open 'lispm-desktop-open)
-              :enabled ,(and (or in-finder selected) t))
+              :enabled ,(if in-finder (lispm-desktop-finder-can-open-p) (and selected t)))
       (:label ,(lispm-desktop-tr "Close Window") :action lispm-desktop-finder-close :enabled ,(and finder t))
       separator
       (:label ,(lispm-desktop-tr "Make Alias on Desktop") :action lispm-desktop-finder-make-alias :key "M-m"

@@ -35,6 +35,10 @@
 (require 'svg)
 (require 'lispm-ui)
 (require 'lispm-finder-i18n)
+(require 'lispm-finder-grid "view/lispm-finder-grid")
+
+(defvar lispm-finder--pointer-selection-p)
+(declare-function lispm-finder--selection-names "lispm-finder-selection" ())
 
 (defvar lispm-finder-buffer-name)
 (defvar lispm-finder-choose-buffer-name)
@@ -321,14 +325,32 @@ When TRAILING-PAD is non-nil, include trailing margin."
               (puthash fast-key image lispm-finder--icons)
               (propertize " " 'display image))))))))
 
+(defun lispm-finder--status-strip (left)
+  "Show selection details in the strip after LEFT pixels of controls."
+  (let* ((names (lispm-finder--selection-names))
+         (name (and names (lispm-finder--sanitize-label lispm-finder--selected)))
+         (info (lispm-finder--info))
+         (status (cond ((cdr names) (format "%d / %s" (length names) info))
+                       (name (concat name "   ·   " info))
+                       (t info)))
+         (width (max 1 (- (window-body-width nil t) (* 2 left) 16))))
+    (propertize (lispm-finder-header-strip
+                 (if (or (null name) (lispm-finder--tty-p))
+                     status
+                   (if (<= (lispm-ui-text-width status 'lispm-ui-small) width)
+                       status
+                     (lispm-finder--middle-fit
+                      (if (cdr names) status name) width 'lispm-ui-small)))
+                 left)
+                'help-echo (or name info))))
+
 (defun lispm-finder--header ()
   "Return the window's header: the enclosing-folder button and item count strip."
   (if lispm-finder--choosing
       (lispm-finder--choose-header)
     (let ((label (lispm-finder--up-label)))
       (concat (lispm-finder--up-button label)
-              (lispm-finder-header-strip (lispm-finder--info)
-                                         (lispm-finder-header-button-width label))))))
+              (lispm-finder--status-strip (lispm-finder-header-button-width label))))))
 
 (defconst lispm-finder--up-target '(header-line lispm-finder-up)
   "Target identifier for the button going to the enclosing folder.")
@@ -439,7 +461,8 @@ When TRAILING-PAD is non-nil, include trailing margin."
 (defun lispm-finder--text-items (window props)
   "Insert the folder's items for WINDOW on a text terminal.
 PROPS returns the text properties of an item, by name.  Return the columns."
-  (let* ((cell lispm-finder-text-cell-width)
+  (let* ((chosen (lispm-finder--name-set (lispm-finder--selection-names)))
+         (cell lispm-finder-text-cell-width)
          (size lispm-finder-text-icon-size)
          (picture-size (lispm-ui-text-size size))
          (lines (cdr picture-size))
@@ -455,7 +478,7 @@ PROPS returns the text properties of an item, by name.  Return the columns."
        (let ((pieces nil))
          (seq-do-indexed
           (lambda (item column)
-            (let* ((selected (equal (car item) lispm-finder--selected))
+            (let* ((selected (gethash (car item) chosen))
                    (icon (lispm-finder--icon-name lispm-finder--directory item))
                    (left (* column cell))
                    (picture (if images
@@ -500,7 +523,8 @@ PROPS returns the text properties of an item, by name.  Return the columns."
   (let* ((frame (window-frame window))
          (tty (lispm-finder--tty-p frame)))
     (list (list lispm-finder--directory lispm-finder--items
-                lispm-finder--selected lispm-finder--choosing)
+                lispm-finder--choosing)
+          (and tty (lispm-finder--selection-names))
           columns
           tty
           (and tty window)
@@ -561,54 +585,34 @@ A new folder or an explicit selection instead follows the selected item."
                (cell lispm-finder-cell-width)
                (columns (max 1 (/ (- (window-body-width window t) 12) cell)))
                (key (lispm-finder--render-key window columns))
-               (props #'lispm-finder--item-plist)
+               (names (lispm-finder--selection-names))
+               (tty (lispm-finder--tty-p (window-frame window)))
                (redraw (or (zerop (buffer-size))
                            (not (equal key lispm-finder--rendered-key))))
-               (anchor (and redraw
+               (follow (and tty lispm-finder--selected
+                            (not lispm-finder--pointer-selection-p)
+                            (not (equal lispm-finder--painted-focus lispm-finder--selected))))
+               (anchor (and redraw (not follow)
                             (equal (car key) (car lispm-finder--rendered-key))
                             (lispm-finder--viewport window)))
                (pixels (and anchor (window-vscroll window t))))
-          (when redraw
-            (setq lispm-finder--columns columns)
-            (erase-buffer)
-            (if (lispm-finder--tty-p (window-frame window))
-                (setq lispm-finder--columns
-                      (funcall (or lispm-finder-text-items-function
-                                   #'lispm-finder--text-items)
-                               window props))
-              (insert (propertize " " 'display '(space :height (12))) "\n"))
-            (dolist (row (unless (lispm-finder--tty-p (window-frame window))
-                           (seq-partition lispm-finder--items columns)))
-              (seq-do-indexed
-               (lambda (item column)
-                 (insert (propertize " " 'display
-                                     `(space :align-to (,(+ (lispm-finder--cell-left column)
-                                                            (/ (- cell lispm-finder-icon-size) 2)))))
-                         (apply #'propertize
-                                (lispm-finder--icon (lispm-finder--icon-name lispm-finder--directory item)
-                                                    (equal (car item) lispm-finder--selected))
-                                (funcall props (car item)))))
-               row)
-              (insert "\n")
-              (seq-do-indexed
-               (lambda (item column)
-                 (let ((label (lispm-finder--fit
-                               (propertize (concat " " (lispm-finder--sanitize-label (car item)) " ")
-                                           'face (if (equal (car item) lispm-finder--selected)
-                                                     'lispm-finder-label-selected
-                                                   'lispm-finder-label))
-                               (- cell 6))))
-                   (insert (propertize " " 'display
-                                       `(space :align-to (,(+ (lispm-finder--cell-left column)
-                                                              (/ (- cell (string-pixel-width label))
-                                                                 2)))))
-                           (apply #'propertize label (funcall props (car item))))))
-               row)
-              (insert "\n" (propertize " " 'display '(space :height (14))) "\n"))
-            (setq lispm-finder--rendered-key key))
+          (if redraw
+              (progn
+                (setq lispm-finder--columns columns
+                      lispm-finder--grid nil)
+                (erase-buffer)
+                (if tty
+                    (setq lispm-finder--columns
+                          (funcall (or lispm-finder-text-items-function
+                                       #'lispm-finder--text-items)
+                                   window #'lispm-finder--item-plist))
+                  (lispm-finder--insert-grid columns names))
+                (setq lispm-finder--rendered-key key))
+            (when lispm-finder--grid
+              (lispm-finder--repaint-selection window names)))
+          (setq lispm-finder--painted names
+                lispm-finder--painted-focus lispm-finder--selected)
           (run-hooks 'lispm-finder-rendered-hook)
-          ;; A height change leaves the grid intact.  In particular, do
-          ;; not move point back to an off-screen selection on a cache hit.
           (when redraw
             (lispm-finder--restore-viewport window anchor pixels))
           (force-mode-line-update))))))

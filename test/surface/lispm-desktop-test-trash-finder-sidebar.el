@@ -175,6 +175,43 @@ them, up selecting the folder it came from."
         (should (string-match-p "\\`5 items" (lispm-desktop-finder--info)))))
     (kill-buffer lispm-desktop-finder-buffer-name)))
 
+(defun lispm-desktop-test--file-enabled-p (action)
+  "Find ACTION in the File menu and return its enabled state."
+  (let ((entry (seq-find (lambda (item)
+                           (and (consp item) (eq (plist-get item :action) action)))
+                         (lispm-desktop--file-items))))
+    (should entry)
+    (lispm-ui-menu--enabled-p entry)))
+
+(ert-deftest lispm-desktop-test-finder-file-menu-selection ()
+  "File opens one Finder item, trashes groups and respects desktop focus."
+  (lispm-desktop-test--with-folder
+    (with-temp-buffer
+      (let ((lispm-finder-buffer-name (buffer-name))
+            (lispm-desktop-finder--had-focus t))
+        (lispm-finder-mode)
+        (lispm-desktop-finder--go folder)
+        ;; The menu bar can build the menu outside the Finder buffer.
+        (with-temp-buffer
+          (setq-local lispm-desktop--selected 'home)
+          (cl-letf* ((desktop (current-buffer))
+                     ((symbol-function 'lispm-desktop-buffer) (lambda () desktop))
+                     ((symbol-function 'lispm-desktop-finder-shown-p) (lambda () t)))
+            (should-not (lispm-desktop-test--file-enabled-p 'lispm-desktop-finder-open))
+            (should-not (lispm-desktop-test--file-enabled-p 'lispm-desktop-finder-move-to-trash))
+            (lispm-desktop-finder--select "beta.txt")
+            (should (lispm-desktop-test--file-enabled-p 'lispm-desktop-finder-open))
+            (should (lispm-desktop-test--file-enabled-p 'lispm-desktop-finder-move-to-trash))
+            (lispm-finder-select-all)
+            (should-not (lispm-desktop-test--file-enabled-p 'lispm-desktop-finder-open))
+            (should (lispm-desktop-test--file-enabled-p 'lispm-desktop-finder-move-to-trash))
+            (should (lispm-desktop-test--file-enabled-p 'lispm-desktop-finder-new-folder))
+            (should-not (lispm-desktop-test--file-enabled-p 'lispm-desktop-finder-make-alias))
+            (setq lispm-desktop-finder--had-focus nil)
+            (should (lispm-desktop-test--file-enabled-p 'lispm-desktop-open))
+            (setq lispm-desktop--selected nil)
+            (should-not (lispm-desktop-test--file-enabled-p 'lispm-desktop-open))))))))
+
 (ert-deftest lispm-desktop-test-finder-moves-to-trash ()
   "Command-Delete sends the selected item to the Trash and selects the next."
   (lispm-desktop-test--with-folder

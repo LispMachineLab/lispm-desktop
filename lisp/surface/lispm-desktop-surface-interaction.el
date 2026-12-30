@@ -419,48 +419,142 @@ WINDOW, its text area: no floating window is in front of it there."
        (pcase-let ((`(,left ,top . ,_) (window-inside-pixel-edges window)))
          (not (lispm-desktop--window-at (+ left x) (+ top y) (window-frame window))))))
 
-(defun lispm-desktop-drag-to-trash (icon label)
-  "Drag a copy of ICON over LABEL, an item of a window over the desktop,
-while the mouse button is held, as Finder dragged one out of its window.
-Once the mouse has moved a few pixels, a translucent copy follows it, its
-icon under the pointer, and the desktop's Trash is drawn selected while
-the pointer is on it, as Mac OS 9's darkened under what was dragged
-there.  Return non-nil when the item was let go on the Trash; nil when it
-was let go elsewhere, given up with Escape or C-g, or not dragged: a
-press let go where it was is a click.  Without the desktop in sight,
-nothing is dragged."
+(defun lispm-desktop--drag-pixel-p (xy)
+  "Return non-nil for a complete pixel position XY."
+  (and (integerp (car-safe xy)) (integerp (cdr-safe xy))))
+
+(defun lispm-desktop--drag-event-pixel (position window)
+  "Translate mouse POSITION to desktop WINDOW body pixels.
+Dragging outside the initiating frame can yield a frame-relative
+position instead of a text position.  Use only the desktop's frame
+tree, as in `lispm-desktop--pointer', never screen coordinates."
+  (when-let* ((target (posn-window position))
+              (frame (cond ((frame-live-p target) target)
+                           ((and (window-live-p target) (not (posn-area position)))
+                            (window-frame target))))
+              (xy (posn-x-y position))
+              ((lispm-desktop--drag-pixel-p xy))
+              (screen (window-frame window))
+              (box (if (eq screen frame) '(0 0)
+                     (lispm-desktop--frame-box frame screen))))
+    (pcase-let ((`(,left ,top . ,_) (if (windowp target)
+                                        (window-inside-pixel-edges target)
+                                      '(0 0)))
+                (`(,dx ,dy . ,_) (window-inside-pixel-edges window)))
+      (cons (- (+ (car box) left (car xy)) dx)
+            (- (+ (cadr box) top (cdr xy)) dy)))))
+
+(defun lispm-desktop--drag-point (xy window source)
+  "Return a text position in SOURCE under XY relative to desktop WINDOW.
+Only accept the visible, frontmost application frame.  Hitting its
+header, a neighbouring window or another application's content misses."
+  (when (and xy (window-live-p source))
+    (pcase-let* ((`(,left ,top . ,_) (window-inside-pixel-edges window))
+                 (x (+ left (car xy))) (y (+ top (cdr xy)))
+                 (screen (window-frame window))
+                 (frame (window-frame source)))
+      (when-let* (((eq frame (lispm-desktop--window-at x y screen)))
+                  (box (lispm-desktop--frame-box frame screen))
+                  (pos (posn-at-x-y (- x (car box)) (- y (cadr box)) frame))
+                  ((eq (posn-window pos) source))
+                  ((null (posn-area pos)))
+                  (point (posn-point pos))
+                  ((integerp point)))
+        point))))
+
+(defun lispm-desktop--drag-target (xy window source hover)
+  "Test XY relative to desktop WINDOW and update SOURCE through HOVER."
+  (let* ((trash (and xy (lispm-desktop-icon-side)
+                     (lispm-desktop--trash-at-p (car xy) (cdr xy) window)))
+         (folder (and hover (funcall hover (unless trash
+                                             (lispm-desktop--drag-point xy window source))))))
+    (cond (trash 'trash)
+          (folder folder)
+          ((lispm-desktop-icon-side) 'miss)
+          (t 'miss-no-trash))))
+
+(defun lispm-desktop--drag-release (release sample window source hover)
+  "Validate RELEASE against the live SAMPLE in desktop WINDOW.
+When a Finder SOURCE is known, the release and the poll must agree
+on the destination identified by HOVER.  A queued click may already
+be over by the time the first pointer sample arrives."
+  (let ((target (lispm-desktop--drag-target sample window source hover)))
+    (if (or (not source) (memq target '(miss miss-no-trash)))
+        target
+      (let ((end (lispm-desktop--drag-event-pixel (event-end release) window)))
+        (if (and end (or (equal sample end)
+                         (equal target (lispm-desktop--drag-target end window source hover))))
+            target
+          'cancel)))))
+
+(defun lispm-desktop-drag-item (icon label &optional event hover)
+  "Drag ICON and LABEL from primary press EVENT over the desktop.
+Call HOVER on source text positions or nil when the pointer leaves.
+Return the final folder name from HOVER, `trash', `miss' or
+`miss-no-trash' at a valid drop, `cancel' on interruption, or nil on a
+plain click.  Omit EVENT and HOVER for the legacy Trash-only gesture."
   (when-let* ((buffer (lispm-desktop-buffer))
               (window (get-buffer-window buffer 'visible))
-              (press (lispm-desktop--pointer window)))
-    (let ((selected (buffer-local-value 'lispm-desktop--selected buffer))
-          (frames nil)
-          (moved nil)
-          (over nil))
-      (pcase-let ((`(,event . ,_)
-                   (unwind-protect
-                       (lispm-desktop-platinum-track
-                        (lambda (delta)
-                          (when (or moved (> (+ (expt (car delta) 2) (expt (cdr delta) 2))
-                                             (expt lispm-desktop-drag-threshold 2)))
-                            (setq moved t)
-                            (let* ((x (+ (car press) (car delta)))
-                                   (y (+ (cdr press) (cdr delta)))
-                                   (trash (lispm-desktop--trash-at-p x y window)))
-                              (unless frames
-                                (setq frames (lispm-desktop--copy-frames icon label window)))
-                              (lispm-desktop--place-copy frames label (- x (/ lispm-desktop-column 2))
-                                                         (- y (/ lispm-desktop-icon-size 2)) window)
-                              (unless (eq trash over)
-                                (setq over trash)
-                                (lispm-desktop--select (if trash 'trash selected))))))
-                        (lambda () (lispm-desktop--pointer window))
-                        press)
-                     (when frames
-                       (lispm-ui-popup-dispose (car frames))
-                       (lispm-ui-popup-dispose (cdr frames)))
-                     (when over
-                       (lispm-desktop--select selected)))))
-        (and event over t)))))
+              ((not (lispm-desktop-tty-p))))
+    (let* ((source (and event (posn-window (event-start event))))
+           (press (if event
+                      (and (lispm-ui-modal-mouse-down-p event)
+                           (window-live-p source)
+                           (lispm-desktop--drag-event-pixel (event-start event) window))
+                    (lispm-desktop--pointer window)))
+           (origin (and source (window-live-p source) (window-buffer source)))
+           (selected (buffer-local-value 'lispm-desktop--selected buffer))
+           frames over sample)
+      (cl-labels
+          ((sample-pointer ()
+             ;; The generic window tracker retains its last delta on
+             ;; sample loss and permits keyboard motion.  Neither can
+             ;; authorize a filesystem action.
+             (setq sample (let ((xy (lispm-desktop--pointer window)))
+                            (and (lispm-desktop--drag-pixel-p xy) xy)))
+             (unless sample
+               (when over
+                 (lispm-desktop--select selected)
+                 (setq over nil))
+               (when hover (funcall hover nil)))
+             sample)
+           (paint (_delta)
+             (when sample
+               (let ((x (car sample)) (y (cdr sample)))
+                 (when (or frames
+                           (> (+ (expt (- x (car press)) 2) (expt (- y (cdr press)) 2))
+                              (expt lispm-desktop-drag-threshold 2)))
+                   (unless frames
+                     (setq frames (lispm-desktop--copy-frames icon label window)))
+                   (lispm-desktop--place-copy frames label (- x (/ lispm-desktop-column 2))
+                                              (- y (/ lispm-desktop-icon-size 2)) window)
+                   (let ((trash (eq (lispm-desktop--drag-target sample window source hover)
+                                    'trash)))
+                     (unless (eq over trash)
+                       (setq over trash)
+                       (lispm-desktop--select (if trash 'trash selected)))))))))
+        (if (not (lispm-desktop--drag-pixel-p press))
+            'cancel
+          (unwind-protect
+              (let ((release (car (lispm-desktop-platinum-track
+                                   #'paint #'sample-pointer press))))
+                ;; The graphical tracker polls the pointer on release,
+                ;; even when unchanged.  Hit-test that sample afresh.
+                (cond ((not (and sample (lispm-ui-modal-mouse-up-p release)
+                                 (eq (event-basic-type release) 'mouse-1)
+                                 (or (not source)
+                                     (and (window-live-p source)
+                                          (eq origin (window-buffer source))))))
+                       'cancel)
+                      (frames (lispm-desktop--drag-release release sample window source hover))))
+            (when frames
+              (lispm-ui-popup-dispose (car frames))
+              (lispm-ui-popup-dispose (cdr frames)))
+            (when over (lispm-desktop--select selected))))))))
+
+(defun lispm-desktop-drag-to-trash (icon label)
+  "Return non-nil for a primary-button drop of ICON and LABEL on Trash."
+  (eq 'trash (lispm-desktop-drag-item icon label)))
 
 (defun lispm-desktop-arrange-icons ()
   "Arrange the desktop's icons as they stood at first: down the column at

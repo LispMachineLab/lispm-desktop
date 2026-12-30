@@ -158,8 +158,7 @@
       (delete-directory tmp t))))
 
 (ert-deftest lispm-finder-test-new-folder-selection ()
-  "Only a new folder's suggestion is selected, including in a chooser.
-Keep the call compatible with older forms supporting only :initial."
+  "Select the whole folder name when creating or renaming in a chooser."
   (let ((tmp (make-temp-file "lispm-finder-name-" t))
         (seen nil))
     (unwind-protect
@@ -172,14 +171,14 @@ Keep the call compatible with older forms supporting only :initial."
               (cl-letf (((symbol-function 'lispm-ui-popup-available-p) (lambda () t))
                         ((symbol-function 'lispm-ui-form-prompt)
                          (cl-function
-                          (lambda (_prompt &key initial)
+                          (lambda (_prompt &key initial &allow-other-keys)
                             (push (list initial (bound-and-true-p lispm-ui-form-select-initial)) seen)
                             (if (cdr seen) "New Name" "Hi")))))
                 (call-interactively #'lispm-finder-new-folder)
                 (should (equal lispm-finder--selected "Hi"))
                 (call-interactively #'lispm-finder-rename)
                 (should (equal lispm-finder--selected "New Name"))
-                (should (equal seen (list '("Hi" nil)
+                (should (equal seen (list '("Hi" t)
                                           (list (lispm-finder-tr "untitled folder") t))))))))
       (delete-directory tmp t))))
 
@@ -377,10 +376,9 @@ and exposes public aliases and keybindings for external packages."
 (defun lispm-finder-test--messages ()
   "Return the messages `lispm-finder' gives to translate."
   (lispm-kit-i18n-messages
-   (list (expand-file-name "lispm-finder-i18n.el" lispm-finder-test-root)
-         (expand-file-name "lispm-finder.el" lispm-finder-test-root)
-         (expand-file-name "lispm-finder-render.el" lispm-finder-test-root)
-         (expand-file-name "lispm-finder-choose.el" lispm-finder-test-root))
+   (directory-files-recursively
+    lispm-finder-test-root "lispm-finder.*\\.el\\'" nil
+    (lambda (dir) (not (equal (file-name-nondirectory dir) "test"))))
    :tr 'lispm-finder-tr
    :tr-n 'lispm-finder-tr-n
    :tr-in 'lispm-finder-tr-in
@@ -432,9 +430,16 @@ and exposes public aliases and keybindings for external packages."
                   (lispm-finder--render)
                   (should (= (buffer-chars-modified-tick) tick-1))
                   (should (= icon-lookups 3))
-                  ;; Changing selection triggers a fresh render, but reuses cached icon names
+                  ;; The graphical grid must repaint in place.
                   (lispm-finder--select "two.txt")
-                  (should (> (buffer-chars-modified-tick) tick-1))
+                  (if (lispm-finder--tty-p)
+                      (should (> (buffer-chars-modified-tick) tick-1))
+                    (should (= (buffer-chars-modified-tick) tick-1))
+                    (dolist (item '(("one.el" . lispm-finder-label)
+                                    ("two.txt" . lispm-finder-label-selected)))
+                      (should (eq (get-text-property
+                                   (lispm-finder--item-position (car item) t) 'face)
+                                  (cdr item)))))
                   (should (= icon-lookups 3)))))))
       (delete-directory tmp t))))
 
@@ -520,6 +525,10 @@ and exposes public aliases and keybindings for external packages."
   (should (lispm-ui-file-dialog--svg-embeddable-type-p 'svg))
   (should-not (lispm-ui-file-dialog--svg-embeddable-type-p 'heic))
   (should-not (lispm-ui-file-dialog--svg-embeddable-type-p 'tiff)))
+
+(dolist (file (directory-files (file-name-directory (or load-file-name buffer-file-name))
+                                t "lispm-finder-.+-test\\.el\\'"))
+  (load file nil nil t))
 
 (provide 'lispm-finder-test)
 ;;; lispm-finder-test.el ends here

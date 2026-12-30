@@ -449,6 +449,12 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
   "Return non-nil while the Finder window is open."
   (lispm-desktop-app-window-open-p 'finder))
 
+(defun lispm-desktop-finder-can-open-p ()
+  "Return non-nil when the Finder window has exactly one item selected."
+  (lispm-desktop-finder--in
+    (and (lispm-desktop-finder--selected-item)
+         (not (lispm-finder-multiple-p)))))
+
 (defun lispm-desktop-finder--go-items ()
   "Return the items of the desktop's Go menu, moving the Finder window."
   (let ((open (lispm-desktop-finder-shown-p)))
@@ -507,7 +513,8 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
                 (cond
                  ((and (eq dir 'applications) app)
                   (lispm-desktop-bundle-finder-menu-items app))
-                 ((and (lispm-finder-real-p) sel)
+                 ((and (lispm-finder-real-p) sel
+                       (not (lispm-finder-multiple-p)))
                   (lispm-desktop-bundle-finder-menu-items
                    (lispm-desktop-finder--child-path sel dir))))))))
          (extra (append char-extra bundle-extra))
@@ -523,6 +530,7 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
       lispm-finder-open-file-function #'lispm-desktop-finder--edit
       lispm-finder-bundle-p-function #'lispm-desktop-bundle-dir-p
       lispm-finder-bundle-icon-function #'lispm-desktop-bundle-finder-icon
+      lispm-finder-drag-function #'lispm-desktop-drag-item
       lispm-finder-drag-to-trash-function #'lispm-desktop-drag-to-trash
       lispm-finder-trash-changed-function #'lispm-desktop-check-trash
       lispm-finder-alias-possible-function #'lispm-desktop-alias-possible-p
