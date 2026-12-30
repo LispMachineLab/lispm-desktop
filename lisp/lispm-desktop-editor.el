@@ -343,22 +343,31 @@ below, never to the strip."
   (when-let* ((window (get-buffer-window lispm-desktop-editor-strip-buffer-name)))
     (lispm-desktop-editor--refit-strip window)))
 
+(defvar lispm-desktop-editor--refitting-strip nil
+  "Non-nil while `lispm-desktop-editor--refit-strip' is running.
+Prevents re-entrant recursion between strip rendering and refitting.")
+
 (defun lispm-desktop-editor--refit-strip (window)
   "Fit the strip's WINDOW to its title bar and tabs again once its size
 changed, unless it is alone in its frame, as in a rolled-up editor; its
 tabs are drawn again when its width changed.  This is a buffer-local
 `window-size-change-functions' function."
-  (unless (eql (1- (window-body-width window t)) lispm-desktop-editor--strip-width)
-    (lispm-desktop-editor--render-strip))
-  (unless (frame-root-window-p window)
-    (let ((window-resize-pixelwise t)
-          (fit-window-to-buffer-horizontally nil)
-          ;; The strip is its title bar over one line of tabs, shorter
-          ;; than the four lines a window keeps at the least.
-          (window-min-height 1))
-      ;; The height kept from the last fit would hold the window at it.
-      (window-preserve-size window nil nil)
-      (fit-window-to-buffer window nil nil nil nil t))))
+  (when (and (not lispm-desktop-editor--refitting-strip)
+             (window-live-p window))
+    (let ((lispm-desktop-editor--refitting-strip t))
+      (unless (eql (1- (window-body-width window t)) lispm-desktop-editor--strip-width)
+        (lispm-desktop-editor--render-strip))
+      (when (and (not (frame-root-window-p window))
+                 (eq (window-parameter window 'window-side) 'top)
+                 (window-combined-p window))
+        (let ((window-resize-pixelwise t)
+              (fit-window-to-buffer-horizontally nil)
+              ;; The strip is its title bar over one line of tabs, shorter
+              ;; than the four lines a window keeps at the least.
+              (window-min-height 1))
+          ;; The height kept from the last fit would hold the window at it.
+          (window-preserve-size window nil nil)
+          (fit-window-to-buffer window nil nil nil nil t))))))
 
 (defun lispm-desktop-editor--show-strip ()
   "Put the title strip across the top of the selected frame, once."
@@ -427,6 +436,7 @@ floating editor, are left alone."
 (defun lispm-desktop-editor--keep-floating-chrome ()
   "Put the title strip on the floating editor, when it is missing."
   (when (and (lispm-desktop-editor-floating-p) (not lispm-desktop-editor--moving)
+             (not (lispm-desktop-app-window-rolled-p lispm-desktop-editor--frame))
              (not (lispm-desktop-editor--full-frame-screen-p lispm-desktop-editor--frame))
              (not (get-buffer-window lispm-desktop-editor-strip-buffer-name lispm-desktop-editor--frame)))
     (with-selected-frame lispm-desktop-editor--frame
@@ -682,7 +692,14 @@ return the strip's height: the editor rolls up to it."
          (height (if strip (window-pixel-height strip) 60))
          (window (car (lispm-desktop-main-area--windows)))
          (ignore-window-parameters t))
+    ;; Delete side windows cleanly first so `delete-other-windows' never
+    ;; leaves a stale `window-side' on the frame's root window.
+    (lispm-desktop-editor--delete-side-windows)
+    (unless (window-live-p window)
+      (setq window (selected-window)))
     (delete-other-windows window)
+    (dolist (param '(window-side window-slot no-delete-other-windows no-other-window))
+      (set-window-parameter window param nil))
     (set-window-dedicated-p window nil)
     (set-window-buffer window (lispm-desktop-editor--strip-buffer))
     height))
