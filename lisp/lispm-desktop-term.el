@@ -814,8 +814,11 @@ After exit keep the last screen and its notice until the user scrolls."
               (insert (lispm-desktop-term--propertize text runs))
               (forward-line 0))))
         (goto-char (point-min))
-        (forward-line cursor-line)
-        (move-to-column cursor-column t)
+        ;; A cursor below the viewport includes the history offset.  Keep
+        ;; point on screen so redisplay cannot scroll to or pad the notice.
+        (when (< cursor-line lines)
+          (forward-line cursor-line)
+          (move-to-column cursor-column t))
         (setq cursor-type (pcase shape (1 'box) (2 'hbar) (3 '(bar . 2)) (4 'hollow) (_ nil))))
       (let ((point (point)))
         (dolist (window (get-buffer-window-list (current-buffer) nil t))

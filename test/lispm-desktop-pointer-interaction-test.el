@@ -95,12 +95,17 @@
                   ((symbol-function 'lispm-desktop-term-module-scroll)
                    (lambda (_ lines) (setq text (if (> lines 0) "older" "last"))))
                   ((symbol-function 'lispm-desktop-term-module-render)
-                   (lambda (_ _full) (vector rows 0 0 0 (vector (vector 0 text []))))))
+                   (lambda (_ _full)
+                     ;; Scrolling adds the history offset to the cursor row.
+                     (let ((past (equal text "older")))
+                       (vector rows (if past rows 0) (if past 40 0) 0
+                               (vector (vector 0 text [])))))))
           (lispm-desktop-term--happen (current-buffer))
           (let ((notice (lispm-desktop-tr "[Process exited with code %d]" 3)))
             (should (equal (buffer-string) (concat "last\n\n" notice)))
-            (lispm-desktop-term-wheel-up (list 'wheel-up position 1 4))
+            (lispm-desktop-term-wheel-up (list 'wheel-up position 1 1))
             (lispm-desktop-term--draw (+ (float-time) 1))
+            (should (<= (line-number-at-pos (window-point)) rows))
             (should (equal (buffer-string) (concat "older\n\n" notice)))
             (setq rows 1)
             (lispm-desktop-term-wheel-down (list 'wheel-down position 1 4))
@@ -144,6 +149,24 @@
               (dolist (y '(12 72 110 175 194)) (should-not (press y)))))
         (set-frame-parameter frame target-key old-target)
         (set-frame-parameter frame thumb-key old-thumb)))))
+
+(ert-deftest lispm-desktop-pointer-scroll-keeps-child-frame-coordinates ()
+  "Polling uses the bar's origin and a release outside keeps its own Y."
+  (let ((start '(bar 1 (4 . 72) 0))
+        (end '(bar nil (19 . 112) 20))
+        sample)
+    (cl-letf (((symbol-function 'mouse-pixel-position) (lambda () sample))
+              ((symbol-function 'frame-parent) (lambda (_) 'parent))
+              ((symbol-function 'frame-position) (lambda (_) '(500 . 50)))
+              ((symbol-function 'frame-edges)
+               (lambda (frame _type)
+                 (if (eq frame 'parent) '(0 100 516 450) '(500 50 516 250))))
+              ((symbol-function 'mouse-absolute-pixel-position) (lambda () '(504 . 222))))
+      (dolist (position '((bar 4 . 72) (parent 499 . 122) (other 3 . 99)))
+        (setq sample position)
+        (should (= 72 (lispm-desktop-platinum--scroll-drag-y 'bar nil))))
+      (should (= 112 (lispm-desktop-platinum--scroll-drag-y
+                      'bar (list 'drag-mouse-1 start end)))))))
 
 (ert-deftest lispm-desktop-pointer-scroll-samples-the-release-without-motion ()
   "A single image glyph can receive the entire drag as a release event."

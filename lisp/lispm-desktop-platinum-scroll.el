@@ -505,15 +505,24 @@ after the gesture, even on quit or a change of buffer."
 
 (defun lispm-desktop-platinum--scroll-mouse-y (frame)
   "Return the mouse's distance in pixels from scroll bar FRAME's top."
-  (when-let* ((position (mouse-absolute-pixel-position)))
-    (- (cdr position) (cadr (frame-edges frame 'inner-edges)))))
+  ;; On Cocoa the bar's edges are relative to its parent.  Stay in
+  ;; local coordinates unless the pointer has crossed to another frame.
+  (pcase-let ((`(,over ,_ . ,y) (mouse-pixel-position))
+              (parent (frame-parent frame)))
+    (cond ((eq over frame) y)
+          ((and y (eq over parent)) (- y (cdr (frame-position frame))))
+          (t (when-let* ((position (mouse-absolute-pixel-position)))
+               (- (cdr position) (cdr (lispm-desktop-platinum-origin parent))
+                  (cdr (frame-position frame))))))))
 
 (defun lispm-desktop-platinum--scroll-drag-y (frame event)
-  "Return EVENT's final Y coordinate in FRAME, sampling when outside it."
+  "Return EVENT's Y in FRAME, polling only without usable coordinates."
+  ;; Outside the bar, Emacs reports the originating frame in place
+  ;; of its window.  Both share an origin on this borderless frame.
   (let* ((end (and event (event-end event)))
-         (over (and end (posn-window end))))
-    (or (and (window-live-p over) (eq (window-frame over) frame)
-             (cdr (posn-x-y end)))
+         (over (and end (posn-window end)))
+         (origin (if (window-live-p over) (window-frame over) over)))
+    (or (and (eq origin frame) (cdr (posn-x-y end)))
         (lispm-desktop-platinum--scroll-mouse-y frame))))
 
 (defun lispm-desktop-platinum--scroll-drag (window frame grab thumb)
