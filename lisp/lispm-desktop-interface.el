@@ -138,7 +138,9 @@ session window used last; else the leftmost window, split off to the
 left of a file it shows."
   (let* ((windows (lispm-desktop-main-area--windows))
          (leftmost (or (car windows) (selected-window))))
-    (or (when-let* ((window (or (get-buffer-window buffer)
+    (or (when-let* ((window (or (seq-find (lambda (window)
+                                           (eq (window-buffer window) buffer))
+                                         windows)
                                 (car (lispm-desktop-main-area--by-use
                                       (seq-filter #'lispm-desktop-main-area--terminal-p windows))))))
           (cons window nil))
@@ -161,7 +163,15 @@ window is split, and the file takes its right half."
   "Display session BUFFER in the session column, per ALIST.
 This is a `display-buffer' action function."
   (pcase-let ((`(,window . ,new) (lispm-desktop-main-area--session-window buffer)))
-    (window--display-buffer buffer window (if new 'window 'reuse) alist)))
+    ;; This action has already chosen the session area.  Its dedication
+    ;; protects it from unrelated buffers, not from another session.
+    (let ((dedicated (window-dedicated-p window)))
+      (unwind-protect
+          (progn
+            (set-window-dedicated-p window nil)
+            (window--display-buffer buffer window (if new 'window 'reuse) alist))
+        (when (window-live-p window)
+          (set-window-dedicated-p window dedicated))))))
 
 (defun lispm-desktop-main-area-display-file (buffer alist)
   "Display file BUFFER in the file column, per ALIST.
@@ -243,7 +253,7 @@ Without `tabspaces-mode' nothing happens."
 A new tab starts with the previous workspace's buffer on display; replacing
 it and resetting the tab's buffer list keeps that buffer out."
   (let ((window (lispm-desktop-platinum-main-window)))
-    (set-window-buffer window buffer)
+    (lispm-desktop-switch-to-buffer-in-place buffer window)
     (select-window window))
   (tabspaces-reset-buffer-list)
   buffer)

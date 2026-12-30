@@ -127,6 +127,7 @@
           (let* ((listener (selected-window))
                  (sessions (display-buffer-in-side-window side '((side . left) (window-width . 20))))
                  (windows (window-list)))
+            (set-window-dedicated-p listener t)
             (cl-letf (((symbol-function 'lispm-terminal-p) (lambda (&optional _) t))
                       ((symbol-function 'lispm-desktop-workspace-enter)
                        (lambda (&rest _) (ert-fail "Focus switched desktop workspaces")))
@@ -137,8 +138,75 @@
                 (should (eq (window-buffer listener) target))
                 (should (eq (window-buffer sessions) side))
                 (should (equal (window-list) windows))
-                (set-window-buffer listener source)))))
+                (should (eq (window-dedicated-p listener) t))
+                (lispm-desktop-switch-to-buffer-in-place source listener)))))
       (mapc #'kill-buffer (list source target side)))))
+
+(ert-deftest lispm-desktop-test-in-place-display-restores-dedication-on-error ()
+  "An invalid replacement must not leave the session window undedicated."
+  (save-window-excursion
+    (delete-other-windows)
+    (let ((window (selected-window)))
+      (set-window-dedicated-p window t)
+      (should-error (lispm-desktop-switch-to-buffer-in-place 42 window))
+      (should (eq (window-dedicated-p window) t)))))
+
+(ert-deftest lispm-desktop-test-agent-existing-session-replaces-dedicated-column ()
+  "Unmarked restored sessions replace the session column, not the file column."
+  (let ((source (generate-new-buffer " *Agent new*"))
+        (target (generate-new-buffer " *Agent restored*"))
+        (file (generate-new-buffer " *Agent file*")))
+    (unwind-protect
+        (lispm-desktop-test--with-layout
+         (set-window-buffer nil source)
+         (with-current-buffer source
+           (setq-local lispm-desktop-conversation-buffer t))
+         ;; Restored org transcripts can visit files before their mode is set.
+         (with-current-buffer target
+           (setq-local buffer-file-name "/tmp/lispm-restored-session.org"))
+         (let* ((session (selected-window))
+                (right (split-window-right))
+                (windows (window-list)))
+           (set-window-buffer right file)
+           (set-window-dedicated-p session t)
+           (select-window right)
+           (cl-letf (((symbol-function 'lispm-terminal-p) (lambda (&optional _) nil))
+                     ((symbol-function 'lispm-desktop-workspace-enter) (lambda (&rest _) nil))
+                     ((symbol-function 'lispm-desktop-agent--workspace-name)
+                      (lambda (_) '("test" . "/tmp/")))
+                     ((symbol-function 'lispm-desktop-sidebar-current-view) #'ignore))
+             (dolist (buffer (list target source target))
+               (lispm-desktop-agent--show buffer)
+               (should (eq (selected-window) session))
+               (should (eq (window-buffer session) buffer))
+               (should (eq (window-buffer right) file))
+               (should (eq (window-dedicated-p session) t))
+               (should (= (length (window-list)) (length windows)))))))
+      (mapc #'kill-buffer (list source target file)))))
+
+(ert-deftest lispm-desktop-test-agent-app-keeps-dedicated-content-window ()
+  "The LispM app switches sessions without entering a workspace or splitting."
+  (let ((source (generate-new-buffer " *Agent app new*"))
+        (target (generate-new-buffer " *Agent app restored*"))
+        (kind (frame-parameter nil 'lispm-desktop-window-kind)))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (set-window-buffer nil source)
+          (let ((window (selected-window)))
+            (set-window-dedicated-p window t)
+            (set-frame-parameter nil 'lispm-desktop-window-kind 'lispm)
+            (cl-letf (((symbol-function 'lispm-terminal-p) (lambda (&optional _) nil))
+                      ((symbol-function 'lispm-desktop-workspace-enter)
+                       (lambda (&rest _) (ert-fail "App entered desktop workspace"))))
+              (dolist (show '(lispm-desktop-agent--show lispm-desktop-agent--show-work))
+                (funcall show target)
+                (should (= (length (window-list)) 1))
+                (should (eq (window-buffer window) target))
+                (should (eq (window-dedicated-p window) t))
+                (lispm-desktop-switch-to-buffer-in-place source)))))
+      (set-frame-parameter nil 'lispm-desktop-window-kind kind)
+      (mapc #'kill-buffer (list source target)))))
 
 (ert-deftest lispm-desktop-test-agent-list-chats-delegates-to-agent ()
   "The Chats folder delegates its home directory without choosing a session."
