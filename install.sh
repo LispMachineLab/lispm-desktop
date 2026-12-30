@@ -19,8 +19,8 @@ set -eu
 
 # The helper is versioned with this script, even across a checkout update.
 # Pin its Git object (git hash-object) and SHA-256 (shasum -a 256).
-RUNTIME_BLOB=e99cd533d728abee8306dfb78c1f93291bb23c89
-RUNTIME_SHA256=7a0b88bb9f15fd985b4edd3cad495cccefe30ba9e3d03af1d75c2b5a66e55b6e
+RUNTIME_BLOB=f48266af95d859efeb7057962e4ec6aad94dda11
+RUNTIME_SHA256=0962955d40bd43f323c39352386632ff27eac95c105e191ede077941fd9d225c
 
 # The Emacs LispM.app is made of, by default: its release, its build for
 # each processor, and the version it is.
@@ -768,7 +768,8 @@ file_size() {
 }
 
 # Print the SHA-256 of FILE.
-sha256() {
+# Leave sha256 available to command -v and to FreeBSD's sha256 -q.
+file_sha256() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | cut -d' ' -f1
   elif command -v sha256 >/dev/null 2>&1; then
@@ -839,7 +840,7 @@ install_linux_emacs() {
     done
     download "$REPOSITORIES/lispm-desktop/releases/download/$LINUX_EMACS_RELEASE/$asset" "$part" ||
       fail "Emacs could not be downloaded; run this again to go on from where it stopped"
-    if [ "$(sha256 "$part")" != "$sum" ]; then
+    if [ "$(file_sha256 "$part")" != "$sum" ]; then
       rm -f "$part"
       fail "the Emacs downloaded is not the one expected; nothing was installed"
     fi
@@ -909,7 +910,7 @@ begin_work() {
 # A piped install has no sibling script.  A release may predate the helper
 # even though fetch_branch already fetched its blob from main.
 copy_runtime() {
-  [ -f "$1" ] && cat "$1" >"$runtime" && [ "$(sha256 "$runtime")" = "$RUNTIME_SHA256" ]
+  [ -f "$1" ] && cat "$1" >"$runtime" && [ "$(file_sha256 "$runtime")" = "$RUNTIME_SHA256" ]
 }
 
 load_runtime() {
@@ -929,7 +930,7 @@ load_runtime() {
       -H 'Accept: application/vnd.github.raw+json' "$url" >"$runtime" ||
       fail "could not fetch the matching $helper; run install.sh from its checkout"
   fi
-  [ "$(sha256 "$runtime")" = "$RUNTIME_SHA256" ] || fail "$helper checksum mismatch"
+  [ "$(file_sha256 "$runtime")" = "$RUNTIME_SHA256" ] || fail "$helper checksum mismatch"
   # shellcheck source=scripts/install/runtime.sh
   . "$runtime"
 }

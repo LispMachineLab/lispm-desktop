@@ -30,7 +30,7 @@ fetch_emacs() {
   fi
   download "$LISPM_GITHUB_URL/jimeh/emacs-builds/releases/download/$EMACS_RELEASE/$wanted.dmg" "$part" ||
     fail "Emacs could not be downloaded; run this again to go on from where it stopped"
-  if [ "$(sha256 "$part")" != "$EMACS_SHA256" ]; then
+  if [ "$(file_sha256 "$part")" != "$EMACS_SHA256" ]; then
     rm -f "$part"
     fail "the Emacs downloaded is not the one expected; nothing was installed"
   fi

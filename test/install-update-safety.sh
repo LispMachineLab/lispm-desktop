@@ -22,9 +22,46 @@ sed '/^main "\$@"$/d' "$source_root/install.sh" >"$test_root/functions.sh"
   . "$test_root/functions.sh"
   file=$source_root/scripts/install/runtime.sh
   [ "$(git hash-object --stdin <"$file")" = "$RUNTIME_BLOB" ]
-  [ "$(sha256 "$file")" = "$RUNTIME_SHA256" ]
+  [ "$(file_sha256 "$file")" = "$RUNTIME_SHA256" ]
 )
 printf 'PASS installer pins match scripts/install/runtime.sh\n'
+
+# A stock Mac has shasum, and FreeBSD has sha256.  Neither needs GNU
+# sha256sum.  Check the exact flags and output format while loading the
+# helper with only that system's digest command on PATH.
+for tool in shasum sha256; do
+  tools=$test_root/$tool-only
+  mkdir "$tools"
+  for util in cat cut; do
+    ln -s "$(command -v "$util")" "$tools/$util"
+  done
+  cat >"$tools/$tool" <<'EOF'
+#!/bin/sh
+set -eu
+case ${0##*/} in
+  shasum)
+    [ "$#" = 3 ] && [ "$1" = -a ] && [ "$2" = 256 ] || exit 1
+    [ "$3" = "$WORK/install-runtime.sh" ]
+    printf '%s  %s\n' "$RUNTIME_SHA256" "$3" ;;
+  sha256)
+    [ "$#" = 2 ] && [ "$1" = -q ] || exit 1
+    [ "$2" = "$WORK/install-runtime.sh" ]
+    printf '%s\n' "$RUNTIME_SHA256" ;;
+esac
+EOF
+  chmod +x "$tools/$tool"
+  # shellcheck disable=SC1091,SC2034
+  (
+    . "$test_root/functions.sh"
+    WORK=$test_root
+    export WORK RUNTIME_SHA256
+    DESKTOP=$source_root
+    LISPM_REPO=$source_root
+    PATH=$tools load_runtime
+    command -v fetch_emacs >/dev/null
+  )
+  printf 'PASS installer verifies helper using %s alone\n' "$tool"
+done
 
 # Platform checks run before any installation, including under Rosetta.
 # The generated definitions call these platform stubs indirectly.
