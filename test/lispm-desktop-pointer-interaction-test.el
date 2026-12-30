@@ -12,6 +12,7 @@
 
 (require 'cl-lib)
 (require 'ert)
+(require 'pixel-scroll)
 (require 'lispm-desktop-editor)
 (require 'lispm-desktop-platinum-scroll)
 (require 'lispm-desktop-term)
@@ -113,6 +114,112 @@
             (should (equal (buffer-string) (concat "last\n" notice)))
             (should-not lispm-desktop-term--history-pending)))))))
 
+(cl-defmacro lispm-desktop-pointer-interaction-test--with-scroll-bar ((bar target) &rest body)
+  "Run BODY in a BAR buffer whose wheel events go to a separate TARGET window."
+  (declare (indent 1))
+  `(save-window-excursion
+     (delete-other-windows)
+     (with-temp-buffer
+       (let* ((,bar (selected-window))
+              (,target (split-window-below))
+              (frame (selected-frame))
+              (key 'lispm-desktop-platinum-scroll-target)
+              (old-target (frame-parameter frame key))
+              (mouse-wheel-click-event nil)
+              (mouse-wheel-progressive-speed nil)
+              (mouse-wheel-scroll-amount '(2))
+              (pixel-scroll-precision-mode nil))
+         (set-window-buffer ,target (current-buffer))
+         (with-temp-buffer
+           (set-window-buffer ,bar (current-buffer))
+           (use-local-map lispm-desktop-platinum--scroll-map)
+           (unwind-protect
+               (progn
+                 (set-frame-parameter frame key ,target)
+                 ,@body)
+             (set-frame-parameter frame key old-target)))))))
+
+(ert-deftest lispm-desktop-pointer-scroll-precision-keymap ()
+  "The active precision minor mode must not intercept wheel input over the bar."
+  (lispm-desktop-pointer-interaction-test--with-scroll-bar (bar target)
+    ;; Activate the real keymap without changing global mode or coalescing settings.
+    (let ((pixel-scroll-precision-mode t)
+          (event (list 'wheel-down (lispm-desktop-pointer-interaction-test--position 1)
+                       1 3 '(0 . -19)))
+          received)
+      (with-selected-window target
+        (should (eq (key-binding [wheel-down]) #'pixel-scroll-precision)))
+      (should (eq (key-binding [wheel-up]) #'lispm-desktop-platinum-scroll-wheel))
+      (should (eq (key-binding [wheel-down]) #'lispm-desktop-platinum-scroll-wheel))
+      (cl-letf (((symbol-function 'pixel-scroll-precision)
+                 (lambda (input)
+                   (should (eq (selected-window) target))
+                   (setq received input)))
+                ((symbol-function 'lispm-desktop-platinum--scroll-update) #'ignore))
+        (funcall (key-binding [wheel-down]) event))
+      (should (eq (posn-window (event-start received)) target))
+      (should (equal (nth 4 received) '(0 . -19)))
+      (should (eq (posn-window (event-start event)) bar))
+      (should (eq (selected-window) bar)))))
+
+(ert-deftest lispm-desktop-pointer-scroll-mwheel-forwards-original-counts ()
+  "Run mwheel with document-local functions and leave Emacs's event untouched."
+  (lispm-desktop-pointer-interaction-test--with-scroll-bar (bar target)
+    (let ((start (lispm-desktop-pointer-interaction-test--position 1))
+          amounts)
+      (with-current-buffer (window-buffer target)
+        (setq-local mwheel-scroll-up-function (lambda (n) (push n amounts))
+                    mwheel-scroll-down-function (lambda (n) (push (- n) amounts))))
+      (should (eq (command-remapping 'mwheel-scroll) #'lispm-desktop-platinum-scroll-wheel))
+      (cl-letf (((symbol-function 'lispm-desktop-platinum--scroll-update)
+                 (lambda (window) (should (eq window target)))))
+        (dolist (event (list (list 'wheel-down start 1 4) (list 'wheel-up start 1 2)))
+          (let ((original (copy-tree event)))
+            (funcall (key-binding (vector (car event))) event)
+            (should (equal event original))
+            (should (eq (selected-window) bar)))))
+      (should (equal (nreverse amounts) '(8 -4))))))
+
+(ert-deftest lispm-desktop-pointer-scroll-clamps-ui-before-drawing ()
+  "Repeated wheel input at the bottom cannot paint a thumb beyond the UI limit."
+  (lispm-desktop-pointer-interaction-test--with-scroll-bar (bar target)
+    (let ((event (list 'wheel-down (lispm-desktop-pointer-interaction-test--position 1) 1 1))
+          starts)
+      (with-current-buffer (window-buffer target)
+        (insert "a\nb\nc\nd\n")
+        (setq-local major-mode 'lispm-ui-form-mode
+                    mwheel-scroll-up-function (lambda (_) (set-window-start nil 5 t))))
+      (cl-letf (((symbol-function 'lispm-desktop-platinum-scroll--max-start) (lambda (_) 3))
+                ((symbol-function 'lispm-desktop-platinum--scroll-update)
+                 (lambda (window) (push (window-start window) starts))))
+        (dotimes (_ 2) (lispm-desktop-platinum-scroll-wheel event)))
+      (should (eq (selected-window) bar))
+      (should (equal starts '(3 3))))))
+
+(ert-deftest lispm-desktop-pointer-scroll-image-viewport-survives-ns-insets ()
+  "NS insets shorten the track, never the visible portion of an image."
+  (with-temp-buffer
+    (save-window-excursion
+      (set-window-buffer (selected-window) (current-buffer))
+      (setq major-mode 'image-mode)
+      (let ((window (selected-window))
+            (height 320)
+            (offset 0)
+            (size (- 334 12 15)))
+        (cl-letf (((symbol-function 'image-get-display-property) (lambda () 'spec))
+                  ((symbol-function 'image-display-size) (lambda (&rest _) (cons 200 height)))
+                  ((symbol-function 'window-body-height) (lambda (_ pixels) (should pixels) 334))
+                  ((symbol-function 'window-vscroll) (lambda (_ pixels) (should pixels) offset))
+                  ((symbol-function 'set-window-vscroll)
+                   (lambda (_ y pixels) (should pixels) (setq offset y))))
+          (should-not (lispm-desktop-platinum--window-thumb window size))
+          (setq height 620)
+          (lispm-desktop-platinum--scroll-to-fraction window 1.0)
+          (should (= offset 286))
+          (let ((lispm-ui-look 'platinum))
+            (pcase-let ((`(,top . ,length) (lispm-desktop-platinum--window-thumb window size)))
+              (should (= (+ top length) (plist-get (lispm-ui-scroll-layout size) :track-length))))))))))
+
 (ert-deftest lispm-desktop-pointer-scroll-ignores-hidden-and-disabled-controls ()
   "Only the visible thumb, arrows and track dispatch presses."
   (save-window-excursion
@@ -128,7 +235,7 @@
       (unwind-protect
           (cl-letf (((symbol-function 'frame-pixel-height) (lambda (&optional _) 200))
                     ((symbol-function 'lispm-desktop-platinum--scroll-repeat)
-                     (lambda (_ step) (setq action step)))
+                     (lambda (_ step _frame _hit) (setq action step)))
                     ((symbol-function 'lispm-desktop-platinum--scroll-step-fn)
                      (lambda (_ down unit) (list unit (if down 'down 'up))))
                     ((symbol-function 'lispm-desktop-platinum--scroll-drag)
