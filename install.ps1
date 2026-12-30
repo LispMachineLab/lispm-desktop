@@ -324,12 +324,18 @@ function Prepare-UserDir {
 function Get-LatestRelease {
     param([string]$RepoName)
     $url = "$script:Repositories/$RepoName.git"
-    $lines = & $script:GitExe ls-remote --tags --refs --sort=-v:refname $url 'v*' 2>$null
+    $isBeta = ($env:LISPM_CHANNEL -eq 'beta')
+    if ($isBeta) {
+        $lines = & $script:GitExe -c versionsort.suffix=- ls-remote --tags --refs --sort=-v:refname $url 'v*' 2>$null
+    } else {
+        $lines = & $script:GitExe ls-remote --tags --refs --sort=-v:refname $url 'v*' 2>$null
+    }
     if ($LASTEXITCODE -ne 0 -or -not $lines) {
         return $null
     }
+    $pattern = if ($isBeta) { 'refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.(?:0|[1-9][0-9]*))?)$' } else { 'refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$' }
     foreach ($line in $lines) {
-        if ($line -match 'refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+)$') {
+        if ($line -match $pattern) {
             return $Matches[1]
         }
     }
