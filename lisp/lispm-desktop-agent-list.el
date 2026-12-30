@@ -43,6 +43,7 @@
 (require 'lispm-ui-frp)
 (require 'lispm-agents-work)
 
+(declare-function lispm-desktop-settings-open-folder "lispm-desktop-settings" ())
 (declare-function lispm-desktop-term-status "lispm-desktop-term" (&optional buffer))
 (declare-function lispm-desktop-term-status-label "lispm-desktop-term" (record &optional brief))
 (declare-function lispm-agents-session-model-resumable-p "lispm-agents" (session))
@@ -64,7 +65,7 @@
 (cl-defstruct (lispm-desktop-agent-list--model
                (:constructor lispm-desktop-agent-list--make-model))
   "One reader snapshot shared across geometry and disclosure changes."
-  groups running-ids counts (trees (make-hash-table :test #'eq)))
+  groups running-ids counts agents (trees (make-hash-table :test #'eq)))
 
 (defvar-local lispm-desktop-agent-list--model nil
   "Grouped sessions and lazy project trees for this list's current snapshot.")
@@ -476,6 +477,7 @@ while a session reader has none yet, the window's bottom edge says the
 sessions are still being read."
   (let* ((lispm-desktop-agent-list--rendering t)
          (snapshot (lispm-agents-sessions-snapshot))
+         (agents (lispm-agents-available))
          (all (car snapshot))
          (reading (cdr snapshot))
          (archived (seq-count #'lispm-agents-archived-p all))
@@ -498,8 +500,7 @@ sessions are still being read."
     (require 'nerd-icons nil t)
     (lispm-desktop-sidebar-set-toolbar
      'agents #'lispm-desktop-agent-list-refresh
-     (lispm-desktop-agent-list--toolbar-actions (lispm-agents-available)
-                                                all all-live)
+     (lispm-desktop-agent-list--toolbar-actions agents all all-live)
      ;; The archive toggle shows the archived count, pressed while archived
      ;; sessions are listed.
      (when (> archived 0)
@@ -515,7 +516,7 @@ sessions are still being read."
     (setq lispm-desktop-agent-list--model
           (lispm-desktop-agent-list--make-model
            :groups (lispm-agents-group-by-directory sessions live)
-           :running-ids live-ids
+           :running-ids live-ids :agents agents
            :counts (list :sessions (length sessions) :running (length running)
                          :reading reading :archived archived
                          :show-archived lispm-desktop-agent-list--show-archived)))
@@ -538,15 +539,59 @@ sessions are still being read."
     (put-text-property start (point) 'lispm-desktop-agent-list-project
                        (plist-get group :key))))
 
+(defun lispm-desktop-agent-list--empty-button (key label action width)
+  "Insert an empty list ACTION with KEY and LABEL fitting WIDTH.
+Use a text link in narrow windows and on character terminals."
+  (let ((start (point))
+        (room (max 1 (- width (* 2 (frame-char-width))))))
+    (insert " ")
+    (if (and (not (lispm-desktop-tty-p))
+             (<= (+ 4 (lispm-ui-push-button-width label)) room))
+        (lispm-ui-insert-push-button label action)
+      (insert-text-button
+       (lispm-desktop-platinum-fit (propertize label 'face 'button) room)
+       'action (lambda (_) (funcall action)) 'follow-link t
+       'lispm-ui-label label 'help-echo label))
+    (put-text-property start (point) 'lispm-desktop-sidebar-row-key key)
+    (insert "\n")))
+
+(defun lispm-desktop-agent-list--empty (model)
+  "Offer a direct new session action for each available agent in MODEL."
+  (let* ((width (lispm-desktop-sidebar-track-width))
+         (agents (seq-filter (lambda (entry) (functionp (plist-get (cdr entry) :command)))
+                             (lispm-desktop-agent-list--model-agents model)))
+         (reading (plist-get (lispm-desktop-agent-list--model-counts model) :reading)))
+    ;; Leave the first line inert if a previously selected session disappeared.
+    (insert " " (propertize (if reading (lispm-desktop-tr "still reading…")
+                              (lispm-desktop-tr "Agent sessions"))
+                            'face 'shadow)
+            "\n")
+    (if agents
+        (pcase-dolist (`(,agent . ,props) agents)
+          (let ((command (plist-get props :command)))
+            (lispm-desktop-agent-list--empty-button
+             (cons 'create agent)
+             (lispm-desktop-tr "New %s Session" (plist-get props :name))
+             (lambda ()
+               (setf (alist-get agent lispm-desktop-agent-list--last-used) (float-time))
+               (if (commandp command) (call-interactively command) (funcall command)))
+             width)))
+      (lispm-desktop-agent-list--empty-button
+       'settings (lispm-desktop-tr "Control Panels") #'lispm-desktop-settings-open-folder width))))
+
 (defun lispm-desktop-agent-list--refit ()
   "Fit the current snapshot to the sidebar without consulting readers."
   (when-let* ((model lispm-desktop-agent-list--model))
     (let ((inhibit-read-only t)
           (now (float-time)))
       (erase-buffer)
-      (lispm-desktop-sidebar-insert-columns (lispm-desktop-tr "Name") (lispm-desktop-tr "Modified"))
-      (dolist (group (lispm-desktop-agent-list--model-groups model))
-        (lispm-desktop-agent-list--draw-group group now))
+      (if-let* ((groups (lispm-desktop-agent-list--model-groups model)))
+          (progn
+            (lispm-desktop-sidebar-insert-columns (lispm-desktop-tr "Name")
+                                                 (lispm-desktop-tr "Modified"))
+            (dolist (group groups)
+              (lispm-desktop-agent-list--draw-group group now)))
+        (lispm-desktop-agent-list--empty model))
       (lispm-desktop-agent-list--mark-working))))
 
 (defun lispm-desktop-agent-list--redraw-group (key)

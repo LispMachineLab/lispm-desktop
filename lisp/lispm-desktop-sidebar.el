@@ -476,15 +476,19 @@ another project still opens in that project's workspace."
   "Pixels a disclosure triangle target takes, see `lispm-ui-triangle'.")
 
 (defvar-local lispm-desktop-sidebar--columns-width nil
-  "The width in pixels the list's column headings were drawn for.")
+  "The width in pixels the list's rows were drawn for.")
+
+(defun lispm-desktop-sidebar-track-width ()
+  "Track refits of this list and return the width available for rows."
+  (add-hook 'window-size-change-functions #'lispm-desktop-sidebar--refit-columns nil t)
+  (setq lispm-desktop-sidebar--columns-width (lispm-desktop-sidebar--row-width)))
 
 (defun lispm-desktop-sidebar-insert-columns (name meta)
   "Insert the column headings NAME and META, the list being sorted by META.
 NAME stands over the rows' names, past their indentation and icon.  The
 headings are drawn as wide as the list; the list is drawn again when its
 window's width changes, as when its scroll bar comes."
-  (setq lispm-desktop-sidebar--columns-width (lispm-desktop-sidebar--row-width))
-  (add-hook 'window-size-change-functions #'lispm-desktop-sidebar--refit-columns nil t)
+  (lispm-desktop-sidebar-track-width)
   (insert (lispm-desktop-platinum-columns name meta lispm-desktop-sidebar--columns-width
                                           (lispm-desktop-sidebar--column-pixels)
                                           (+ 8 lispm-desktop-sidebar-indent))))

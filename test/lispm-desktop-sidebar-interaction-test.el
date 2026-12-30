@@ -225,5 +225,49 @@
        (should (equal (mapcar #'window-buffer (lispm-desktop-platinum-main-windows))
                       (list a b)))))))
 
+(ert-deftest lispm-desktop-sidebar-interaction-empty-starts-the-requested-agent ()
+  "Each empty list button launches its own provider, at both widths."
+  (dolist (width '(20 400))
+    (let* ((started nil)
+           (lispm-desktop-agent-list--last-used nil)
+           (lispm-agents-defined
+            `((lispm :name "LispM" :icon (identity "L" nil) :sessions ignore
+                     :command ,(lambda () (interactive) (push 'lispm started)))
+              (demo :name "Demo" :icon (identity "D" nil) :sessions ignore
+                    :command ,(lambda () (interactive) (push 'demo started)))))
+           (lispm-agents-session-readers nil)
+           (lispm-desktop-agent-list-state-signal (lispm-ui-signal nil #'equal)))
+      (with-temp-buffer
+        (lispm-desktop-agent-list-mode)
+        (cl-letf (((symbol-function 'lispm-desktop-sidebar--row-width) (lambda () width))
+                  ((symbol-function 'lispm-agents-live-buffers) #'ignore))
+          (lispm-desktop-agent-list--render)
+          (goto-char (point-min))
+          (should-not (button-at (point)))
+          (dolist (name '("LispM" "Demo"))
+            (forward-button 1)
+            (should (equal (get-text-property (point) 'lispm-ui-label)
+                           (lispm-desktop-tr "New %s Session" name)))
+            (push-button))
+          (should (equal started '(demo lispm))))))))
+
+(ert-deftest lispm-desktop-sidebar-interaction-empty-no-provider-offers-controls ()
+  "A user without any installed providers gets a working settings action."
+  (let ((lispm-agents-defined nil)
+        (lispm-desktop-agent-list-state-signal (lispm-ui-signal nil #'equal))
+        (opened nil))
+    (with-temp-buffer
+      (lispm-desktop-agent-list-mode)
+      (cl-letf (((symbol-function 'lispm-desktop-settings-open-folder)
+                 (lambda () (setq opened t)))
+                ((symbol-function 'lispm-agents-live-buffers) #'ignore))
+        (lispm-desktop-agent-list--render)
+        (goto-char (point-min))
+        (forward-button 1)
+        (should (equal (get-text-property (point) 'lispm-ui-label)
+                       (lispm-desktop-tr "Control Panels")))
+        (push-button)
+        (should opened)))))
+
 (provide 'lispm-desktop-sidebar-interaction-test)
 ;;; lispm-desktop-sidebar-interaction-test.el ends here
