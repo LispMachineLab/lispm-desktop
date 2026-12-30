@@ -16,6 +16,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'lispm-finder)
+(require 'lispm-finder-choose)
 (require 'lispm-kit-i18n-check)
 
 (defconst lispm-finder-test-root
@@ -156,6 +157,118 @@
             (should-error (lispm-finder-new-folder "../escape") :type 'user-error)))
       (delete-directory tmp t))))
 
+;; Resizing a grid should not behave like selecting a file.
+
+(defun lispm-finder-test--grid (tty check)
+  "Draw 185 items on a graphical grid or TTY, then run CHECK."
+  (save-window-excursion
+    (with-temp-buffer
+      (set-window-buffer (selected-window) (current-buffer))
+      (lispm-finder-mode)
+      (setq lispm-finder--directory temporary-file-directory
+            lispm-finder--items (cl-loop for i from 1 to 185
+                                         collect (list (format "Note-%03d.txt" i))))
+      (let ((lispm-finder-tty-p-function (lambda (_) tty))
+            (lispm-finder-tty-images-p-function nil)
+            (lispm-finder-text-items-function nil)
+            (lispm-finder-tty-images-show-function nil)
+            (columns 7))
+        (cl-letf (((symbol-function 'lispm-finder--icon-name)
+                   (lambda (&rest _) "document-32"))
+                  ((symbol-function 'window-body-width)
+                   (lambda (&optional _window pixels)
+                     (if pixels (+ 12 (* columns lispm-finder-cell-width))
+                       (+ 3 (* columns lispm-finder-text-cell-width))))))
+          (lispm-finder--render)
+          (funcall check (lambda (n)
+                           (setq columns n)
+                           (lispm-finder--call-render (selected-window)))))))))
+
+(defun lispm-finder-test--line (name &optional label)
+  "Return the beginning of the line of NAME's icon or LABEL."
+  (save-excursion
+    (goto-char (lispm-finder--item-position name label))
+    (line-beginning-position)))
+
+(ert-deftest lispm-finder-test-resize-keeps-scrolled-viewport ()
+  "Height and width changes preserve the file and which part is visible."
+  (dolist (tty '(nil t))
+    (lispm-finder-test--grid
+     tty
+     (lambda (resize)
+       (let ((start (lispm-finder-test--line "Note-043.txt" t)))
+         (set-window-start nil start)
+         (set-window-point nil (+ start 2))
+         (let ((tick (buffer-chars-modified-tick)))
+           (funcall resize 7)
+           (should (= tick (buffer-chars-modified-tick)))
+           (should (= (window-start) start))
+           (should (= (window-point) (+ start 2))))
+         ;; 43 is not the first file in its row at widths 8 and 9.
+         ;; Re-anchoring on the first column at every step drifts upwards.
+         (dolist (width '(8 9 7))
+           (funcall resize width)
+           (should (= lispm-finder--columns width))
+           (should (= (window-start) (lispm-finder-test--line "Note-043.txt" t)))
+           (should (>= (window-point) (window-start))))
+         (should (= (window-start) start))
+         ;; Scroll manually to a different icon before resizing again.
+         (set-window-start nil (lispm-finder-test--line "Note-071.txt"))
+         (funcall resize 9)
+         (should (= (window-start) (lispm-finder-test--line "Note-071.txt"))))))))
+
+(ert-deftest lispm-finder-test-resize-at-end-of-folder ()
+  "Keep the last partial row, its pixel offset and the trailing spacer."
+  (dolist (tty '(nil t))
+    (lispm-finder-test--grid
+     tty
+     (lambda (resize)
+       (set-window-start nil (lispm-finder-test--line "Note-183.txt"))
+       (let (restored)
+         (cl-letf (((symbol-function 'window-vscroll)
+                    (lambda (_window pixels) (if pixels 5 0)))
+                   ((symbol-function 'set-window-vscroll)
+                    (lambda (_window value pixels) (setq restored (list value pixels)))))
+           (funcall resize 8)
+           (should (equal restored '(5 t)))
+           (should (= (window-start) (lispm-finder-test--line "Note-183.txt")))))
+       ;; At the end there is no following icon to anchor the blank line.
+       (goto-char (point-max))
+       (set-window-start nil (line-beginning-position 0))
+       (funcall resize 9)
+       (should (= (window-start)
+                  (save-excursion (goto-char (point-max)) (line-beginning-position 0))))))))
+
+(ert-deftest lispm-finder-test-resize-distinguishes-selection-and-navigation ()
+  "A selection can be off screen.  Explicit navigation still sets point."
+  (lispm-finder-test--grid
+   nil
+   (lambda (resize)
+     (lispm-finder--select "Note-002.txt")
+     (let ((start (1- (lispm-finder-test--line "Note-043.txt"))))
+       (goto-char start)
+       (set-window-start nil (line-beginning-position)))
+     (funcall resize 8)
+     (should (equal lispm-finder--selected "Note-002.txt"))
+     (should (= (window-start)
+                (save-excursion
+                  (goto-char (lispm-finder-test--line "Note-043.txt"))
+                  (line-beginning-position 0))))
+     (should (>= (window-point) (window-start)))
+     (lispm-finder--select "Note-120.txt")
+     (should (= (window-point) (lispm-finder--item-position "Note-120.txt")))
+     (cl-letf (((symbol-function 'lispm-finder--read)
+                (lambda (_) lispm-finder--items)))
+       (lispm-finder--go (expand-file-name "other" temporary-file-directory)
+                         nil "Note-120.txt")
+       (should (= (window-point) (lispm-finder--item-position "Note-120.txt")))
+       (set-window-start nil (lispm-finder-test--line "Note-043.txt"))
+       (funcall resize 9)
+       (lispm-finder--go temporary-file-directory)
+       (should-not lispm-finder--selected)
+       (should (= (window-point) (point-min)))
+       (should (= (window-start) (point-min)))))))
+
 ;;; Chooser filtering and rendering
 
 (ert-deftest lispm-finder-test-chooser-render-and-filter ()
@@ -210,7 +323,6 @@ and exposes public aliases and keybindings for external packages."
 
 (ert-deftest lispm-finder-test-svg-header-and-footer-drawing ()
   "Verify SVG header strip, bevel buttons, and chooser footer draw cleanly."
-  (require 'lispm-finder-choose)
   (let ((palette (lispm-ui-derive-palette "#DDDDDD" "#000000" "#888888" "#333399")))
     (should (consp (lispm-finder-draw-header-strip palette 240 "3 items" 40)))
     (should (consp (lispm-finder-draw-header-button palette "▲ Home" nil nil)))
@@ -221,7 +333,6 @@ and exposes public aliases and keybindings for external packages."
 
 (ert-deftest lispm-finder-test-init-choose-buffer-cleans-up-on-error ()
   "If `lispm-finder--init-choose-buffer' fails mid-init, it kills the newly allocated buffer."
-  (require 'lispm-finder-choose)
   (let ((tmp (make-temp-file "lispm-finder-err-" t)))
     (unwind-protect
         (progn

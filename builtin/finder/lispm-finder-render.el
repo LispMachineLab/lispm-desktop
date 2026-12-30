@@ -496,12 +496,11 @@ PROPS returns the text properties of an item, by name.  Return the columns."
                     (get-buffer lispm-finder-buffer-name)))))
 
 (defun lispm-finder--render-key (window columns)
-  "Return a structural render signature for the current Finder buffer in WINDOW."
+  "Return the content and layout signature for WINDOW with COLUMNS cells."
   (let* ((frame (window-frame window))
          (tty (lispm-finder--tty-p frame)))
-    (list lispm-finder--directory
-          lispm-finder--items
-          lispm-finder--selected
+    (list (list lispm-finder--directory lispm-finder--items
+                lispm-finder--selected lispm-finder--choosing)
           columns
           tty
           (and tty window)
@@ -510,8 +509,47 @@ PROPS returns the text properties of an item, by name.  Return the columns."
                (funcall lispm-finder-tty-images-p-function))
           (frame-char-width frame)
           lispm-ui-look
-          lispm-ui-palette-generation
-          lispm-finder--choosing)))
+          lispm-ui-palette-generation)))
+
+(defvar-local lispm-finder--resize-anchor nil
+  "Last restored (START NAME LINES) for consecutive grid reflows.
+NAME may have moved away from column one.  Keep tracking that same file
+until the user scrolls, rather than drifting to an earlier file on each
+intermediate width.")
+
+(defun lispm-finder--viewport (window)
+  "Return the first visible item of WINDOW and offset from its icon.
+LINES distinguishes a partially visible row starting at the label from
+one starting at the icon, or the space immediately above it."
+  (let ((start (window-start window)))
+    (if (equal start (car lispm-finder--resize-anchor))
+        (cdr lispm-finder--resize-anchor)
+      (let* ((position (text-property-not-all start (point-max) 'lispm-finder-item nil))
+             ;; The trailing spacer has no next row.  Follow the last file.
+             (name (if position (get-text-property position 'lispm-finder-item)
+                     (caar (last lispm-finder--items)))))
+        (when-let* ((name)
+                    (icon (lispm-finder--item-position name)))
+          (list name (- (line-number-at-pos start) (line-number-at-pos icon))))))))
+
+(defun lispm-finder--restore-viewport (window anchor pixels)
+  "Restore WINDOW's ANCHOR after reflow, retaining PIXELS of vertical scroll.
+A new folder or an explicit selection instead follows the selected item."
+  (setq lispm-finder--resize-anchor nil)
+  (if-let* ((anchor)
+            (icon (lispm-finder--item-position (car anchor))))
+      (progn
+        (goto-char icon)
+        (forward-line (cadr anchor))
+        (let ((start (point)))
+          (set-window-point window start)
+          (set-window-start window start)
+          (when (> pixels 0) (set-window-vscroll window pixels t))
+          (setq lispm-finder--resize-anchor (cons start anchor))))
+    (goto-char (or (and lispm-finder--selected
+                        (lispm-finder--item-position lispm-finder--selected))
+                   (point-min)))
+    (set-window-point window (point))))
 
 (defun lispm-finder--render (&rest _)
   "Draw the folder's items as rows of large icons over their names."
@@ -523,9 +561,14 @@ PROPS returns the text properties of an item, by name.  Return the columns."
                (cell lispm-finder-cell-width)
                (columns (max 1 (/ (- (window-body-width window t) 12) cell)))
                (key (lispm-finder--render-key window columns))
-               (props #'lispm-finder--item-plist))
-          (unless (and (> (buffer-size) 0)
-                       (equal key lispm-finder--rendered-key))
+               (props #'lispm-finder--item-plist)
+               (redraw (or (zerop (buffer-size))
+                           (not (equal key lispm-finder--rendered-key))))
+               (anchor (and redraw
+                            (equal (car key) (car lispm-finder--rendered-key))
+                            (lispm-finder--viewport window)))
+               (pixels (and anchor (window-vscroll window t))))
+          (when redraw
             (setq lispm-finder--columns columns)
             (erase-buffer)
             (if (lispm-finder--tty-p (window-frame window))
@@ -564,11 +607,10 @@ PROPS returns the text properties of an item, by name.  Return the columns."
               (insert "\n" (propertize " " 'display '(space :height (14))) "\n"))
             (setq lispm-finder--rendered-key key))
           (run-hooks 'lispm-finder-rendered-hook)
-          (let ((at (or (and lispm-finder--selected
-                             (lispm-finder--item-position lispm-finder--selected))
-                        (point-min))))
-            (goto-char at)
-            (set-window-point window at))
+          ;; A height change leaves the grid intact.  In particular, do
+          ;; not move point back to an off-screen selection on a cache hit.
+          (when redraw
+            (lispm-finder--restore-viewport window anchor pixels))
           (force-mode-line-update))))))
 
 (provide 'lispm-finder-render)
