@@ -473,6 +473,20 @@ are set up as there; then the first frame becomes the terminal, see
       (server-start))
     (run-hooks 'window-setup-hook)))
 
+(declare-function lispm-ui-alert "lispm-ui-ask" (icon message buttons &optional detail))
+(declare-function lispm-ui-popup-available-p "lispm-ui-popup" ())
+
+(defun lispm-desktop--show-rollback-notice (notice)
+  "Present automatic rollback NOTICE via Platinum alert or echo area."
+  (let ((title (lispm-desktop-tr "LispM rolled back the previous update."))
+        (reason (or (plist-get notice :reason) "startup failed")))
+    (if (and (not noninteractive)
+             (fboundp 'lispm-ui-popup-available-p)
+             (lispm-ui-popup-available-p)
+             (fboundp 'lispm-ui-alert))
+        (lispm-ui-alert 'caution title `((,(lispm-desktop-tr "OK") ok default)) reason)
+      (message "%s %s" title reason))))
+
 (defun lispm-desktop--confirm-watchdog-boot ()
   "Confirm the pending update transaction once Desktop activation succeeds."
   (remove-hook 'lispm-desktop-activate-hook #'lispm-desktop--confirm-watchdog-boot)
@@ -480,8 +494,7 @@ are set up as there; then the first frame becomes the terminal, see
     (lispm-watchdog-confirm-boot))
   (when (fboundp 'lispm-watchdog-consume-rollback-notice)
     (when-let* ((notice (lispm-watchdog-consume-rollback-notice)))
-      (message "LispM rolled back the previous update: %s"
-               (or (plist-get notice :reason) "startup failed")))))
+      (run-at-time 0 nil #'lispm-desktop--show-rollback-notice notice))))
 
 (defun lispm-desktop-setup ()
   "Set Emacs up as lispm-desktop: as the desktop, or as LispM's terminal

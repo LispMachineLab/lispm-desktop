@@ -971,7 +971,25 @@ Used when authentication is cancelled or the user quits intentionally."
                               (substring from 0 (min 7 (length from)))
                               (substring to 0 (min 7 (length to)))))))
           (insert "\n"))
-        (insert "Commands:\n")
+        (insert "Actions:\n  ")
+        (insert-text-button
+         "[Retry Rollback]"
+         'action (lambda (_btn) (lispm-watchdog-recovery-retry))
+         'follow-link t
+         'help-echo "Retry guarded rollback after fixing dirty files")
+        (insert "  ")
+        (insert-text-button
+         "[Dismiss & Restart]"
+         'action (lambda (_btn) (lispm-watchdog-recovery-dismiss))
+         'follow-link t
+         'help-echo "Dismiss recovery state and restart Emacs")
+        (insert "  ")
+        (insert-text-button
+         "[Quit Emacs]"
+         'action (lambda (_btn) (save-buffers-kill-emacs))
+         'follow-link t
+         'help-echo "Quit Emacs")
+        (insert "\n\nCommands:\n")
         (insert "  M-x lispm-watchdog-recovery-retry   - Retry rollback after fixing dirty files\n")
         (insert "  M-x lispm-watchdog-recovery-dismiss - Dismiss recovery state and restart\n")
         (insert "  C-x C-c                             - Quit Emacs\n")

@@ -431,6 +431,23 @@ Binds ROOT, PROFILE, UI-DIR, DESKTOP-DIR, UI-V1, UI-V2, DT-V1, DT-V2, COMPS."
             (should-not (featurep 'lispm-desktop-watchdog))))
       (delete-directory tmp t))))
 
+(ert-deftest lispm-desktop-watchdog-test-recovery-ui-buttons-and-panel-state ()
+  "Recovery mode renders clickable buttons and update panel reflects rollback state."
+  (lispm-desktop-watchdog-test--with-env
+    (lispm-watchdog-write-transaction
+     (plist-put (lispm-watchdog-make-transaction 30 comps) :state 'confirmed) profile)
+    (should (lispm-desktop-update-rollback-available-p))
+    (lispm-watchdog-suppress-components comps profile)
+    (should (= (length (lispm-desktop-update-suppressed-releases)) 2))
+    (save-window-excursion
+      (lispm-watchdog-enter-recovery-mode)
+      (with-current-buffer "*LispM Recovery*"
+        (let ((text (buffer-string)))
+          (should (string-match-p "\\[Retry Rollback\\]" text))
+          (should (string-match-p "\\[Dismiss & Restart\\]" text))
+          (should (string-match-p "\\[Quit Emacs\\]" text))))
+      (kill-buffer "*LispM Recovery*"))))
+
 (ert-deftest lispm-desktop-watchdog-test-update-install-rollback-and-suppression ()
   "Mid-install failure rolls back earlier components and suppresses auto-reinstall."
   (lispm-desktop-watchdog-test--with-env

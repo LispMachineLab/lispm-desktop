@@ -988,6 +988,24 @@ installed."
       (run-hooks 'lispm-desktop-update-changed-hook))
     installed))
 
+(defun lispm-desktop-update-rollback-available-p ()
+  "Return non-nil when a rollbackable Software Update transaction exists."
+  (and (lispm-watchdog-bootstrap-ready-p
+        lispm-desktop-update-required-watchdog-version)
+       (when-let* ((tx (lispm-watchdog-read-transaction)))
+         (memq (plist-get tx :state) '(confirmed pending)))))
+
+(defun lispm-desktop-update-suppressed-releases ()
+  "Return suppressed `(DIRECTORY . TARGET)' entries from previous rollbacks."
+  (lispm-watchdog-suppressed-targets))
+
+(defun lispm-desktop-update-retry-suppressed ()
+  "Clear skipped rolled-back targets and check for updates again."
+  (interactive)
+  (lispm-watchdog-clear-suppressed)
+  (run-hooks 'lispm-desktop-update-changed-hook)
+  (lispm-desktop-update-now))
+
 (defun lispm-desktop-update-rollback ()
   "Schedule a guarded rollback of the last Software Update transaction.
 Preflights all components under the installation lock before writing

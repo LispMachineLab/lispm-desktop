@@ -2588,6 +2588,41 @@ themselves, and which wait."
         (insert "\n"))
     (lispm-desktop-settings--paragraph (lispm-desktop-tr "The applications from the App Store are up to date."))))
 
+(defun lispm-desktop-settings--rollback-update ()
+  "Confirm and schedule rolling back the last Software Update."
+  (when (if (and (not noninteractive)
+                 (fboundp 'lispm-ui-popup-available-p)
+                 (lispm-ui-popup-available-p)
+                 (fboundp 'lispm-ui-alert))
+            (eq (lispm-ui-alert
+                 'caution
+                 (lispm-desktop-tr "Roll back to the previous LispM version and restart?")
+                 `((,(lispm-desktop-tr "Cancel") cancel cancel)
+                   (,(lispm-desktop-tr "Restart") rollback default)))
+                'rollback)
+          (y-or-n-p (lispm-desktop-tr "Roll back to the previous LispM version and restart?")))
+    (lispm-desktop-update-rollback)))
+
+(defun lispm-desktop-settings--update-recovery ()
+  "Insert rollback and skipped-update controls in the Software Update panel."
+  (let ((suppressed (lispm-desktop-update-suppressed-releases))
+        (rollback-p (lispm-desktop-update-rollback-available-p)))
+    (when suppressed
+      (insert "\n")
+      (lispm-desktop-settings--note
+       (lispm-desktop-tr "A previous update failed to start and was rolled back."))
+      (insert (lispm-desktop-settings--indent))
+      (lispm-desktop-settings--button
+       (lispm-desktop-tr "Retry Update") #'lispm-desktop-update-retry-suppressed
+       (lispm-desktop-tr "Clear the skipped version and check for updates again"))
+      (insert "\n"))
+    (when rollback-p
+      (insert "\n" (lispm-desktop-settings--indent))
+      (lispm-desktop-settings--button
+       (lispm-desktop-tr "Roll Back Last Update…") #'lispm-desktop-settings--rollback-update
+       (lispm-desktop-tr "Restore the previous version and restart LispM"))
+      (insert "\n"))))
+
 (defun lispm-desktop-settings--update ()
   "Insert the Software Update panel: Update Now, what it found, how it
 checks and installs by itself, and what is installed."
@@ -2597,6 +2632,7 @@ checks and installs by itself, and what is installed."
   (lispm-desktop-settings--icon-button "software-update-32" (lispm-desktop-tr "Update Now") #'lispm-desktop-update-now
                                        (lispm-desktop-tr "Check for updates now"))
   (lispm-desktop-settings--update-status)
+  (lispm-desktop-settings--update-recovery)
   (lispm-desktop-settings--heading (lispm-desktop-tr "Automatic Updates"))
   (lispm-desktop-settings--check-box
    (lispm-desktop-tr "Check for updates automatically") lispm-desktop-update-check-automatically
