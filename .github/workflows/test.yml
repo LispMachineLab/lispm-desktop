@@ -95,6 +95,7 @@ jobs:
         run: |
           emacs -Q --batch `
             --eval '(setq user-emacs-directory (file-name-as-directory (make-temp-file "lispm-desktop-test-profile-" t)) package-user-dir (expand-file-name "elpa" user-emacs-directory) package-directory-list nil package-alist nil native-comp-enable-subr-trampolines nil lispm-desktop-term-module-source (quote build))' `
+            --eval '(when (file-directory-p ".deps/lispm-ui/src") (dolist (d (directory-files ".deps/lispm-ui/src" t "\\`[^.]")) (when (file-directory-p d) (add-to-list (quote load-path) d))))' `
             -L lisp -L builtin/finder -L .deps/lispm-ui -L .deps/lispm-kernel/lisp -L .deps/lispm-browser/lisp -L .deps/lispm-agent/lisp -L .deps/lispm-auth -L builtin/stickies `
             -l test/lispm-desktop-test.el `
             --eval '(ert-run-tests-batch-and-exit "^lispm-desktop-test-\\(windows-\\|term-target\\)")'

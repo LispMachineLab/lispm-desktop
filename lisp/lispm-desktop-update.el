@@ -77,6 +77,7 @@
 (require 'lispm-desktop-store-installer)
 (require 'lispm-desktop-update-safety)
 (require 'lispm-desktop-update-clean)
+(require 'lispm-desktop-watchdog)
 (require 'lispm-ui-frp)
 (require 'lispm-exec)
 
@@ -585,9 +586,17 @@ Such a checkout is fetched down to the release before its own, see
 ;;;; Checking
 
 (defun lispm-desktop-update-updates ()
-  "Return the updates the last check found, one plist a checkout."
-  (seq-filter (lambda (result) (eq (plist-get result :state) 'update))
-              lispm-desktop-update--results))
+  "Return the updates the last check found, one plist a checkout.
+Targets suppressed by a previous automatic rollback are excluded unless
+an update was explicitly requested by the user."
+  (seq-filter
+   (lambda (result)
+     (and (eq (plist-get result :state) 'update)
+          (or lispm-desktop-update--requested
+              (not (lispm-watchdog-target-suppressed-p
+                    (plist-get result :directory)
+                    (plist-get result :to))))))
+   lispm-desktop-update--results))
 
 (defun lispm-desktop-update--record-boot-commits ()
   "Record in the background the commit each checkout held at startup."
@@ -793,59 +802,179 @@ it is left as it was, and saying so."
                      t)
             (lispm-desktop-store--git directory "merge" "--ff-only" "--quiet" "--no-autostash"
                                       "--no-overwrite-ignore" (plist-get update :to))
+            (let ((head (lispm-desktop-store--git directory "rev-parse" "HEAD"))
+                  (target (lispm-desktop-store--git
+                           directory "rev-parse" "--verify" "--end-of-options"
+                           (concat (plist-get update :to) "^{commit}"))))
+              (unless (equal head target)
+                (error "Checkout %s ended at %s instead of %s" directory head target))
+              (lispm-watchdog-invalidate-owned-elc
+               directory (list (plist-get update :from) head)))
             t))
       (error (message (lispm-desktop-tr "Software Update: %s could not be installed: %s")
                       (lispm-desktop-update-title update) (error-message-string err))
              nil))))
 
+(defun lispm-desktop-update--tx-eligible-p (updates)
+  "Return non-nil when UPDATES is a pure managed Git-checkout transaction.
+Mixed package-vc/Store updates, split migrations, and active installer
+handoffs are excluded from Phase 1 Git transactions."
+  (and (consp updates)
+       (not (lispm-desktop-update-needs-installer-p updates))
+       (seq-every-p
+        (lambda (update)
+          (and (not (plist-get update :package))
+               (not (plist-get update :split-migration))
+               (stringp (plist-get update :directory))
+               (file-directory-p (plist-get update :directory))))
+        updates)))
+
+(defconst lispm-desktop-update-required-watchdog-version 1
+  "Watchdog bootstrap protocol version required by Software Update.")
+
+(defun lispm-desktop-update--tx-component (update)
+  "Build a validated `git-branch' watchdog component spec plist from UPDATE."
+  (let* ((dir (plist-get update :directory))
+         (root (lispm-desktop-store--git dir "rev-parse" "--show-toplevel"))
+         (from (lispm-desktop-store--git
+                root "rev-parse" "--verify" "--end-of-options"
+                (concat (plist-get update :from) "^{commit}")))
+         (to (lispm-desktop-store--git
+              root "rev-parse" "--verify" "--end-of-options"
+              (concat (plist-get update :to) "^{commit}")))
+         (branch-res (lispm-watchdog--git-raw root "symbolic-ref" "-q" "HEAD"))
+         (branch (when (eql (car branch-res) 0)
+                   (string-trim (cdr branch-res)))))
+    (list :name (or (plist-get update :name) (file-name-nondirectory root))
+          :backend 'git-branch
+          :directory (file-name-as-directory (file-truename root))
+          :branch branch
+          :from from
+          :to to)))
+
+(defun lispm-desktop-update--next-tx-id ()
+  "Return the next monotonically increasing transaction ID."
+  (let ((prev (lispm-watchdog-read-transaction)))
+    (if (and prev (integerp (plist-get prev :id)))
+        (1+ (plist-get prev :id))
+      1)))
+
+(defun lispm-desktop-update--install-ordered (ordered desktops on-installed)
+  "Install ORDERED updates sequentially, calling ON-INSTALLED after each.
+Returns non-nil when every update in ORDERED succeeded."
+  (let ((total (max 1 (length ordered)))
+        (done 0)
+        (ok t))
+    (catch 'stopped
+      (dolist (update ordered)
+        (when (and (not noninteractive)
+                   (fboundp 'lispm-desktop-assistant--visible-p)
+                   (lispm-desktop-assistant--visible-p)
+                   (fboundp 'lispm-desktop-assistant-progress))
+          (with-demoted-errors "Software Update progress UI: %S"
+            (lispm-desktop-assistant-progress
+             done total
+             (format "Updating component: %s…" (lispm-desktop-update-title update)))))
+        (when (memq update desktops)
+          ;; Re-read disk, not the plan, after the dependencies have
+          ;; actually installed.  A skipped dependency cannot pass.
+          (lispm-desktop-update-check-dependencies
+           (plist-get update :directory) (plist-get update :to)))
+        (unless (lispm-desktop-update--install-checkout update)
+          (setq ok nil)
+          (throw 'stopped nil))
+        (setq done (1+ done))
+        (funcall on-installed update)))
+    ok))
+
+(defun lispm-desktop-update--install-transactional (ordered desktops updates)
+  "Install ORDERED Git checkouts under the installation transaction lock.
+When a compatible independent boot watchdog is installed, persist the
+durable `applying'/`pending' journal to disk.  Otherwise, perform
+in-process `unwind-protect' rollback without writing an unrecoverable
+journal file for legacy or custom shims."
+  (let* ((profile (lispm-watchdog-profile-directory))
+         (durable (lispm-watchdog-bootstrap-ready-p
+                   lispm-desktop-update-required-watchdog-version))
+         (tx nil)
+         (tx-armed nil)
+         (completed nil)
+         (installed nil))
+    (lispm-watchdog-with-lock profile
+      (when durable
+        (when-let* ((prev (lispm-watchdog-read-transaction profile)))
+          (when (lispm-watchdog-unresolved-state-p (plist-get prev :state))
+            (error "Unresolved update transaction #%s (%s); resolve it before updating"
+                   (plist-get prev :id) (plist-get prev :state)))))
+      (dolist (update updates)
+        (lispm-desktop-store-checkout-preflight
+         (plist-get update :directory) (plist-get update :to) (plist-get update :from)))
+      (dolist (desktop desktops)
+        (lispm-desktop-update-check-dependencies
+         (plist-get desktop :directory) (plist-get desktop :to) updates))
+      (let ((components (mapcar #'lispm-desktop-update--tx-component ordered)))
+        (when (and durable
+                   (seq-some (lambda (comp) (null (plist-get comp :branch))) components))
+          (error "Managed rollback requires all checkouts to be on a named branch"))
+        (setq tx (lispm-watchdog-make-transaction
+                  (lispm-desktop-update--next-tx-id) components))
+        (when durable
+          (lispm-watchdog-write-transaction tx profile))
+        (setq tx-armed t))
+      (unwind-protect
+          (setq completed
+                (lispm-desktop-update--install-ordered
+                 ordered desktops (lambda (update) (push update installed))))
+        (when (and tx-armed (not completed))
+          (if durable
+              (lispm-watchdog--execute-recovery
+               (lispm-watchdog--plist-put-copy tx :reason "Software Update failed mid-transaction")
+               profile)
+            (let ((comps (plist-get tx :components)))
+              (unless (lispm-watchdog--all-at-origin-p comps profile)
+                (ignore-errors (lispm-watchdog-rollback-components comps profile)))))
+          (setq installed nil)))
+      (when (and tx-armed completed)
+        (when durable
+          (lispm-watchdog-write-transaction
+           (lispm-watchdog--plist-put-copy tx :state 'pending)
+           profile))
+        (lispm-watchdog-unsuppress-components (plist-get tx :components) profile)))
+    (nreverse installed)))
+
 (defun lispm-desktop-update-install (&optional updates)
   "Install UPDATES, by default those found, at once; return those installed.
 Check all proposed checkouts and the incoming Desktop's dependencies
 before changing files.  Packages go first, other dependencies next, and
-Desktop last; any failure stops the remaining updates.  Dependencies kept
-out of UPDATES still have to meet the incoming Desktop's requirements.
-Each completed install is logged.
-Code already loaded keeps running: install as Emacs quits, or before it
-loads any of the files changed."
+Desktop last; any failure stops the remaining updates.  For pure Git
+checkout batches, persist an `applying' transaction under the
+installation lock before the first mutation, roll back all components on
+failure, and arm `pending' when a compatible bootstrap watchdog is
+installed."
   (let* ((updates (or updates (lispm-desktop-update-updates)))
          (desktops (seq-filter (lambda (update)
                                  (lispm-desktop-update--desktop-p (plist-get update :directory)))
                                updates))
          (dependencies (seq-difference updates desktops))
          (packages (seq-filter (lambda (update) (plist-get update :package)) dependencies))
+         (ordered (append packages (seq-difference dependencies packages) desktops))
          (installed nil))
     (condition-case err
-        (progn
+        (if (lispm-desktop-update--tx-eligible-p ordered)
+            (setq installed
+                  (lispm-desktop-update--install-transactional ordered desktops updates))
           (dolist (update updates)
             (lispm-desktop-store-checkout-preflight
              (plist-get update :directory) (plist-get update :to) (plist-get update :from)))
           (dolist (desktop desktops)
             (lispm-desktop-update-check-dependencies
              (plist-get desktop :directory) (plist-get desktop :to) updates))
-          (catch 'stopped
-            (let* ((ordered (append packages (seq-difference dependencies packages) desktops))
-                   (total (max 1 (length ordered)))
-                   (done 0))
-              (dolist (update ordered)
-                (when (and (not noninteractive)
-                           (fboundp 'lispm-desktop-assistant--visible-p)
-                           (lispm-desktop-assistant--visible-p)
-                           (fboundp 'lispm-desktop-assistant-progress))
-                  (with-demoted-errors "Software Update progress UI: %S"
-                    (lispm-desktop-assistant-progress
-                     done total
-                     (format "Updating component: %s…" (lispm-desktop-update-title update)))))
-                (when (memq update desktops)
-                  ;; Re-read disk, not the plan, after the dependencies have
-                  ;; actually installed.  A skipped dependency cannot pass.
-                  (lispm-desktop-update-check-dependencies
-                   (plist-get update :directory) (plist-get update :to)))
-                (unless (lispm-desktop-update--install-checkout update)
-                  (throw 'stopped nil))
-                (setq done (1+ done))
-                (push update installed)))))
-      (error (message "Software Update: %s" (error-message-string err))))
-    (setq installed (nreverse installed))
+          (lispm-desktop-update--install-ordered
+           ordered desktops (lambda (update) (push update installed)))
+          (setq installed (nreverse installed)))
+      (error (message "Software Update: %s" (error-message-string err))
+             (unless (lispm-desktop-update--tx-eligible-p ordered)
+               (setq installed (nreverse installed)))))
     (dolist (update installed)
       (push (list (current-time) (lispm-desktop-update-title update) (plist-get update :from)
                   (plist-get update :to) (plist-get update :changes))
@@ -858,6 +987,46 @@ loads any of the files changed."
       (lispm-desktop-update--save)
       (run-hooks 'lispm-desktop-update-changed-hook))
     installed))
+
+(defun lispm-desktop-update-rollback-available-p ()
+  "Return non-nil when a rollbackable Software Update transaction exists."
+  (and (lispm-watchdog-bootstrap-ready-p
+        lispm-desktop-update-required-watchdog-version)
+       (when-let* ((tx (lispm-watchdog-read-transaction)))
+         (memq (plist-get tx :state) '(confirmed pending)))))
+
+(defun lispm-desktop-update-suppressed-releases ()
+  "Return suppressed `(DIRECTORY . TARGET)' entries from previous rollbacks."
+  (lispm-watchdog-suppressed-targets))
+
+(defun lispm-desktop-update-retry-suppressed ()
+  "Clear skipped rolled-back targets and check for updates again."
+  (interactive)
+  (lispm-watchdog-clear-suppressed)
+  (run-hooks 'lispm-desktop-update-changed-hook)
+  (lispm-desktop-update-now))
+
+(defun lispm-desktop-update-rollback ()
+  "Schedule a guarded rollback of the last Software Update transaction.
+Preflights all components under the installation lock before writing
+`restoring' and restarting Emacs so the independent watchdog performs
+the rollback before Desktop code is loaded."
+  (interactive)
+  (let ((profile (lispm-watchdog-profile-directory)))
+    (unless (lispm-watchdog-bootstrap-ready-p
+             lispm-desktop-update-required-watchdog-version)
+      (user-error "Compatible boot watchdog is not installed in %s" profile))
+    (lispm-watchdog-with-lock profile
+      (let ((tx (lispm-watchdog-read-transaction profile)))
+        (unless (and tx (memq (plist-get tx :state) '(confirmed pending)))
+          (user-error "No rollbackable Software Update transaction is available"))
+        (dolist (comp (plist-get tx :components))
+          (lispm-watchdog--preflight-component comp profile))
+        (let ((scheduled (copy-sequence tx)))
+          (setq scheduled (plist-put scheduled :state 'restoring))
+          (setq scheduled (plist-put scheduled :reason "Manual rollback requested"))
+          (lispm-watchdog-write-transaction scheduled profile))))
+    (restart-emacs)))
 
 (defun lispm-desktop-update--app ()
   "Return LispM.app, when this Emacs runs in it, else nil.

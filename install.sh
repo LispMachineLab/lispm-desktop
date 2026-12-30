@@ -493,6 +493,15 @@ migrate_legacy_user_dir() {
   note "Your previous directory was left intact at $legacy as a backup."
 }
 
+# Install the independent boot watchdog into USER_DIR when present in DESKTOP.
+install_boot_watchdog() {
+  wd_src=${DESKTOP:-}/lisp/lispm-desktop-watchdog.el
+  [ -r "$wd_src" ] || return 0
+  tmp_wd=$(mktemp "$USER_DIR/.watchdog.XXXXXX")
+  cp "$wd_src" "$tmp_wd"
+  mv "$tmp_wd" "$USER_DIR/lispm-watchdog.el"
+}
+
 # Write a thin Emacs startup shim in USER_DIR pointing to sys/lispm/desktop.
 # Never overwrites a file the user edited by hand (without our managed marker).
 write_user_shim() {
@@ -503,14 +512,54 @@ write_user_shim() {
   if [ -e "$shim_file" ] && ! grep -Fq -- "$managed_marker" "$shim_file" 2>/dev/null; then
     return 0
   fi
+  shim_base=$(basename "$shim_file")
   tmp_shim=$(mktemp "$USER_DIR/.shim.XXXXXX")
-  cat >"$tmp_shim" <<EOF
-;;; $(basename "$shim_file") --- $shim_title -*- lexical-binding: t; -*-
+  if [ "$shim_base" = "early-init.el" ]; then
+    cat >"$tmp_shim" <<EOF
+;;; $shim_base --- $shim_title -*- lexical-binding: t; -*-
+$managed_marker — put your own configuration in personal.el.
+(let* ((profile (file-name-directory (or load-file-name buffer-file-name)))
+       (watchdog (expand-file-name "lispm-watchdog.el" profile)))
+  (when (file-readable-p watchdog)
+    (load watchdog nil 'nomessage)
+    (when (fboundp 'lispm-watchdog-early-init)
+      (lispm-watchdog-early-init profile)))
+  (unless (bound-and-true-p lispm-watchdog-recovery-active)
+    (condition-case err
+        (load (expand-file-name "$shim_target" profile) nil 'nomessage)
+      (error
+       (when (fboundp 'lispm-watchdog-report-startup-failure)
+         (lispm-watchdog-report-startup-failure (error-message-string err) profile))
+       (setq lispm-watchdog-recovery-active t
+             lispm-watchdog--recovery-reason (error-message-string err))))))
+EOF
+  elif [ "$shim_base" = "init.el" ]; then
+    cat >"$tmp_shim" <<EOF
+;;; $shim_base --- $shim_title -*- lexical-binding: t; -*-
+$managed_marker — put your own configuration in personal.el.
+(let ((profile (file-name-directory (or load-file-name buffer-file-name))))
+  (if (bound-and-true-p lispm-watchdog-recovery-active)
+      (when (fboundp 'lispm-watchdog-enter-recovery-mode)
+        (lispm-watchdog-enter-recovery-mode))
+    (condition-case err
+        (load (expand-file-name "$shim_target" profile) nil 'nomessage)
+      (error
+       (when (fboundp 'lispm-watchdog-report-startup-failure)
+         (lispm-watchdog-report-startup-failure (error-message-string err) profile))
+       (setq lispm-watchdog-recovery-active t
+             lispm-watchdog--recovery-reason (error-message-string err))
+       (when (fboundp 'lispm-watchdog-enter-recovery-mode)
+         (lispm-watchdog-enter-recovery-mode))))))
+EOF
+  else
+    cat >"$tmp_shim" <<EOF
+;;; $shim_base --- $shim_title -*- lexical-binding: t; -*-
 $managed_marker — put your own configuration in personal.el.
 (load (expand-file-name "$shim_target"
                         (file-name-directory (or load-file-name buffer-file-name)))
       nil 'nomessage)
 EOF
+  fi
   mv "$tmp_shim" "$shim_file"
 }
 
@@ -522,6 +571,7 @@ prepare_user_dir() {
     PENDING_SPLIT_SHIM=1
     return 0
   fi
+  install_boot_watchdog
   write_user_shim "$USER_DIR/early-init.el" "$shim_prefix/early-init.el" "LispM user profile early-init"
   write_user_shim "$USER_DIR/init.el" "$shim_prefix/init.el" "LispM user profile init"
 }
@@ -725,6 +775,8 @@ finish_desktop_update() {
   if [ -n "${PENDING_SPLIT_SHIM:-}" ]; then
     prepare_user_dir
     PENDING_SPLIT_SHIM=
+  else
+    install_boot_watchdog
   fi
 }
 
