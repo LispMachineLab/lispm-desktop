@@ -119,21 +119,23 @@ terminal, about so for a placard of text on a graphical display."
   (let ((muted (plist-get palette :muted)))
     (lispm-ui-wcag-legible (plist-get palette :chrome) muted (or (plist-get palette :dim) muted))))
 
-(cl-defun lispm-desktop-platinum-draw-window-placard (palette content &key active menu)
+(cl-defun lispm-desktop-platinum-draw-window-placard (palette content &key active menu pressed)
   "Return an SVG of a placard of a window's bottom edge showing CONTENT, in
 PALETTE: the look's placard, see `lispm-desktop-platinum-draw-placard',
 CONTENT drawn in as Emacs would show it, see
 `lispm-ui-svg-content', in the text colour.  Unless ACTIVE
 the placard lies flat and CONTENT is muted, as on an inactive window.
-MENU adds the pop-up arrow after CONTENT."
+MENU adds the pop-up arrow after CONTENT.  PRESSED inverts a Genera placard."
   (let* ((face 'lispm-desktop-platinum-placard-text)
          (pad lispm-desktop-platinum-placard-padding)
          (arrow (if menu (+ 6 (length (car lispm-desktop-platinum--popup-arrow))) 0))
          (width (+ pad (lispm-ui-text-width content face) arrow pad))
          (height lispm-desktop-platinum-placard-height)
-         (ink (if active (plist-get palette :text) (lispm-desktop-platinum-secondary-ink palette)))
-         (svg (lispm-desktop-platinum-draw-placard palette width height
-                                                   :state (unless active 'inactive)))
+         (ink (cond (pressed (plist-get palette :content))
+                    (active (plist-get palette :text))
+                    (t (lispm-desktop-platinum-secondary-ink palette))))
+         (state (cond (pressed 'pressed) ((not active) 'inactive)))
+         (svg (lispm-desktop-platinum-draw-placard palette width height :state state))
          (content (copy-sequence content)))
     ;; The face goes on the text, its height relative to the list's,
     ;; which `lispm-ui-svg-content' sizes text from.
@@ -155,7 +157,7 @@ layered under TEXT's own, so coloured counts survive.  MENU adds an arrow."
                             t placard)
     placard))
 
-(cl-defun lispm-desktop-platinum-placard (content &key active menu keymap help kind)
+(cl-defun lispm-desktop-platinum-placard (content &key active menu keymap help kind target)
   "Return CONTENT on a placard of a window's bottom edge, as a string to put
 on a mode line.  CONTENT is a string as Emacs would show it, icons
 included.  ACTIVE draws it as on the active window; MENU adds the pop-up
@@ -165,18 +167,25 @@ its `lispm-desktop-platinum-kind' property, says which placard of a
 document's it is, see `lispm-desktop-platinum-fit-placards'.  Where placards
 are not drawn, see `lispm-desktop-platinum-drawn-placards-p', it is
 CONTENT in an outlined face; a drawn one keeps CONTENT's text in its
-`lispm-ui-label' property."
-  (let ((placard
-         (if (lispm-desktop-platinum-drawn-placards-p)
-             (propertize " " 'display
-                         (lispm-desktop-platinum--placard-image
-                          (list (lispm-ui-content-key content) active menu)
-                          (lambda ()
-                            (lispm-desktop-platinum-draw-window-placard
-                             lispm-ui-current-palette content :active active :menu menu)))
-                         'lispm-ui-label (substring-no-properties content))
-           ;; A mode line reads % as a construct.
-           (lispm-desktop-platinum--text-placard (string-replace "%" "%%" content) active menu))))
+`lispm-ui-label' property.  TARGET names a pressable placard."
+  (let* ((pressed (and target (eq target (window-parameter (selected-window) 'lispm-ui-pressed))))
+         (drawn (lispm-desktop-platinum-drawn-placards-p))
+         (placard
+          (if drawn
+              (propertize " " 'display
+                          (lispm-desktop-platinum--placard-image
+                           (list (lispm-ui-content-key content) active menu pressed)
+                           (lambda ()
+                             (lispm-desktop-platinum-draw-window-placard
+                              lispm-ui-current-palette content :active active :menu menu
+                              :pressed pressed)))
+                          'lispm-ui-label (substring-no-properties content))
+            ;; A mode line reads % as a construct.
+            (lispm-desktop-platinum--text-placard (string-replace "%" "%%" content) active menu))))
+    (when target
+      (put-text-property 0 (length placard) 'lispm-desktop-platinum-target target placard))
+    (when (and pressed (not drawn))
+      (add-face-text-property 0 (length placard) '(:inverse-video t) nil placard))
     (when keymap
       (put-text-property 0 (length placard) 'keymap keymap placard))
     (when help
