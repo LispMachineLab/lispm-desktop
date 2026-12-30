@@ -108,5 +108,27 @@
             (lispm-desktop-editor-splash-click event)
             (should (equal called '(lispm-desktop-genera-run-action terminal)))))))))
 
+(ert-deftest lispm-desktop-welcome-root-reuses-canvas ()
+  "Update native input in place until the background output changes."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((image '(image :type svg :data "<svg/>" :ascent 100))
+            (lispm-desktop-genera--listener-input "Hello")
+            (lispm-desktop-genera--listener-output "Ready.")
+            (lispm-desktop-genera--listener-working-text nil))
+        (goto-char (lispm-desktop-genera-insert-canvas image 800 600 '(120 . 250) t))
+        (should (looking-back "Hello" (line-beginning-position)))
+        (should (= (plist-get (cdr image) :ascent) 100))
+        (let ((top (get-text-property 1 'display)))
+          (setq lispm-desktop-genera--listener-input "设计说明")
+          (should (lispm-desktop-genera--update-listener-row (selected-window)))
+          (should (eq (char-after) ?█))
+          (should (looking-back "设计说明" (line-beginning-position)))
+          (should (eq top (get-text-property 1 'display)))
+          (should-not (string-search "Hello" (buffer-string)))
+          (setq lispm-desktop-genera--listener-output "New reply")
+          (should-not (lispm-desktop-genera--update-listener-row (selected-window))))))))
+
 (provide 'lispm-desktop-welcome-test)
 ;;; lispm-desktop-welcome-test.el ends here

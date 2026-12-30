@@ -624,8 +624,9 @@ candidate box align with the inline `Command: █' prompt.")
               (win (get-buffer-window buf t)))
     (with-current-buffer buf
       (when (lispm-desktop-genera--listener-surface-p)
-        (force-mode-line-update)
-        (lispm-desktop--render win)))))
+        (unless (lispm-desktop-genera--update-listener-row win)
+          (force-mode-line-update)
+          (lispm-desktop--render win))))))
 
 (defun lispm-desktop-genera--sync-desktop-listener ()
   "Flush any deferred Listener drawing when the desktop comes forward."
@@ -994,7 +995,7 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
              (max 0 (- width 17)) (max 0 (- height 17)) dim))))
 
 (defun lispm-desktop-genera--welcome-herald-svg (cx logo-y size top-y fg)
-  "Render the rainbow lambda at CX and LOGO-Y, SIZE pixels above the title."
+  "Center a SIZE pixel logo at CX, LOGO-Y and a title at TOP-Y in FG."
   (concat
    (lispm-desktop-genera--lambda-svg cx logo-y size)
    (format "<text x=\"%d\" y=\"%d\" text-anchor=\"middle\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"20\" font-weight=\"bold\" font-style=\"italic\" fill=\"%s\">LispM Desktop™</text>"
@@ -1032,7 +1033,7 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
 
 (defun lispm-desktop-genera-welcome-svg (width height &optional standalone focused)
   "Return the unified LispM × GNU Emacs welcome screen SVG for WIDTH by HEIGHT.
-When STANDALONE is non-nil (as in the `*GNU Emacs*' editor buffer), return a
+When STANDALONE is non-nil, return a
 complete `<svg>...</svg>' document with interactive quick-action buttons;
 when nil (as in `lispm-desktop--background' on Genera), return the inner SVG
 elements including the bottom 2-line Mouse Documentation Line."
@@ -1059,7 +1060,7 @@ elements including the bottom 2-line Mouse Documentation Line."
                (prompt-svg nil))
     (setq lispm-desktop-genera--welcome-hits nil
           lispm-desktop-genera--welcome-cursor-xy nil)
-    ;; 1. Interactive quick-action button grid (standalone editor welcome page).
+    ;; Reserve room for the prompt below the standalone action grid.
     (when (and standalone (<= (+ cur-y 56) max-y))
       (let ((res (lispm-desktop-genera--svg-buttons
                   cx cur-y col-w (lispm-desktop-genera-welcome-actions)
@@ -1068,7 +1069,7 @@ elements including the bottom 2-line Mouse Documentation Line."
             (setq buttons-svg (car res)
                   cur-y (+ cur-y (cdr res) 18))
           (setq lispm-desktop-genera--welcome-hits nil))))
-    ;; Reserve the Listener before optional help or additional output.
+    ;; The input must remain on screen even when the reply is long.
     (let* ((max-chars (max 2 (/ (- col-w 12) 7)))
            (out-raw (or lispm-desktop-genera--listener-output "Ready."))
            (wrapped-out (lispm-desktop-genera--wrap-listener-output
@@ -1186,10 +1187,10 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
                 (propertize " " 'display (create-image file 'png nil :width size :height size
                                                        :scale 1 :ascent 100)))))))
 
-(defun lispm-desktop-genera--welcome-input (width)
-  "Return the visible tail of the command and IME composition for WIDTH."
+(defun lispm-desktop-genera--welcome-input (width &optional content-width)
+  "Fit command and IME composition to CONTENT-WIDTH centered in WIDTH."
   (pcase-let* ((`(,bg ,fg . ,_) (lispm-desktop-genera--welcome-colors))
-               (cols (max 1 (min 62 (- width 4))))
+               (cols (max 1 (min (or content-width 62) (- width 4))))
                (left (max 0 (/ (- width cols) 2)))
                (prefix (cond ((>= cols 18) (lispm-desktop-tr "Command: %s" ""))
                              ((>= cols 5) "> ") (t "")))
@@ -1684,15 +1685,65 @@ evaluation when no agent is configured."
           (and (consp disp) (consp (car disp)) (eq (caar disp) 'image))
           (and (consp disp) (consp (cadr disp)) (eq (caadr disp) 'image))))))
 
-(defun lispm-desktop-genera-insert-canvas (image width height &optional cursor-xy)
+(defun lispm-desktop-genera--canvas-strip (image x y width height)
+  "Display the rectangle of IMAGE at X, Y with WIDTH and HEIGHT."
+  (propertize " " 'display (list (list 'slice x y width height) image)
+              'pointer 'arrow 'lispm-desktop-slice-offset (cons x y)))
+
+(defun lispm-desktop-genera--insert-listener-row (image width height y)
+  "Insert IMAGE of WIDTH by HEIGHT, reserving a native input row at Y.
+Keep the double frame and hatch pattern along both sides of the row."
+  (let* ((edge 30)
+         (right (- width edge))
+         ;; Leave room below the baseline for the native font's descent.
+         (side (cons 'image (plist-put (copy-sequence (cdr image)) :ascent 'center)))
+         (row-height (max 20 (frame-char-height)))
+         (bottom (+ y row-height))
+         (columns (/ (- right edge) (frame-char-width)))
+         (break (propertize "\n" 'line-height t)))
+    (insert (propertize (lispm-desktop-genera--canvas-strip image 0 0 width y)
+                        'lispm-desktop-listener-output lispm-desktop-genera--listener-output
+                        'lispm-desktop-listener-columns columns)
+            break
+            (lispm-desktop-genera--canvas-strip side 0 y edge row-height)
+            (lispm-desktop-genera--welcome-input columns (/ 560 (frame-char-width)))
+            (propertize " " 'display `(space :align-to (,right))
+                        'lispm-desktop-listener-end t)
+            (lispm-desktop-genera--canvas-strip side right y edge row-height)
+            break
+            (lispm-desktop-genera--canvas-strip image 0 bottom width (- height bottom)))
+    (text-property-any (point-min) (point-max) 'lispm-desktop-welcome-cursor t)))
+
+(defun lispm-desktop-genera--update-listener-row (win)
+  "Update just the command in WIN when the existing canvas is still valid."
+  (when-let* ((columns (get-text-property (point-min) 'lispm-desktop-listener-columns))
+              ((equal lispm-desktop-genera--listener-output
+                      (get-text-property (point-min) 'lispm-desktop-listener-output)))
+              (end (text-property-any (point-min) (point-max) 'lispm-desktop-listener-end t)))
+    (let ((inhibit-read-only t))
+      (goto-char end)
+      ;; The left edge occupies exactly one character before the prompt.
+      (delete-region (1+ (line-beginning-position)) end)
+      (insert (lispm-desktop-genera--welcome-input columns (/ 560 (frame-char-width))))
+      (goto-char (text-property-any (point-min) (point-max) 'lispm-desktop-welcome-cursor t))
+      (set-window-point win (point))
+      t)))
+
+(defun lispm-desktop-genera-insert-canvas (image width height &optional cursor-xy native)
   "Insert full-window SVG IMAGE of WIDTH by HEIGHT into the current buffer.
-When CURSOR-XY is `(CX . CY)' inside `(0..WIDTH, 0..HEIGHT)', split IMAGE
+If NATIVE, reserve a command row on the desktop when possible.
+Otherwise, when CURSOR-XY is `(CX . CY)' inside the canvas, split IMAGE
 into three slices of the same IMAGE spec — top (`0..CY'), bottom-left
 \(`0..CX'), and bottom-right (`CX..WIDTH') — and return the buffer position
 of the bottom-right slice (`4').  Placing window point on that slice sets
 Emacs's `win->phys_cursor' to `(CX, CY)', so macOS `firstRectForCharacterRange:'
 positions the IME candidate window directly under `Command: █'."
   (pcase cursor-xy
+    ((and `(,_ . ,cy)
+          (guard (and native (integerp width) (integerp height)
+                      (integerp cy) (> cy 0) (>= width 160)
+                      (< (+ cy (max 20 (frame-char-height))) height))))
+     (lispm-desktop-genera--insert-listener-row image width height cy))
     ((and `(,cx . ,cy)
           (guard (and (integerp width) (integerp height)
                       (integerp cx) (integerp cy)

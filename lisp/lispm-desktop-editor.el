@@ -871,7 +871,8 @@ listed an application's windows."
 
 ;;;; Setup
 
-(declare-function lispm-desktop-genera--welcome-input "lispm-desktop-genera" (width))
+(declare-function lispm-desktop-genera--welcome-input "lispm-desktop-genera"
+                  (width &optional content-width))
 (declare-function lispm-desktop-genera--welcome-logo "lispm-desktop-genera" (win))
 (declare-function lispm-desktop-genera-welcome-text "lispm-desktop-genera"
                   (width height &optional focused logo))
@@ -1128,7 +1129,13 @@ listed an application's windows."
         (delete-region (line-beginning-position) (line-end-position))
         (insert (lispm-desktop-genera--welcome-input width)))
       (setq lispm-desktop-editor--splash-state state)
-      (goto-char (text-property-any (point-min) (point-max) 'lispm-desktop-welcome-cursor t))
+      ;; In a very short split, scroll the newly focused button into view.
+      (goto-char (or (and lispm-desktop-editor--splash-focused
+                          (text-property-any (point-min) (point-max)
+                                             'lispm-desktop-welcome-action
+                                             lispm-desktop-editor--splash-focused))
+                     (text-property-any (point-min) (point-max)
+                                        'lispm-desktop-welcome-cursor t)))
       (when (eq (window-buffer win) (current-buffer))
         (when reflow
           (set-window-start win (point-min) t)
