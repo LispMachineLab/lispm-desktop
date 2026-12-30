@@ -67,7 +67,7 @@
 (declare-function lispm-finder--same-target-p "lispm-finder-render" (position))
 (declare-function lispm-finder--path-items "lispm-finder" (window))
 (declare-function lispm-finder--popup-xy "lispm-finder" (target))
-(declare-function lispm-finder--go "lispm-finder" (directory &optional record select))
+(declare-function lispm-finder--go "lispm-finder" (directory &optional record select selection))
 (declare-function lispm-finder--child-path "lispm-finder" (name directory))
 (declare-function lispm-finder-real-p "lispm-finder" ())
 (declare-function lispm-finder-new-folder "lispm-finder" (name))

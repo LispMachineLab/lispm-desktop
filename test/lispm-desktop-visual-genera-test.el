@@ -14,6 +14,26 @@
 (require 'lispm-desktop-term)
 (require 'lispm-ui-tokens)
 
+(ert-deftest lispm-desktop-visual-genera-finder-system-submenu ()
+  "Finder keeps active file actions first and groups system commands."
+  (save-window-excursion
+    (with-temp-buffer
+      (set-window-buffer (selected-window) (current-buffer))
+      (lispm-finder-mode)
+      (let ((lispm-desktop-look 'genera)
+            (system '((:label "Bury" :action ignore)
+                      (:label "Restart" :action ignore))))
+        (cl-letf (((symbol-function 'lispm-desktop-genera-system-items)
+                   (lambda (&optional _) system)))
+          (let ((menu (lispm-desktop-popup-augment-items
+                       '((:label "Open" :action ignore)
+                         (:label "Rename" :action ignore :enabled nil))
+                       (selected-window))))
+            (should (= (length menu) 3))
+            (should (equal (plist-get (car menu) :label) "Open"))
+            (should (eq (cadr menu) 'separator))
+            (should (equal (plist-get (nth 2 menu) :submenu) system))))))))
+
 (ert-deftest lispm-desktop-visual-genera-terminal-contrast ()
   "Keep ANSI ink readable on paper, black and inverse video."
   (let ((custom-enabled-themes '(genera))

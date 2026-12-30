@@ -107,7 +107,7 @@ directory on disk, (NAME ICON APP) for a folder of
 `lispm-finder-folders'.")
 
 (defvar-local lispm-finder--selected nil
-  "Name of the selected item, or nil.")
+  "Name of the primary selected item, or nil.")
 
 (defvar-local lispm-finder--selected-app nil
   "Key of the application the selected item is, or nil.
@@ -182,6 +182,12 @@ Must return a cleanup function of no arguments.  When nil,
   "Function called with (ICON NAME) to drag an item to the Trash.
 Returns non-nil when dropped on the Trash.")
 
+(defvar lispm-finder-drag-function nil
+  "Host function called with (ICON LABEL EVENT HOVER) to track a press.
+Call HOVER with a buffer position in the source window, or nil elsewhere.
+Return its folder name at release, `trash', `cancel', `miss', or
+`miss-no-trash' on a desktop without a Trash icon.  Return nil on a click.")
+
 (defvar lispm-finder-trash-changed-function nil
   "Function called with no arguments after moving a file to the system Trash.")
 
@@ -227,23 +233,25 @@ Returns non-nil when dropped on the Trash.")
 (defvar lispm-finder-extra-target-properties nil
   "Additional text property symbols set on header and footer press targets.")
 
+(defvar lispm-finder--pointer-selection-p nil
+  "Non-nil when a pointer gesture must preserve the viewport.")
+
 (defvar lispm-finder-item-map)
 
 (cl-pushnew 'lispm-finder-target lispm-ui-target-properties)
 
 (require 'lispm-finder-items "model/lispm-finder-items")
+(require 'lispm-finder-selection "interaction/lispm-finder-selection")
 
 ;;;; Drawing
 
 (defvar-keymap lispm-finder-item-map
   :doc "Keymap of an item: a press selects it, a double click opens it."
-  "<down-mouse-1>" #'lispm-finder-mouse-select
-  "<mouse-1>" #'ignore
-  "<double-down-mouse-1>" #'ignore
-  "<double-mouse-1>" #'lispm-finder-mouse-open
-  "<drag-mouse-1>" #'ignore
   "<down-mouse-3>" #'lispm-finder-context-menu
   "<mouse-3>" #'ignore)
+
+(lispm-finder--bind-selection lispm-finder-item-map)
+(keymap-set lispm-finder-item-map "<double-mouse-1>" #'lispm-finder-mouse-open)
 
 (require 'lispm-finder-render)
 
@@ -301,8 +309,9 @@ Its value is `(DIRECTORY ITEMS SELECTED)'."
   "Call `lispm-finder-render-function' or `lispm-finder--render' with ARGS."
   (apply (or lispm-finder-render-function #'lispm-finder--render) args))
 
-(defun lispm-finder--go (directory &optional record select)
-  "Show DIRECTORY, with SELECT selected; RECORD keeps the folder left in history."
+(defun lispm-finder--go (directory &optional record select selection)
+  "Show DIRECTORY with SELECT focused, recording history when RECORD is set.
+On refresh retain surviving items from SELECTION."
   (lispm-finder--in
     (let* ((target-dir (if (lispm-finder--folder directory)
                            directory
@@ -314,9 +323,8 @@ Its value is `(DIRECTORY ITEMS SELECTED)'."
         (setq lispm-finder--forward nil))
       (setq lispm-finder--directory target-dir
             lispm-finder--items items
-            lispm-finder--selected valid-select
-            lispm-finder--selected-app (lispm-finder--app valid-select)
             lispm-finder--rendered-key nil)
+      (lispm-finder--restore-selection valid-select selection)
       (when (hash-table-p lispm-finder--icon-names)
         (clrhash lispm-finder--icon-names))
       (when (stringp lispm-finder--directory)
@@ -356,7 +364,7 @@ Its value is `(DIRECTORY ITEMS SELECTED)'."
   (lispm-finder--in
     (let ((app lispm-finder--selected-app)
           (sel lispm-finder--selected))
-      (lispm-finder--go lispm-finder--directory nil sel)
+      (lispm-finder--go lispm-finder--directory nil sel lispm-finder--selection)
       (when (and app (not lispm-finder--selected-app))
         (setq lispm-finder--selected-app app)
         (lispm-finder--read-again)
@@ -389,10 +397,20 @@ Its value is `(DIRECTORY ITEMS SELECTED)'."
           (t
            (browse-url-of-file expanded)))))
 
+(defun lispm-finder-multiple-p ()
+  "Return non-nil when Finder has more than one item selected."
+  (lispm-finder--in (and (cdr (lispm-finder--selection-names)) t)))
+
+(defun lispm-finder--require-single ()
+  "Refuse operations that would silently use just one of several items."
+  (when (lispm-finder-multiple-p)
+    (user-error "%s" (lispm-finder-tr "Select a single item to open"))))
+
 (defun lispm-finder-open-external ()
   "Open the selected disk item in the system's default application."
   (interactive)
   (let ((target (lispm-finder--in
+                  (lispm-finder--require-single)
                   (unless (and (lispm-finder-real-p) lispm-finder--selected)
                     (user-error "%s" (lispm-finder-tr "Select an item first")))
                   (lispm-finder--child-path lispm-finder--selected lispm-finder--directory))))
@@ -408,6 +426,7 @@ With prefix argument EXTERNAL, open a disk item in the system's default app."
           (ext-path nil)
           (edit-path nil))
       (lispm-finder--in
+        (lispm-finder--require-single)
         (when-let* ((name lispm-finder--selected))
           (if (lispm-finder--folder lispm-finder--directory)
               (setq action (nth 2 (assoc name (lispm-finder--folder-items lispm-finder--directory))))
@@ -428,20 +447,8 @@ With prefix argument EXTERNAL, open a disk item in the system's default app."
     (user-error (lispm-finder-tr "Nothing can be made or renamed in “%s”")
                 (lispm-finder--in (lispm-finder--title lispm-finder--directory)))))
 
-(defun lispm-finder--validate-item-name (name)
-  "Validate that NAME is a single file or folder name within the current directory."
-  (let ((trimmed (and (stringp name) (string-trim name))))
-    (when (or (null trimmed)
-              (string-empty-p trimmed)
-              (member trimmed '("." ".."))
-              (string-match-p "[/\\]" trimmed))
-      (user-error (lispm-finder-tr "Invalid name: “%s”") (or name "")))
-    trimmed))
+(require 'lispm-finder-names "model/lispm-finder-names")
 
-(defvar lispm-ui-intercepting nil)
-(defvar lispm-ui--intercepting nil)
-(defvar lispm-ui-form-select-initial)
-(declare-function lispm-ui-form-prompt "lispm-ui-form-dress" (prompt &rest args))
 (declare-function lispm-ui-choose-file-in-minibuffer "lispm-ui-ask" (title file directory predicate))
 (declare-function lispm-ui-choose-remember "lispm-ui-file-dialog" (file))
 
@@ -453,36 +460,12 @@ buffer or buffer name, returns nil if that buffer is not live."
     (when (buffer-live-p buf)
       (buffer-local-value 'lispm-finder--directory buf))))
 
-(defun lispm-finder--read-string (prompt &optional initial)
-  "Read a string with PROMPT and INITIAL input, using a modal form in GUI Finder."
-  (if (and (not noninteractive)
-           (fboundp 'lispm-ui-form-prompt)
-           (lispm-ui-popup-available-p)
-           (or lispm-finder--choosing (lispm-ui-gui-action-p)))
-      (lispm-ui-form-prompt prompt :initial initial)
-    (let ((lispm-ui-intercepting nil)
-          (lispm-ui--intercepting nil))
-      (read-string prompt initial))))
-
 (defun lispm-finder-new-folder (name)
-  "Make a folder called NAME in the folder shown, and select it."
-  (interactive
-   ;; Older UI versions ignore the binding and still accept the prompt.
-   (let ((buf (lispm-finder--buffer))
-         (lispm-ui-form-select-initial t))
-     (with-current-buffer buf
-       (lispm-finder--real-only)
-       (list (lispm-finder--read-string
-              (lispm-finder-tr "Name of the new folder: ")
-              (lispm-finder-tr "untitled folder"))))))
-  (lispm-finder--real-only)
-  (let ((clean (lispm-finder--validate-item-name name)))
-    (lispm-finder--in
-      (let ((path (lispm-finder--child-path clean lispm-finder--directory)))
-        (when (file-exists-p path)
-          (user-error (lispm-finder-tr "There is already an item called “%s” here") clean))
-        (make-directory path)
-        (lispm-finder--go lispm-finder--directory nil clean)))))
+  "Make a folder called NAME and select it, prompting when NAME is nil."
+  (interactive (list nil))
+  (lispm-finder--in
+    (lispm-finder--real-only)
+    (lispm-finder--set-item-name name)))
 
 (defun lispm-finder--trash-action (name)
   "Return the function throwing the item NAME of the folder shown away, or nil."
@@ -548,120 +531,71 @@ buffer or buffer name, returns nil if that buffer is not live."
                        `((,(lispm-finder-tr "OK") ok default))
                        (error-message-string err))))))
 
+(defun lispm-finder--trash-many (names)
+  "Move disk entries in NAMES to the Trash, stopping on the first error."
+  (let* ((dir lispm-finder--directory)
+         (paths (mapcar (lambda (name) (lispm-finder--child-path name dir)) names))
+         (chosen (lispm-finder--name-set names))
+         (selection (seq-find (lambda (item) (not (gethash (car item) chosen)))
+                              lispm-finder--items))
+         (sources (lispm-finder--drop-source-ids names dir))
+         (pending paths))
+    (unless (and (stringp dir)
+                 (if sources
+                     (seq-every-p #'cdr sources)
+                   (and (= (length names) (length (lispm-finder--in-display-order names)))
+                        (seq-every-p #'file-attributes paths))))
+      (user-error "%s" (lispm-finder-tr "The selection has changed")))
+    (unwind-protect
+        (condition-case err
+            (while pending
+              ;; A prior Trash operation can run handlers or wait for input.
+              ;; Do not discard a replacement at the next local path.
+              (when (and sources
+                         (not (equal (cdar sources) (lispm-finder--drop-id (car pending)))))
+                (user-error "%s" (lispm-finder-tr "The selection has changed")))
+              (move-file-to-trash (car pending))
+              (setq pending (cdr pending)
+                    sources (cdr sources)))
+          (file-error
+           (lispm-ui-alert
+            'stop (lispm-finder-tr "“%s” could not be thrown away."
+                                   (file-name-nondirectory (car pending)))
+            `((,(lispm-finder-tr "OK") ok default))
+            (error-message-string err))))
+      (lispm-finder--go dir nil (if pending (file-name-nondirectory (car pending))
+                                  (car selection)))
+      (when (and lispm-finder-trash-changed-function (not (eq pending paths)))
+        (funcall lispm-finder-trash-changed-function)))))
+
 (defun lispm-finder-move-to-trash ()
-  "Throw the selected item away."
+  "Move all selected items to the Trash."
   (interactive)
   (lispm-finder--in
-    (when-let* ((name lispm-finder--selected))
-      (lispm-finder--throw-away
-       name (or (lispm-finder--trash-action name)
-                (user-error (lispm-finder-tr "“%s” cannot be thrown away") name))))))
+    (let ((names (lispm-finder--selection-names)))
+      (cond
+       ((cdr names) (lispm-finder--trash-many names))
+       (names
+        (let ((name (car names)))
+          (lispm-finder--throw-away
+           name (or (lispm-finder--trash-action name)
+                    (user-error (lispm-finder-tr "“%s” cannot be thrown away") name)))))))))
 
 (defun lispm-finder-rename (name)
-  "Rename the selected item to NAME."
-  (interactive
-   (let ((buf (lispm-finder--buffer)))
-     (with-current-buffer buf
-       (lispm-finder--real-only)
-       (list (lispm-finder--read-string
-              (lispm-finder-tr "Rename to: ")
-              (lispm-finder--in lispm-finder--selected))))))
-  (lispm-finder--real-only)
-  (let ((clean (lispm-finder--validate-item-name name)))
-    (lispm-finder--in
-      (when lispm-finder--selected
-        (rename-file (lispm-finder--child-path lispm-finder--selected lispm-finder--directory)
-                     (lispm-finder--child-path clean lispm-finder--directory))
-        (lispm-finder--go lispm-finder--directory nil clean)))))
-
-;;;; Selecting
-
-(defun lispm-finder--select (name)
-  "Select the item NAME, or none when NAME is nil, and redraw."
+  "Rename the single selected item to NAME, prompting when NAME is nil."
+  (interactive (list nil))
   (lispm-finder--in
-    (unless (equal name lispm-finder--selected)
-      (setq lispm-finder--selected name
-            lispm-finder--selected-app (lispm-finder--app name))
-      (lispm-finder--sync-state-signal)
-      (lispm-finder--call-render))))
+    (lispm-finder--real-only)
+    (lispm-finder--set-item-name name (lispm-finder--rename-target))))
 
-(defun lispm-finder--step (step)
-  "Select the item STEP places from the selected one."
-  (lispm-finder--in
-    (let* ((names (mapcar #'car lispm-finder--items))
-           (index (seq-position names lispm-finder--selected)))
-      (when names
-        (lispm-finder--select
-         (nth (max 0 (min (1- (length names)) (if index (+ index step) 0))) names))))))
+;;;; Pointer gestures
 
-(defun lispm-finder-select-right () "Select the next item." (interactive) (lispm-finder--step 1))
-(defun lispm-finder-select-left () "Select the item before." (interactive) (lispm-finder--step -1))
-(defun lispm-finder-select-down ()
-  "Select the item below."
-  (interactive)
-  (lispm-finder--step (lispm-finder--in lispm-finder--columns)))
-(defun lispm-finder-select-up ()
-  "Select the item above."
-  (interactive)
-  (lispm-finder--step (- (lispm-finder--in lispm-finder--columns))))
-
-(defun lispm-finder-type-select ()
-  "Select the first item whose name begins with the letters just typed."
-  (interactive)
-  (lispm-finder--in
-    (let* ((next (lispm-ui-frp-type-select-step lispm-finder--typed last-command-event 1.0))
-           (text (car next)))
-      (setq lispm-finder--typed next)
-      (when-let* ((item (seq-find (lambda (item) (string-prefix-p text (car item) t))
-                                  lispm-finder--items)))
-        (lispm-finder--select (car item))))))
-
-(defun lispm-finder--item-at (event)
-  "Return the name of the item mouse EVENT is over, or nil."
-  (let ((position (event-start event)))
-    (when-let* ((point (posn-point position))
-                (buf (window-buffer (posn-window position))))
-      (or (get-text-property point 'lispm-finder-item buf)
-          (seq-some (lambda (prop) (get-text-property point prop buf))
-                    lispm-finder-extra-item-properties)))))
-
-(defun lispm-finder-mouse-select (event)
-  "Select the item pressed by EVENT."
-  (interactive "e")
-  (select-window (posn-window (event-start event)))
-  (let ((name (lispm-finder--item-at event)))
-    (lispm-finder--select name)
-    (when (and name
-               (not lispm-finder--choosing)
-               (eq (car-safe event) 'down-mouse-1))
-      (lispm-finder--drag name))))
+(require 'lispm-finder-drop "interaction/lispm-finder-drop")
 
 (defun lispm-finder--drag (name)
-  "Drag the item NAME out of the window while the mouse button is held."
-  (when-let* ((lispm-finder-drag-to-trash-function)
-              (action (lispm-finder--trash-action name))
-              (icon (lispm-finder--in
-                      (lispm-finder--icon-name lispm-finder--directory
-                                               (assoc name lispm-finder--items))))
-              ((funcall lispm-finder-drag-to-trash-function icon name)))
-    (lispm-finder--throw-away name action)))
-
-(defun lispm-finder-mouse-open (event)
-  "Open the item double-clicked by EVENT."
-  (interactive "e")
-  (lispm-finder-mouse-select event)
-  (if lispm-finder--choosing
-      (lispm-finder-choose-open-or-confirm t)
-    (lispm-finder-open)))
-
-(defun lispm-finder-deselect (&optional event)
-  "Select nothing: a click between the items."
-  (interactive (list last-nonmenu-event))
-  (when-let* (((mouse-event-p event))
-              (win (posn-window (event-start event)))
-              ((window-live-p win)))
-    (select-window win))
-  (lispm-finder--select nil))
+  "Drag the selection from NAME, returning nil for a plain click."
+  (lispm-finder--in
+    (lispm-finder--drag-selection name)))
 
 (defun lispm-finder--popup-xy (target)
   "Return (X . Y) in frame pixels for TARGET (an event or buffer position)."
@@ -674,32 +608,52 @@ buffer or buffer name, returns nil if that buffer is not live."
       (cons (+ (car edges) (car xy))
             (+ (cadr edges) (cdr xy))))))
 
+(defvar lispm-ui-menu-outside-context-function)
+
 (defun lispm-finder-context-menu (event)
-  "Pop up the menu of the item right-clicked by EVENT, or of the folder."
+  "Pop up the menu of the item right-clicked by EVENT, or of the folder.
+A secondary press elsewhere in the grid closes the old menu before
+selecting the new target.  Never recurse or requeue a stale click."
   (interactive "e")
-  (lispm-finder-mouse-select event)
-  (lispm-finder--menu (lispm-finder--popup-xy event)))
+  (let* ((window (posn-window (event-start event)))
+         (buffer (window-buffer window))
+         (next event))
+    (while (and next (window-live-p window) (eq (window-buffer window) buffer))
+      (let* ((press next)
+             (last-input-event press)
+             (lispm-ui-menu-outside-context-function
+              (lambda (down)
+                (let ((pos (event-start down)))
+                  (when (and (eq (posn-window pos) window)
+                             (null (posn-area pos))
+                             (integerp (posn-point pos)))
+                    (setq next down))))))
+        (setq next nil)
+        (lispm-finder-mouse-select press)
+        (lispm-finder--menu (lispm-finder--popup-xy press))))))
 
 (defun lispm-finder--item-position (name &optional label)
   "Return where the item NAME is drawn in the window's buffer: its icon, or
 with LABEL its name under it; nil where it is not."
-  (let ((position (point-min))
-        (found nil))
-    (while (and position (< position (point-max)) (or label (not found)))
-      (when (equal (or (get-text-property position 'lispm-finder-item)
-                       (seq-some (lambda (prop) (get-text-property position prop))
-                                 lispm-finder-extra-item-properties))
-                   name)
-        (setq found position))
-      (let ((next (next-single-property-change position 'lispm-finder-item)))
-        (dolist (prop lispm-finder-extra-item-properties)
-          (when-let* ((p (next-single-property-change position prop)))
-            (setq next (if next (min next p) p))))
-        (setq position next)))
-    found))
+  (or (lispm-finder--grid-position name label)
+      (let ((position (point-min))
+            (found nil))
+        (while (and position (< position (point-max)) (or label (not found)))
+          (when (equal (or (get-text-property position 'lispm-finder-item)
+                           (seq-some (lambda (prop) (get-text-property position prop))
+                                     lispm-finder-extra-item-properties))
+                       name)
+            (setq found position))
+          (let ((next (next-single-property-change position 'lispm-finder-item)))
+            (dolist (prop lispm-finder-extra-item-properties)
+              (when-let* ((p (next-single-property-change position prop)))
+                (setq next (if next (min next p) p))))
+            (setq position next)))
+        found)))
 
 (defun lispm-finder--keyboard-menu ()
   "Pop up the menu of the item selected, under its name, or of the folder."
+  (interactive)
   (lispm-finder--in
     (let* ((label (and lispm-finder--selected
                        (lispm-finder--item-position lispm-finder--selected t)))
@@ -709,34 +663,61 @@ with LABEL its name under it; nil where it is not."
            (cons (car xy) (+ (cdr xy) (cdr (posn-object-width-height posn))))
          xy)))))
 
-(defun lispm-finder--menu (xy)
-  "Pop up the menu of the item selected, or of the folder, at XY of the frame."
-  (let* ((selected (lispm-finder--in lispm-finder--selected))
-         (real (lispm-finder-real-p))
-         (file (and selected real t))
+(defun lispm-finder--copy-paths ()
+  "Copy literal child paths of the selection, one per line."
+  (when (and (stringp lispm-finder--directory) lispm-finder--selected)
+    (kill-new (mapconcat (lambda (name)
+                           (lispm-finder--child-path name lispm-finder--directory))
+                         (lispm-finder--selection-names) "\n"))))
+
+(defun lispm-finder--menu-items (names)
+  "Build commands for selected NAMES in this buffer."
+  (let* ((selected (car names))
+         (real (stringp lispm-finder--directory))
+         (single (null (cdr names)))
+         (file (and selected real single))
          (items
-          `((:label ,(lispm-finder-tr "Open") :action lispm-finder-open :enabled ,(and selected t))
+          `((:label ,(lispm-finder-tr "Open") :action lispm-finder-open :key "RET"
+                   :enabled ,(and selected single))
             (:label ,(lispm-finder-tr "Open with System")
                     :action lispm-finder-open-external :key "M-O" :enabled ,file)
             separator
             (:label ,(lispm-finder-tr "New Folder…") :action lispm-finder-new-folder :enabled ,real)
-            (:label ,(lispm-finder-tr "Rename…") :action lispm-finder-rename :enabled ,file)
+            (:label ,(lispm-finder-tr "Rename…") :action lispm-finder-rename :key "F2" :enabled ,file)
             ,@(when lispm-finder-make-alias-function
                 `((:label ,(lispm-finder-tr "Make Alias on Desktop")
                           :action lispm-finder-make-alias :key "M-m"
                           :enabled ,(lispm-finder-alias-p))))
             (:label ,(lispm-finder-trash-label) :action lispm-finder-move-to-trash :key "M-DEL"
                     :enabled ,(lispm-finder-trash-p))
-            (:label ,(lispm-finder-tr "Copy Path") :enabled ,file
-                    :action ,(lambda ()
-                               (lispm-finder--in
-                                 (kill-new (expand-file-name lispm-finder--selected
-                                                             lispm-finder--directory))))))))
-    (lispm-ui-menu
-     (if lispm-finder-menu-augment-function
-         (funcall lispm-finder-menu-augment-function items (selected-window))
-       items)
-     (car xy) (cdr xy))))
+            (:label ,(lispm-finder-tr "Copy Path") :enabled ,(and selected real t)
+                    :action lispm-finder--copy-paths))))
+    (if lispm-finder-menu-augment-function
+        (funcall lispm-finder-menu-augment-function items (selected-window))
+      items)))
+
+(defun lispm-finder--menu (xy)
+  "Pop up the current selection's menu at XY, checking its target on dispatch."
+  (let* ((buffer (lispm-finder--buffer))
+         (directory (buffer-local-value 'lispm-finder--directory buffer))
+         (names (with-current-buffer buffer (lispm-finder--selection-names)))
+         (items (with-current-buffer buffer (lispm-finder--menu-items names)))
+         (ids (with-current-buffer buffer
+                (lispm-finder--drop-source-ids names directory))))
+    ;; The menu may run timers, change focus or outlive its Finder window.
+    ;; Guard augmented commands as well as the built-in ones.
+    (if (not (lispm-ui-popup-available-p))
+        (lispm-ui-menu items (car xy) (cdr xy))
+      (let ((choice (lispm-ui-menu-choose items (car xy) (cdr xy))))
+        (when choice
+          (unless (and (buffer-live-p buffer)
+                       (eq (window-buffer (selected-window)) buffer)
+                       (with-current-buffer buffer
+                         (and (equal directory lispm-finder--directory)
+                              (equal names (lispm-finder--selection-names))
+                              (equal ids (lispm-finder--drop-source-ids names directory)))))
+            (user-error "%s" (lispm-finder-tr "The selection has changed")))
+          (with-current-buffer buffer (lispm-ui-menu-run choice)))))))
 
 (defun lispm-finder--graphic-binding (command)
   "Return a conditional key binding running COMMAND only on a graphic display."
@@ -745,16 +726,20 @@ with LABEL its name under it; nil where it is not."
 (defvar-keymap lispm-finder-mode-map
   :doc "Keymap of the Finder window."
   :parent (make-sparse-keymap)
-  "<down-mouse-1>" #'lispm-finder-deselect
-  "<mouse-1>" #'ignore
-  "<double-mouse-1>" #'ignore
-  "<drag-mouse-1>" #'ignore
   "<down-mouse-3>" #'lispm-finder-context-menu
   "<mouse-3>" #'ignore
   "<right>" #'lispm-finder-select-right
   "<left>" #'lispm-finder-select-left
   "<down>" #'lispm-finder-select-down
   "<up>" #'lispm-finder-select-up
+  "S-<right>" #'lispm-finder-extend
+  "S-<left>" #'lispm-finder-extend
+  "S-<down>" #'lispm-finder-extend
+  "S-<up>" #'lispm-finder-extend
+  "C-a" #'lispm-finder-select-all
+  "M-a" #'lispm-finder-select-all
+  "s-a" #'lispm-finder-select-all
+  "<f2>" #'lispm-finder-rename
   "C-f" #'lispm-finder-select-right
   "C-b" #'lispm-finder-select-left
   "C-n" #'lispm-finder-select-down
@@ -777,9 +762,13 @@ with LABEL its name under it; nil where it is not."
   "M-<backspace>" #'lispm-finder-move-to-trash
   "M-r" #'lispm-finder-refresh
   "M-w" #'lispm-finder-close
+  "<menu>" #'lispm-finder--keyboard-menu
+  "S-<f10>" #'lispm-finder--keyboard-menu
   "<escape>" #'lispm-finder-deselect
   "C-g" #'lispm-finder-deselect
   "<remap> <self-insert-command>" #'lispm-finder-type-select)
+
+(lispm-finder--bind-selection lispm-finder-mode-map)
 
 (defvar evil-emacs-state-cursor)
 (defvar evil-normal-state-cursor)

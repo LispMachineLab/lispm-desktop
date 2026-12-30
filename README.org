@@ -159,8 +159,13 @@ Optional, used when present:
   Desktop, =M-m=), and leaves from its own (=M-DEL=) or onto the Trash.
 - *A guide* that tours the desktop at the first start, Apple Guide style, with coach marks and
   Show Me (=C-c ?= brings it back).
-- *Finder windows*: folders as large icons, with back, forward, up, rename and Move to Trash;
-  an item dragged onto the desktop's Trash is thrown away.
+- *Finder windows* show folders as large icons. Shift-click or Shift-arrow extends a
+  selection. Command-, Meta- or Control-click toggles files. Drag from blank space to
+  select a group. F2 renames one item, selecting the stem and leaving the
+  extension intact. Copy Path copies one path per line. Drag selected items
+  into a writable local folder on the same volume or onto the desktop Trash.
+  A name conflict stops the move. Escape cancels dragging. =M-DEL= moves the
+  selection to Trash even on desktops without a Trash icon.
 - *Applications*, one in front at a time: the desktop, the editor, the browser and whatever the
   App Store installed, each filling the menu bar with its menus beside the rainbow λ.  One
   installed is uninstalled from its right-click menu, in the App Store or the Applications

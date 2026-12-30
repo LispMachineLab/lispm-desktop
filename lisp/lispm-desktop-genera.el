@@ -583,9 +583,16 @@ and the 2-line inverse-video black Mouse Documentation Line."
          (active (lispm-desktop-genera--active-items items))
          (system (lispm-desktop-genera-system-items window)))
     (lispm-desktop-genera--active-items
-     (if active
-         (append active (cons 'separator system))
-       system))))
+     (cond
+      ((and (with-current-buffer (window-buffer window)
+              (derived-mode-p 'lispm-finder-mode))
+            system)
+       (append active
+               (list 'separator
+                     (list :label (lispm-desktop-tr "LispM System Menu")
+                           :submenu system))))
+      (active (append active (cons 'separator system)))
+      (t system)))))
 
 (defun lispm-desktop-genera-mouse-system-menu (event)
   "Pop up LispM's System Menu where EVENT clicked."
