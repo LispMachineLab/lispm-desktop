@@ -1686,6 +1686,8 @@ Rust 的包管理器 Cargo 会在安装器中
   ("following lispm-kernel default" . "跟随 lispm-kernel 默认值")
   ("Follow lispm-kernel Default" . "跟随 lispm-kernel 默认值")
   ("Stop overriding lispm-kernel-experimental-plan" . "取消覆盖 lispm-kernel-experimental-plan")
+  ("Embedded Prolog queries" . "嵌入式 Prolog 查询")
+  ("Enable relational Org-mode queries via the embedded Prolog engine (experimental, off by default)." . "启用基于嵌入式 Prolog 引擎的 Org-mode 关系查询（实验性，默认关闭）。")
   ("LispM rolled back the previous update." . "LispM 已自动回退上一次更新。")
   ("A previous update failed to start and was rolled back." . "上一次更新启动失败，已自动回退。")
   ("Retry Update" . "重试更新")

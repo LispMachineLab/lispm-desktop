@@ -1686,6 +1686,8 @@ Rust のパッケージマネージャ Cargo が
   ("following lispm-kernel default" . "lispm-kernel の既定値に従う")
   ("Follow lispm-kernel Default" . "lispm-kernel の既定値に従う")
   ("Stop overriding lispm-kernel-experimental-plan" . "lispm-kernel-experimental-plan の上書きを解除する")
+  ("Embedded Prolog queries" . "組み込み Prolog クエリ")
+  ("Enable relational Org-mode queries via the embedded Prolog engine (experimental, off by default)." . "組み込み Prolog エンジンによる Org-mode の関係クエリを有効にします（実験的、既定ではオフ）。")
   ("LispM rolled back the previous update." . "LispM は前回のアップデートをロールバックしました。")
   ("A previous update failed to start and was rolled back." . "前回のアップデートは起動に失敗したためロールバックされました。")
   ("Retry Update" . "アップデートを再試行")
