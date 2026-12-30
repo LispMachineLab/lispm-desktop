@@ -621,15 +621,55 @@ candidate box align with the inline `Command: █' prompt.")
        (fboundp 'lispm-bar-ready-p)
        (ignore-errors (lispm-bar-ready-p))))
 
-(defun lispm-desktop-genera--refresh-listener ()
-  "Re-render `Dynamic Lisp Listener 1' (`*Desktop*' and `*GNU Emacs*') immediately."
-  (when-let* ((buf (get-buffer lispm-desktop-buffer-name)))
+(defvar lispm-desktop-genera--input-timer nil
+  "The single pending redraw for a burst of Listener input.")
+
+(defvar lispm-desktop-genera--mirror-timer nil
+  "Idle update of the desktop behind a busy editor.")
+
+(defun lispm-desktop-genera--draw-desktop-listener ()
+  "Synchronize the desktop once after a burst or on activation."
+  (when (timerp lispm-desktop-genera--mirror-timer)
+    (cancel-timer lispm-desktop-genera--mirror-timer)
+    (setq lispm-desktop-genera--mirror-timer nil))
+  (when-let* ((buf (get-buffer lispm-desktop-buffer-name))
+              (win (get-buffer-window buf t)))
     (with-current-buffer buf
-      (force-mode-line-update)
-      (when (get-buffer-window buf t)
-        (lispm-desktop--render))))
+      (when (lispm-desktop-genera--listener-surface-p)
+        (force-mode-line-update)
+        (lispm-desktop--render win)))))
+
+(defun lispm-desktop-genera--sync-desktop-listener ()
+  "Flush any deferred Listener drawing when the desktop comes forward."
+  (when lispm-desktop-genera--mirror-timer
+    (lispm-desktop-genera--draw-desktop-listener)))
+
+(add-hook 'lispm-desktop-activate-hook #'lispm-desktop-genera--sync-desktop-listener)
+
+(defun lispm-desktop-genera--refresh-listener ()
+  "Update the foreground Listener now, deferring the desktop behind it."
+  (when (timerp lispm-desktop-genera--input-timer)
+    (cancel-timer lispm-desktop-genera--input-timer)
+    (setq lispm-desktop-genera--input-timer nil))
+  (let ((desktop (get-buffer lispm-desktop-buffer-name)))
+    (when (and desktop (get-buffer-window desktop t))
+      (if (eq (window-buffer (selected-window)) desktop)
+          (lispm-desktop-genera--draw-desktop-listener)
+        ;; Input methods and programmatic edits need not reset Emacs idle time.
+        (when (timerp lispm-desktop-genera--mirror-timer)
+          (cancel-timer lispm-desktop-genera--mirror-timer))
+        (setq lispm-desktop-genera--mirror-timer
+              (run-at-time 0.4 nil #'lispm-desktop-genera--draw-desktop-listener)))))
   (when (fboundp 'lispm-desktop-editor--render-splash)
-    (lispm-desktop-editor--render-splash nil t)))
+    (lispm-desktop-editor--render-splash)))
+
+(defun lispm-desktop-genera--request-input-refresh ()
+  "Coalesce queued keystrokes and IME updates into one redraw."
+  (if (input-pending-p)
+      (unless lispm-desktop-genera--input-timer
+        (setq lispm-desktop-genera--input-timer
+              (run-at-time 0 nil #'lispm-desktop-genera--refresh-listener)))
+    (lispm-desktop-genera--refresh-listener)))
 
 (defun lispm-desktop-genera--format-ai-output ()
   "Format the active `lispm-system-agent' turn for `Dynamic Lisp Listener 1'."
@@ -1232,97 +1272,90 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
       (push (funcall center (string-join (nreverse cur-row) " ")) rows))
     (nreverse rows)))
 
-(defun lispm-desktop-genera--welcome-prompt-lines (width center title-face body-face)
-  "Format the Listener output and `Command: █' prompt lines for WIDTH."
-  (let* ((out-raw (or lispm-desktop-genera--listener-output "Ready."))
-         (in-str (concat (or lispm-desktop-genera--listener-input "")
-                         (or lispm-desktop-genera--listener-working-text "")))
-         (out-lines (lispm-desktop-genera--wrap-lines out-raw (min 76 (- width 6)))))
-    (if (and (= (length out-lines) 1) (not (string-search "\n" out-raw)))
-        (list (funcall center
-                       (if (string-empty-p in-str)
-                           (format "%s  Command: █  (%s)"
-                                   (car out-lines)
-                                   (if (lispm-desktop-genera-agent-ready-p)
-                                       "Type a command, Lisp form, or ask LispM"
-                                     "Type a command or Lisp form, RET to run"))
-                         (format "%s  Command: %s█" (car out-lines) in-str))
-                       title-face))
-      (append (mapcar (lambda (ol) (funcall center ol body-face))
-                      (seq-take out-lines 8))
-              (list (funcall center (format "Command: %s█" in-str) title-face))))))
+(defun lispm-desktop-genera--welcome-logo (win)
+  "Return a centered, three-line lambda image when WIN supports it."
+  (let ((file (expand-file-name "icons/lispm-lambda.png" lispm-desktop-directory)))
+    (when (and (display-images-p (window-frame win))
+               (image-type-available-p 'png) (file-readable-p file))
+      (let* ((size (* 3 (frame-char-height (window-frame win))))
+             (offset (max 0 (/ (- (window-body-width win t) size) 2))))
+        (concat (propertize " " 'display `(space :width (,offset)))
+                (propertize " " 'display (create-image file 'png nil :width size :height size
+                                                       :scale 1 :ascent 100)))))))
 
-(defun lispm-desktop-genera-welcome-text (width height &optional focused)
-  "Return the unified LispM Desktop welcome page rendered as text for TUI
-and Focus Mode windows of WIDTH columns by HEIGHT lines."
+(defun lispm-desktop-genera--welcome-input (width)
+  "Return the visible tail of the command and IME composition for WIDTH."
+  (pcase-let* ((`(,bg ,fg . ,_) (lispm-desktop-genera--welcome-colors))
+               (cols (max 1 (min 72 (- width 4))))
+               (left (max 0 (/ (- width cols) 2)))
+               (prefix (cond ((>= cols 18) "Command: ") ((>= cols 5) "> ") (t "")))
+               (room (- cols (length prefix) 1))
+               (input (concat lispm-desktop-genera--listener-input
+                              (propertize (or lispm-desktop-genera--listener-working-text "")
+                                          'face 'underline)))
+               (text (replace-regexp-in-string "[\t\r\n]" " " input))
+               (size (string-width text))
+               (tail (cond ((<= size room) text)
+                           ((< room 2) "")
+                           (t (concat "…" (truncate-string-to-width
+                                           text size (1+ (- size room)))))))
+               (line (concat prefix tail
+                             (propertize "█" 'lispm-desktop-welcome-cursor t))))
+    (add-face-text-property 0 (length line)
+                            `(:foreground ,fg :background ,bg :weight bold) t line)
+    (concat (make-string left ?\s)
+            (propertize line 'lispm-desktop-welcome-action 'command))))
+
+(defun lispm-desktop-genera--welcome-output (width rows)
+  "Return up to ROWS of Listener output fitted to WIDTH."
+  (let* ((raw (or lispm-desktop-genera--listener-output ""))
+         (lines (lispm-desktop-genera--wrap-lines raw width)))
+    (cond ((<= rows 0) nil)
+          ((<= (length lines) rows) lines)
+          (lispm-desktop-genera--listener-ai-active (last lines rows))
+          (t (append (seq-take lines (1- rows))
+                     (list (concat (truncate-string-to-width
+                                    (nth (1- rows) lines) (1- width)) "…")))))))
+
+(defun lispm-desktop-genera-welcome-text (width height &optional focused logo)
+  "Lay out FOCUSED actions and native Listener text in WIDTH by HEIGHT.
+LOGO, when supplied, replaces the text logo on graphical displays."
   (pcase-let* ((`(,bg ,fg ,dim ,chrome) (lispm-desktop-genera--welcome-colors))
-               (width (max 36 (min width 160)))
-               (height (max 12 height))
-               (large (and (>= width 64) (>= height 26)))
-               (host (or (system-name) "LISPM-HOST"))
-               (root-dir (abbreviate-file-name (or lispm-desktop-directory default-directory)))
-               (title-face `(:foreground ,fg :background ,bg :weight bold))
-               (body-face `(:foreground ,fg :background ,bg))
-               (dim-face `(:foreground ,dim :background ,bg))
+               (cols (max 1 (min 72 (- width 4))))
+               (body `(:foreground ,fg :background ,bg))
+               (title `(:foreground ,fg :background ,bg :weight bold))
+               (sub `(:foreground ,dim :background ,bg))
                (center (lambda (str &optional face)
-                         (let* ((s (if face (propertize str 'face face) str))
-                                (s-trimmed (if (> (string-width s) (- width 2))
-                                               (truncate-string-to-width s (- width 2))
-                                             s))
-                                (pad (max 0 (/ (- width (string-width s-trimmed)) 2))))
-                           (concat (propertize (make-string pad ?\s) 'face body-face)
-                                   s-trimmed))))
-               (rule (funcall center (make-string (min (- width 6) 68) ?─) dim-face))
-               (logos (mapcar (lambda (line) (funcall center line))
-                              (lispm-desktop-genera--lambda-text-lines large bg)))
-               (actions (lispm-desktop-genera-welcome-actions))
-               (btn-rows (lispm-desktop-genera--welcome-button-rows
-                          actions width focused bg fg chrome center))
-               (lines nil))
+                         (let ((line (truncate-string-to-width str cols)))
+                           (concat (make-string (max 0 (/ (- width (string-width line)) 2)) ?\s)
+                                   (if face (propertize line 'face face) line)))))
+               (buttons (lispm-desktop-genera--welcome-button-rows
+                         (lispm-desktop-genera-welcome-actions)
+                         (+ cols 2) focused bg fg chrome center))
+               (space (- height (length buttons)))
+               (header (when (>= space 5)
+                         (list (funcall center "LispM Desktop™" title) "")))
+               (brand (when (and (>= cols 16) (>= space 13))
+                        (if logo (list logo "")
+                          (mapcar center (lispm-desktop-genera--lambda-text-lines nil bg)))))
+               (label (when (and (>= cols 24) (>= space 7))
+                        (list (funcall center "Dynamic Lisp Listener 1" sub) "")))
+               (before (append brand header label))
+               (after (append (when (>= space 3) '("")) buttons))
+               (room (- height (length before) (length after) 2 (if brand 2 0)))
+               (out (lispm-desktop-genera--welcome-output cols (min 8 room)))
+               (left (make-string (max 0 (/ (- width cols) 2)) ?\s))
+               (rows (append before (list (lispm-desktop-genera--welcome-input width))
+                             (mapcar (lambda (s)
+                                       (concat left (propertize
+                                                     (truncate-string-to-width s cols)
+                                                     'face body)))
+                                     out)
+                             after)))
     (setq lispm-desktop-genera--welcome-hits nil
           lispm-desktop-genera--welcome-cursor-xy nil)
-    (dolist (l logos) (push l lines))
-    (push "" lines)
-    (push (funcall center "LispM Desktop™" title-face) lines)
-    (push (funcall center
-                   (format "This machine is %s, a LispM Workstation running on GNU Emacs %s (%s)."
-                           host emacs-version system-configuration)
-                   body-face)
-          lines)
-    (when (>= height 18)
-      (push (funcall center (format "LispM Desktop Environment — Loaded from %s" root-dir) dim-face) lines)
-      (push (funcall center "Multi-agent Lisp workstation with Dynamic Windows, Focus Mode, Editor and Control Panels." dim-face) lines))
-    (push "" lines)
-    (dolist (r btn-rows) (push r lines))
-    (when (>= height 28)
-      (push "" lines)
-      (push rule lines)
-      (dolist (row `(("LispM Desktop" "Dynamic Windows, Who-Line and workstation chrome")
-                     ("LispM Agent  " "Multi-agent sessions, characters, diaries and tools")
-                     ("LispM UI     " "Command menus, dialogs, forms and file chooser")
-                     ("LispM Browser" "Integrated web browser and documentation viewer")
-                     ("LispM Auth   " "Session lock, encrypted credentials and sandbox")
-                     ("GNU Emacs    " ,(format "Emacs %s native Elisp runtime and Lisp Listener" emacs-version))))
-        (push (funcall center (format "%-15s  %s" (car row) (cadr row)) dim-face) lines)))
-    (when (>= height 22)
-      (push rule lines)
-      (dolist (krow '(("RET"     "LispM Command Processor"  "C-c T"   "Focus Mode (Agent & Listener)")
-                      ("C-x C-f" "Open or Create File"      "C-c a l" "Create LispM Agent")
-                      ("C-x p p" "Switch Project Workspace" "C-c ?"   "LispM Desktop Guide")))
-        (push (funcall center
-                       (format "%-8s %-26s  %-8s %-28s"
-                               (nth 0 krow) (nth 1 krow) (nth 2 krow) (nth 3 krow))
-                       body-face)
-              lines))
-      (push rule lines))
-    (when (>= height 24)
-      (push "" lines)
-      (dolist (pline (lispm-desktop-genera--welcome-prompt-lines width center title-face body-face))
-        (push pline lines)))
-    (setq lines (nreverse lines))
-    (let ((pad-top (max 1 (/ (- height (length lines)) 2))))
-      (concat (make-string pad-top ?\n)
-              (string-join lines "\n")))))
+    (concat (make-string (max 0 (/ (- height (length rows) (if brand 2 0)) 3)) ?\n)
+            (string-join rows "\n"))))
 
 (cl-defmethod lispm-desktop--background (width height &context (lispm-desktop-look (lispm-desktop-genera-look genera))
                                                &optional picture)
@@ -1827,9 +1860,7 @@ or call ORIG-FN with ARGS on regular text buffers."
         (setq ns-working-text nil)
         (when lispm-desktop-genera--listener-working-text
           (setq lispm-desktop-genera--listener-working-text nil)
-          (if (input-pending-p)
-              (run-at-time 0 nil #'lispm-desktop-genera--refresh-listener)
-            (lispm-desktop-genera--refresh-listener))))
+          (lispm-desktop-genera--request-input-refresh)))
     (apply orig-fn args)))
 
 (when (fboundp 'ns-put-working-text)
@@ -1852,9 +1883,7 @@ or answer an inline AI approval prompt with `y' or `n' when input is empty."
             (concat lispm-desktop-genera--listener-input
                     (char-to-string last-command-event))
             lispm-desktop-genera--listener-history-index nil)
-      (if (input-pending-p)
-          (run-at-time 0 nil #'lispm-desktop-genera--refresh-listener)
-        (lispm-desktop-genera--refresh-listener)))))
+      (lispm-desktop-genera--request-input-refresh))))
 
 (defun lispm-desktop-genera-listener-backspace ()
   "Delete the last character from `Command: █' on `Dynamic Lisp Listener 1'."

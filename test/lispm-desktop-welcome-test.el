@@ -39,5 +39,48 @@
             (should (<= 0 x (+ x width) w))
             (should (<= 0 y (+ y height) h))))))))
 
+(ert-deftest lispm-desktop-welcome-native-edit ()
+  "Keep the native cursor and preedit visible without rebuilding the page."
+  (with-temp-buffer
+    (lispm-desktop-editor-splash-mode)
+    (let ((lispm-desktop-genera--listener-input "")
+          (lispm-desktop-genera--listener-working-text nil)
+          (layout '(34 16)))
+      (lispm-desktop-editor--draw-welcome (selected-window) layout '("") t)
+      (cl-letf (((symbol-function 'lispm-desktop-genera-welcome-text)
+                 (lambda (&rest _) (ert-fail "Unexpected full redraw"))))
+        (setq lispm-desktop-genera--listener-input (make-string 90 ?文)
+              lispm-desktop-genera--listener-working-text "ni")
+        (lispm-desktop-editor--draw-welcome
+         (selected-window) layout (cons lispm-desktop-genera--listener-input "ni") nil)
+        (should (eq (char-after) ?█))
+        (should (looking-back "文ni" (line-beginning-position)))
+        (should (< (current-column) 34))
+        (should (text-property-any (point-min) (point-max)
+                                   'lispm-desktop-welcome-action 'terminal))))))
+
+(ert-deftest lispm-desktop-welcome-burst ()
+  "Queue one redraw for twelve pending keys and flush it on the next edit."
+  (let ((lispm-desktop-genera--input-timer nil)
+        (lispm-desktop-genera--listener-input "")
+        (lispm-desktop-genera--listener-history-index nil)
+        (lispm-desktop-genera--listener-working-text nil)
+        (lispm-desktop-buffer-name " *test-background*")
+        (last-command-event ?x)
+        (scheduled 0)
+        (draws 0))
+    (cl-letf (((symbol-function 'run-at-time)
+               (lambda (&rest _) (cl-incf scheduled) (timer-create)))
+              ((symbol-function 'lispm-desktop-editor--render-splash)
+               (lambda (&rest _) (cl-incf draws))))
+      (cl-letf (((symbol-function 'input-pending-p) #'always))
+        (dotimes (_ 12) (lispm-desktop-genera-listener-self-insert)))
+      (should (= scheduled 1))
+      (should (zerop draws))
+      (should (equal lispm-desktop-genera--listener-input (make-string 12 ?x)))
+      (lispm-desktop-genera--refresh-listener)
+      (should (= draws 1))
+      (should-not lispm-desktop-genera--input-timer))))
+
 (provide 'lispm-desktop-welcome-test)
 ;;; lispm-desktop-welcome-test.el ends here

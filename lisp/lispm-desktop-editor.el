@@ -861,10 +861,10 @@ listed an application's windows."
 
 ;;;; Setup
 
-(declare-function lispm-desktop-genera-welcome-svg "lispm-desktop-genera"
-                  (width height &optional standalone focused))
+(declare-function lispm-desktop-genera--welcome-input "lispm-desktop-genera" (width))
+(declare-function lispm-desktop-genera--welcome-logo "lispm-desktop-genera" (win))
 (declare-function lispm-desktop-genera-welcome-text "lispm-desktop-genera"
-                  (width height &optional focused))
+                  (width height &optional focused logo))
 (declare-function lispm-desktop-genera-welcome-actions "lispm-desktop-genera" ())
 (declare-function lispm-desktop-genera--welcome-colors "lispm-desktop-genera" ())
 (declare-function lispm-desktop-genera-command "lispm-desktop-genera" (input))
@@ -879,10 +879,7 @@ listed an application's windows."
 (declare-function lispm-desktop-genera-listener-history-next "lispm-desktop-genera" ())
 (declare-function lispm-desktop-genera-mouse-system-menu "lispm-desktop-genera" (event))
 (declare-function lispm-desktop-genera-system-menu "lispm-desktop-genera" (&optional x y window))
-(declare-function lispm-desktop-genera-insert-canvas "lispm-desktop-genera"
-                  (image width height &optional cursor-xy))
 (declare-function lispm-desktop-agent-lispm-new "lispm-desktop-lispm" (&optional role))
-(declare-function lispm-desktop-shell-toggle "lispm-desktop-shells" ())
 (declare-function lispm-desktop-guide "lispm-desktop-guide" ())
 (declare-function lispm-terminal-quit "lispm-terminal" ())
 (defvar lispm-desktop-genera--welcome-hits)
@@ -897,9 +894,6 @@ listed an application's windows."
 (defconst lispm-desktop-editor-splash-buffer-name "*GNU Emacs*"
   "Name of the buffer of the unified LispM × GNU Emacs welcome screen.")
 
-(defvar-local lispm-desktop-editor--splash-image nil
-  "Last SVG image drawn in the welcome screen buffer.")
-
 (defvar-local lispm-desktop-editor--splash-focused nil
   "Key of the focused quick-action button on the welcome screen, or nil.")
 
@@ -907,7 +901,7 @@ listed an application's windows."
   "Face remapping cookies coloring the welcome screen buffer.")
 
 (defvar-local lispm-desktop-editor--splash-state nil
-  "Last rendered state (WIDTH HEIGHT FOCUSED LOOK THEME GRAPHIC-P) of splash.")
+  "Last welcome page layout and input, including IME preedit.")
 
 (defun lispm-desktop-editor--splash-run-action (key)
   "Run the welcome page quick-action command associated with KEY."
@@ -1141,58 +1135,55 @@ listed an application's windows."
               (list (face-remap-add-relative 'default :background bg)
                     (face-remap-add-relative 'fringe :background bg)))))))
 
+(defun lispm-desktop-editor--draw-welcome (win layout input force)
+  "Show LAYOUT and INPUT in WIN, rebuilding the page on FORCE or reflow."
+  (let* ((inhibit-read-only t)
+         (width (car layout))
+         (height (cadr layout))
+         (state (cons layout input))
+         (reflow (or force (not (equal layout (car lispm-desktop-editor--splash-state)))
+                     (zerop (buffer-size)))))
+    (when (or reflow (not (equal state lispm-desktop-editor--splash-state)))
+      (if reflow
+          (progn
+            (erase-buffer)
+            (insert (lispm-desktop-genera-welcome-text
+                     width height lispm-desktop-editor--splash-focused
+                     (lispm-desktop-genera--welcome-logo win))))
+        ;; Leave the logo, button properties and multi-line output untouched.
+        (goto-char (text-property-any (point-min) (point-max)
+                                      'lispm-desktop-welcome-cursor t))
+        (delete-region (line-beginning-position) (line-end-position))
+        (insert (lispm-desktop-genera--welcome-input width)))
+      (setq lispm-desktop-editor--splash-state state)
+      (goto-char (text-property-any (point-min) (point-max) 'lispm-desktop-welcome-cursor t))
+      (when (eq (window-buffer win) (current-buffer))
+        (when reflow
+          (set-window-start win (point-min) t)
+          (set-window-hscroll win 0))
+        (set-window-point win (point))))))
+
 (defun lispm-desktop-editor--render-splash (&optional window force)
-  "Render the unified LispM × GNU Emacs welcome page in `*GNU Emacs*'."
+  "Fit the native welcome page to WINDOW, optionally forcing a full reflow."
   (when-let* ((buffer (get-buffer lispm-desktop-editor-splash-buffer-name))
-              ((fboundp 'lispm-desktop-genera-welcome-svg)))
-    (let* ((win (or (and (window-live-p window)
-                         (eq (window-buffer window) buffer)
-                         window)
-                    (get-buffer-window buffer t)
-                    (selected-window)))
-           (graphic (and (display-images-p (and (window-live-p win) (window-frame win)))
-                         (image-type-available-p 'svg)))
-           (width (if graphic
-                      (max 1 (window-body-width win t))
-                    (max 40 (if (window-live-p win) (window-body-width win) 80))))
-           (height (if graphic
-                       (max 1 (1- (window-body-height win t)))
-                     (max 14 (if (window-live-p win) (window-body-height win) 24)))))
+              ((fboundp 'lispm-desktop-genera-welcome-text)))
+    (let ((win (or (and (window-live-p window)
+                        (eq (window-buffer window) buffer)
+                        window)
+                   (get-buffer-window buffer t)
+                   (selected-window))))
       (with-current-buffer buffer
-        (let ((state (list width height lispm-desktop-editor--splash-focused
-                           lispm-desktop-look lispm-desktop-theme graphic
-                           (bound-and-true-p lispm-terminal-mode)
-                           (bound-and-true-p lispm-desktop-genera--listener-input)
-                           (bound-and-true-p lispm-desktop-genera--listener-working-text)
-                           (bound-and-true-p lispm-desktop-genera--listener-output))))
-          (when (or force (not (equal state lispm-desktop-editor--splash-state)))
-            (setq lispm-desktop-editor--splash-state state)
-            (let ((inhibit-read-only t)
-                  (cursor-pt nil))
-              (setq-local lispm-desktop-genera--welcome-cursor-xy nil)
-              (erase-buffer)
-              (if graphic
-                  (let* ((svg (lispm-desktop-genera-welcome-svg
-                               width height t lispm-desktop-editor--splash-focused))
-                         (image (create-image svg 'svg t :scale 1 :ascent 100)))
-                    (setq cursor-pt
-                          (if (fboundp 'lispm-desktop-genera-insert-canvas)
-                              (lispm-desktop-genera-insert-canvas
-                               image width height
-                               (bound-and-true-p lispm-desktop-genera--welcome-cursor-xy))
-                            (insert (propertize " " 'display image 'pointer 'arrow))
-                            (point-min)))
-                    (when (and lispm-desktop-editor--splash-image (window-live-p win))
-                      (image-flush lispm-desktop-editor--splash-image (window-frame win)))
-                    (setq lispm-desktop-editor--splash-image image))
-                (insert (lispm-desktop-genera-welcome-text
-                         width height lispm-desktop-editor--splash-focused)))
-              (let ((pt (or cursor-pt (point-min))))
-                (goto-char pt)
-                (when (and (window-live-p win) (eq (window-buffer win) buffer))
-                  (set-window-start win (point-min) t)
-                  (set-window-point win pt)
-                  (set-window-hscroll win 0))))))))))
+        (when (derived-mode-p 'lispm-desktop-editor-splash-mode)
+          (lispm-desktop-editor--draw-welcome
+           win (list (window-body-width win) (window-body-height win)
+                     lispm-desktop-editor--splash-focused
+                     lispm-desktop-look lispm-desktop-theme
+                     (display-images-p (window-frame win))
+                     (bound-and-true-p lispm-terminal-mode)
+                     lispm-desktop-genera--listener-output)
+           (cons lispm-desktop-genera--listener-input
+                 lispm-desktop-genera--listener-working-text)
+           force))))))
 
 (defun lispm-desktop-editor--refresh-splash (&rest _)
   "Re-render the welcome screen when the look, theme or language changes."
