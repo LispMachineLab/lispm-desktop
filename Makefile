@@ -8,6 +8,7 @@ LISPM_AGENT ?= ../lispm-agent/lisp
 # forms, translates words, and manages files: a checkout beside this one by
 # default, as lispm-desktop-deps.el looks for it.
 LISPM_UI ?= ../lispm-ui
+LISPM_UI_LOAD = -L $(LISPM_UI) $(foreach dir,$(wildcard $(LISPM_UI)/src/*),-L $(dir))
 # lispm-stickies, whose notes the desktop shows: bundled under builtin/stickies.
 LISPM_STICKIES ?= builtin/stickies
 # lispm-auth, whose store the desktop opens at the first start: under
@@ -34,7 +35,7 @@ BENCH_OUTPUT ?= docs/frp-csp-benchmark.json
 test:
 	$(EMACS) -Q --batch $(TEST_PROFILE) --eval '(setq native-comp-enable-subr-trampolines nil)' \
 	  --eval "(setq lispm-desktop-term-module-source 'build)" \
-	  -L lisp $(FINDER_LOAD) -L $(LISPM_UI) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) $(STICKIES) -l test/lispm-desktop-test.el \
+	  -L lisp $(FINDER_LOAD) $(LISPM_UI_LOAD) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) $(STICKIES) -l test/lispm-desktop-test.el \
 	  -l test/lispm-desktop-installer-screen-test.el \
 	  -l test/lispm-desktop-deps-refresh-test.el \
 	  -l test/lispm-desktop-store-defaults-test.el \
@@ -57,13 +58,13 @@ test:
 # no longer gives; the tests fail on either.
 i18n:
 	$(EMACS) -Q --batch $(TEST_PROFILE) --eval '(setq native-comp-enable-subr-trampolines nil)' \
-	  -L lisp -L $(LISPM_UI) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -l test/lispm-desktop-test.el \
+	  -L lisp $(LISPM_UI_LOAD) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -l test/lispm-desktop-test.el \
 	  -f lispm-desktop-test-report-catalogs
 
 # A check: the .elc files are removed again, as they would shadow the
 # sources of a checkout Emacs loads from.
 compile:
-	$(EMACS) -Q --batch --eval '(package-initialize)' --eval '(setq byte-compile-error-on-warn t)' -L lisp $(FINDER_LOAD) -L $(LISPM_UI) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) \
+	$(EMACS) -Q --batch --eval '(package-initialize)' --eval '(setq byte-compile-error-on-warn t)' -L lisp $(FINDER_LOAD) $(LISPM_UI_LOAD) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) \
 	  -f batch-byte-compile lisp/*.el $(FINDER_SOURCES) bench/*.el; \
 	status=$$?; rm -f lisp/*.elc $(FINDER_ELCS) bench/*.elc $(LISPM_UI)/*.elc $(LISPM_BROWSER)/*.elc $(LISPM_AGENT)/*.elc; exit $$status
 
