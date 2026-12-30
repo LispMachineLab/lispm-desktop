@@ -1718,4 +1718,6 @@ Rust 的套件管理器 Cargo 會在安裝程式中
   ("Clear the skipped version and check for updates again" . "清除已跳過的版本並重新檢查更新")
   ("Roll Back Last Update…" . "回退上次更新…")
   ("Restore the previous version and restart LispM" . "恢復至上一版本並重新啟動 LispM")
-  ("Roll back to the previous LispM version and restart?" . "要回退至上一個 LispM 版本並重新啟動嗎？")))
+  ("Roll back to the previous LispM version and restart?" . "要回退至上一個 LispM 版本並重新啟動嗎？")
+  ("Receive beta updates" . "接收測試版更新")
+  ("pre-releases before stable" . "先於穩定版接收測試版")))

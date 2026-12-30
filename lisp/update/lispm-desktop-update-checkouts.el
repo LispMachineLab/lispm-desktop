@@ -21,8 +21,10 @@
 (defvar lispm-desktop-setup--in-progress)
 (defvar lispm-desktop-update-check-automatically)
 (defvar lispm-desktop-update-schedule)
+(defvar lispm-desktop-update-channel)
 (defvar lispm-desktop-update-projects)
 (defvar lispm-desktop-update-release-regexp)
+(defvar lispm-desktop-update-beta-regexp)
 (defvar lispm-desktop-update--checking)
 (defvar lispm-desktop-update--waiting)
 (defvar lispm-desktop-update--checked)
@@ -169,15 +171,25 @@ with them instead, git running in the background, and return nil."
               projects)
              nil))))
 
-(defun lispm-desktop-update--release-version (tag)
-  "Return the version TAG releases, as \"0.2.0\" for v0.2.0, or nil when
-TAG is no release, see `lispm-desktop-update-release-regexp'."
-  (and tag (string-match lispm-desktop-update-release-regexp tag)
-       (match-string 1 tag)))
+(defun lispm-desktop-update--release-version (tag &optional channel)
+  "Return the version TAG releases for CHANNEL, as \"0.2.0\" (or
+\"0.2.0-beta.1\" on `beta'), or nil when TAG is no release."
+  (let* ((ch (or channel
+                 (and (boundp 'lispm-desktop-update-channel)
+                      lispm-desktop-update-channel)
+                 'stable))
+         (re (if (eq ch 'beta)
+                 lispm-desktop-update-beta-regexp
+               lispm-desktop-update-release-regexp)))
+    (and tag (string-match re tag) (match-string 1 tag))))
 
 (defconst lispm-desktop-update--describe
-  '("describe" "--tags" "--long" "--match" "v[0-9]*" "--exclude" "*-*")
+  '("describe" "--tags" "--long" "--match" "v[0-9]*.[0-9]*.[0-9]*")
   "How git describes a checkout's commit by its latest release.")
+
+(defun lispm-desktop-update--describe-args (&optional _channel)
+  "Return git describe arguments recognizing installed stable and beta tags."
+  lispm-desktop-update--describe)
 
 (defconst lispm-desktop-update--last-commit '("log" "-1" "--format=%h, %cs")
   "How git tells a checkout's commit and its date.")
@@ -185,15 +197,17 @@ TAG is no release, see `lispm-desktop-update-release-regexp'."
 (defun lispm-desktop-update--described (described)
   "Return what a checkout holds, as `lispm-desktop-update-version' tells
 it, from DESCRIBED, what git describe said of it; nil when it said
-nothing of a release."
+nothing of a supported release."
   (when (and described
              (string-match "\\`\\(v.+\\)-\\([0-9]+\\)-g\\([0-9a-f]+\\)\\'" described))
-    (let ((tag (match-string 1 described))
-          (since (string-to-number (match-string 2 described)))
-          (commit (match-string 3 described)))
-      (if (zerop since)
-          (lispm-desktop-update--release-version tag)
-        (format "%s+%d, %s" (lispm-desktop-update--release-version tag) since commit)))))
+    (let* ((tag (match-string 1 described))
+           (since (string-to-number (match-string 2 described)))
+           (commit (match-string 3 described))
+           (ver (lispm-desktop-update--release-version tag 'beta)))
+      (when ver
+        (if (zerop since)
+            ver
+          (format "%s+%d, %s" ver since commit))))))
 
 (defun lispm-desktop-update-version (directory &optional callback)
   "Return what the checkout DIRECTORY holds, or nil: its release, as
@@ -201,17 +215,18 @@ nothing of a release."
 as \"0.2.0+3, 626d068\"; before the first release, the commit and its
 date, as \"626d068, 2026-10-20\".  With CALLBACK, call it with that
 instead, git running in the background."
-  (if (not callback)
-      (or (lispm-desktop-update--described
-           (apply #'lispm-desktop-update--git directory lispm-desktop-update--describe))
-          (apply #'lispm-desktop-update--git directory lispm-desktop-update--last-commit))
-    (lispm-desktop-update--git-async
-     directory lispm-desktop-update--describe
-     (lambda (described _errors)
-       (if-let* ((version (lispm-desktop-update--described described)))
-           (funcall callback version)
-         (lispm-desktop-update--git-async directory lispm-desktop-update--last-commit
-                                          (lambda (commit _errors) (funcall callback commit))))))))
+  (let ((describe (lispm-desktop-update--describe-args)))
+    (if (not callback)
+        (or (lispm-desktop-update--described
+             (apply #'lispm-desktop-update--git directory describe))
+            (apply #'lispm-desktop-update--git directory lispm-desktop-update--last-commit))
+      (lispm-desktop-update--git-async
+       directory describe
+       (lambda (described _errors)
+         (if-let* ((version (lispm-desktop-update--described described)))
+             (funcall callback version)
+           (lispm-desktop-update--git-async directory lispm-desktop-update--last-commit
+                                            (lambda (commit _errors) (funcall callback commit)))))))))
 
 (defun lispm-desktop-update--changes (log)
   "Return the changes LOG tells of, the newest first; LOG is what
@@ -241,6 +256,24 @@ as \"LispM Desktop 0.3.0\"."
   (string-join (delq nil (list (plist-get update :name)
                                (lispm-desktop-update--release-version (plist-get update :release))))
                " "))
+
+(defvar lispm-desktop-update--check-generation 0
+  "Monotonic generation counter invalidating superseded in-flight checks.")
+
+(defun lispm-desktop-update-set-channel (channel)
+  "Switch `lispm-desktop-update-channel' to CHANNEL (`stable' or `beta').
+Invalidates any pending updates and in-flight checks from the old channel."
+  (setq lispm-desktop-update-channel (if (eq channel 'beta) 'beta 'stable)
+        lispm-desktop-update--check-generation (1+ lispm-desktop-update--check-generation)
+        lispm-desktop-update--checking nil
+        lispm-desktop-update--waiting nil
+        lispm-desktop-update--results nil
+        lispm-desktop-update--checked nil
+        lispm-desktop-update--requested nil
+        lispm-desktop-update--announced nil
+        lispm-desktop-update--announced-kept nil)
+  (lispm-desktop-update--forget-installed)
+  (run-hooks 'lispm-desktop-update-changed-hook))
 
 (defun lispm-desktop-update--forget-installed ()
   "Forget what the checkouts hold, to be worked out anew."
@@ -296,7 +329,7 @@ Matches both standalone `lispm-desktop' and the monorepo containing `desktop/'."
   "The files of lispm-desktop the platform installer manages: install.sh,
 install.ps1, and macos/ (at the root or under desktop/ in a monorepo).")
 
-(defun lispm-desktop-update--check-checkout (name directory callback)
+(defun lispm-desktop-update--check-checkout (name directory callback &optional channel)
   "Fetch the branch the checkout DIRECTORY of the project NAME follows, and
 the tags of its commits, in the background, then call CALLBACK with what
 was found, a plist:
@@ -314,22 +347,15 @@ was found, a plist:
   :package    the name of the package DIRECTORY is, see
               `lispm-desktop-update--package'
 
-The latest release is the tag of the highest version on the branch, see
-`lispm-desktop-update-release-regexp'.  A checkout holding it, or newer
-commits of the branch, is current, and so is one of a branch with no
-release yet.  A package on no branch, as one updated before is, follows
-its origin's main.
-
-Only what the check needs is fetched: not the tags of every release, the
-history of each, which in a checkout cloned shallow, as install.sh and
-the App Store clone them, would be most of the repository's history.
-Such a checkout is fetched down to the release before its own, see
-`lispm-desktop-store--shallow-exclude'."
-  (let* ((package (lispm-desktop-update--package directory))
+The latest release is the tag of the highest version on the branch for
+CHANNEL (default `lispm-desktop-update-channel')."
+  (let* ((ch (lispm-desktop-store--release-channel channel))
+         (package (lispm-desktop-update--package directory))
          (result (list :name name :directory directory :state 'current :package package))
          (branch "@{upstream}")
          (shallow nil)
          (own nil)
+         (installed-tag nil)
          (exclude nil)
          (release nil)
          (untracked nil)
@@ -345,24 +371,44 @@ Such a checkout is fetched down to the release before its own, see
                      (t (stop 'kept (lispm-desktop-tr-noop "follows no branch"))))))
          (("rev-parse" "--is-shallow-repository")
           . ,(lambda (output _errors) (setq shallow (equal output "true")) t))
-         (,(lambda () (and shallow lispm-desktop-store--own-release))
-          . ,(lambda (output _errors) (setq own output) t))
-         (,(lambda () (and own `("ls-remote" "--tags" "--refs" ,@(and package '("origin")))))
+         (("tag" "--points-at" "HEAD" "--list" "v*")
           . ,(lambda (output _errors)
-               (setq exclude (and output (lispm-desktop-store--shallow-exclude own output)))
+               (let ((tags (seq-filter (lambda (tag) (lispm-desktop-store--parse-version tag 'beta))
+                                       (and output (split-string output "\n" t)))))
+                 (setq installed-tag
+                       (car (sort tags (lambda (a b) (lispm-desktop-store--version-less-p b a))))))
+               t))
+         (,(lambda () (and shallow (lispm-desktop-store--own-release-args ch)))
+          . ,(lambda (output _errors)
+               (when (and output (lispm-desktop-store--parse-version output ch))
+                 (setq own output))
+               t))
+         (,(lambda () (and own `("ls-remote" "--tags" ,@(and package '("origin")))))
+          . ,(lambda (output _errors)
+               (setq exclude (and output (lispm-desktop-store--shallow-exclude own output ch)))
                t))
          ;; Tags come along with the commits they name.
          (,(lambda () `("fetch" "--quiet" ,@exclude ,@(and package '("origin"))))
           . ,(lambda (output errors)
                (or (and output t)
                    (stop 'failed (string-remove-prefix "fatal: " (car (split-string errors "\n")))))))
-         (,(lambda () (list "tag" "--list" "v*" "--sort=-v:refname" "--merged" branch))
+         (,(lambda () (list "tag" "--list" "v*" "--merged" branch))
           . ,(lambda (output _errors)
-               (setq release (seq-find #'lispm-desktop-update--release-version
-                                       (and output (split-string output "\n" t))))
+               (let* ((tags (seq-filter
+                             (lambda (tag) (lispm-desktop-update--release-version tag ch))
+                             (and output (split-string output "\n" t))))
+                      (sorted (sort tags (lambda (a b)
+                                           (lispm-desktop-store--version-less-p b a)))))
+                 (setq release (car sorted)))
                (when release
                  (setq result (plist-put result :release release)))
-               (or (and release t) result)))
+               (cond
+                ((null release) result)
+                ;; Never downgrade an installed SemVer (including beta) to a lower tag.
+                ((and installed-tag
+                      (lispm-desktop-store--version-less-p release installed-tag))
+                 result)
+                (t t))))
          (,(lambda () (list "rev-parse" "HEAD" (concat release "^{commit}")))
           . ,(lambda (output _errors)
                (pcase (and output (split-string output "\n"))
@@ -485,31 +531,36 @@ a check runs already, once it ends."
   (if lispm-desktop-update--checking
       (when (called-interactively-p 'any)
         (message (lispm-desktop-tr "Software Update is checking already")))
-    (setq lispm-desktop-update--checking t)
-    (run-hooks 'lispm-desktop-update-check-hook)
-    (run-hooks 'lispm-desktop-update-changed-hook)
-    (lispm-desktop-update-checkouts
-     (lambda (checkouts)
-       (lispm-desktop-update--check-checkouts checkouts)))))
+    (let ((gen lispm-desktop-update--check-generation)
+          (ch (lispm-desktop-store--release-channel)))
+      (setq lispm-desktop-update--checking t)
+      (run-hooks 'lispm-desktop-update-check-hook)
+      (run-hooks 'lispm-desktop-update-changed-hook)
+      (lispm-desktop-update-checkouts
+       (lambda (checkouts)
+         (when (= gen lispm-desktop-update--check-generation)
+           (lispm-desktop-update--check-checkouts checkouts gen ch)))))))
 
-(defun lispm-desktop-update--check-checkouts (checkouts)
-  "Check CHECKOUTS for updates in the background, as
-`lispm-desktop-update-check' does, which found them."
-  (let* ((left (length checkouts))
+(defun lispm-desktop-update--check-checkouts (checkouts &optional gen channel)
+  "Check CHECKOUTS for updates in the background for GEN and CHANNEL."
+  (let* ((gen (or gen lispm-desktop-update--check-generation))
+         (ch (lispm-desktop-store--release-channel channel))
+         (left (length checkouts))
          (results (make-vector left nil)))
     (cl-flet ((finish ()
-                (lispm-desktop-update--forget-installed)
-                (setq lispm-desktop-update--checking nil
-                      lispm-desktop-update--results (append results nil))
-                (unless (seq-find (lambda (result) (eq (plist-get result :state) 'failed))
-                                  lispm-desktop-update--results)
-                  (setq lispm-desktop-update--checked (current-time))
-                  (lispm-desktop-update--save))
-                (run-hooks 'lispm-desktop-update-changed-hook)
-                (let ((waiting lispm-desktop-update--waiting))
-                  (setq lispm-desktop-update--waiting nil)
-                  (dolist (function waiting)
-                    (funcall function (lispm-desktop-update-updates))))))
+                (when (= gen lispm-desktop-update--check-generation)
+                  (lispm-desktop-update--forget-installed)
+                  (setq lispm-desktop-update--checking nil
+                        lispm-desktop-update--results (append results nil))
+                  (unless (seq-find (lambda (result) (eq (plist-get result :state) 'failed))
+                                    lispm-desktop-update--results)
+                    (setq lispm-desktop-update--checked (current-time))
+                    (lispm-desktop-update--save))
+                  (run-hooks 'lispm-desktop-update-changed-hook)
+                  (let ((waiting lispm-desktop-update--waiting))
+                    (setq lispm-desktop-update--waiting nil)
+                    (dolist (function waiting)
+                      (funcall function (lispm-desktop-update-updates)))))))
       (if (null checkouts)
           (finish)
         (seq-do-indexed
@@ -517,9 +568,11 @@ a check runs already, once it ends."
            (lispm-desktop-update--check-checkout
             name directory
             (lambda (result)
-              (aset results index result)
-              (when (zerop (setq left (1- left)))
-                (finish)))))
+              (when (= gen lispm-desktop-update--check-generation)
+                (aset results index result)
+                (when (zerop (setq left (1- left)))
+                  (finish))))
+            ch))
          checkouts)))))
 
 (defun lispm-desktop-update--interval ()

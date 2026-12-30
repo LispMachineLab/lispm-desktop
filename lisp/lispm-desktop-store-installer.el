@@ -111,41 +111,98 @@ inherited GIT_DIR would name, and no prompt for a password."
   (append '("GIT_DIR" "GIT_WORK_TREE" "GIT_INDEX_FILE" "GIT_TERMINAL_PROMPT=0")
           process-environment))
 
-(defun lispm-desktop-store--releases (listed)
-  "Return the tags of the releases LISTED names, what `git ls-remote --tags'
-printed, the latest first: vX.Y.Z each, as v0.2.0."
-  (sort (seq-keep (lambda (line)
-                    (and (string-match "refs/tags/\\(v[0-9]+\\.[0-9]+\\.[0-9]+\\)\\'" line)
-                         (match-string 1 line)))
-                  (split-string (or listed "") "\n" t))
-        (lambda (a b) (version< (substring b 1) (substring a 1)))))
+(defun lispm-desktop-store--release-channel (&optional channel)
+  "Return the effective release channel: `stable' or `beta'."
+  (if (eq (or channel
+              (and (boundp 'lispm-desktop-update-channel) (symbol-value 'lispm-desktop-update-channel))
+              (and (equal (getenv "LISPM_CHANNEL") "beta") 'beta))
+          'beta)
+      'beta 'stable))
 
-(defun lispm-desktop-store--release-tag (url)
-  "Return the tag of the latest release of the repository at URL, as
-\"v0.2.0\", or nil when it has none or cannot be reached."
+(defun lispm-desktop-store--parse-version (tag &optional channel)
+  "Parse TAG for CHANNEL into `(MAJOR MINOR PATCH BETA)', or nil."
+  (when (and (stringp tag)
+             (string-match
+              "\\`v\\([0-9]+\\)\\.\\([0-9]+\\)\\.\\([0-9]+\\)\\(?:-beta\\.\\(0\\|[1-9][0-9]*\\)\\)?\\'"
+              tag))
+    (let ((beta (match-string 4 tag)))
+      (when (or (null beta) (eq (lispm-desktop-store--release-channel channel) 'beta))
+        (list (string-to-number (match-string 1 tag))
+              (string-to-number (match-string 2 tag))
+              (string-to-number (match-string 3 tag))
+              (and beta (string-to-number beta)))))))
+
+(defun lispm-desktop-store--version-less-p (a b)
+  "Return non-nil when release tag A is older than B by SemVer precedence."
+  (let ((pa (lispm-desktop-store--parse-version a 'beta))
+        (pb (lispm-desktop-store--parse-version b 'beta)))
+    (if (and pa pb)
+        (pcase-let ((`(,a1 ,a2 ,a3 ,ab) pa) (`(,b1 ,b2 ,b3 ,bb) pb))
+          (cond ((/= a1 b1) (< a1 b1))
+                ((/= a2 b2) (< a2 b2))
+                ((/= a3 b3) (< a3 b3))
+                ((and ab (null bb)) t)
+                ((and ab bb) (< ab bb))))
+      (string< (or a "") (or b "")))))
+
+(defun lispm-desktop-store--releases (listed &optional channel)
+  "Return the tags of the releases LISTED names, what `git ls-remote --tags'
+printed, the latest first for CHANNEL (`stable' or `beta')."
+  (let ((ch (lispm-desktop-store--release-channel channel)))
+    (sort (seq-keep (lambda (line)
+                      (when (string-match "refs/tags/\\([^ \t\r\n]+\\)\\'" line)
+                        (let ((tag (match-string 1 line)))
+                          (and (lispm-desktop-store--parse-version tag ch) tag))))
+                    (split-string (or listed "") "\n" t))
+          (lambda (a b) (lispm-desktop-store--version-less-p b a)))))
+
+(defun lispm-desktop-store--release-tag (url &optional channel)
+  "Return the tag of the latest release of the repository at URL for CHANNEL,
+as \"v0.2.0\" (or \"v0.2.0-beta.1\" on `beta'), or nil when none."
   (with-temp-buffer
     (let ((process-environment (lispm-desktop-store--git-environment)))
       (when (eql 0 (ignore-errors
                      (call-process "git" nil '(t nil) nil "ls-remote" "--tags" "--refs" url "v*")))
-        (car (lispm-desktop-store--releases (buffer-string)))))))
+        (car (lispm-desktop-store--releases (buffer-string) channel))))))
 
 (defconst lispm-desktop-store--own-release
   '("describe" "--tags" "--abbrev=0" "--match" "v[0-9]*" "--exclude" "*-*")
   "How git tells the latest release a clone's commit holds, its tag.")
 
-(defun lispm-desktop-store--shallow-exclude (own listed)
-  "Return what git fetch takes to keep a shallow clone shallow: the clone
-holds the release OWN, LISTED is what `git ls-remote --tags' printed of
-its remote.  Fetching into a shallow clone, git counts the commits
-before the clone's own as missing, so that a branch merged since that
-forked before them brings in all the history behind the fork, the old
-images and films in it too.  Leaving out what the release before OWN
-holds cuts such a branch at its own commits; the commits since that
-release are fetched, the clone's own on to the latest, which is what
-the merge base, the releases merged and the changes are read from.
-Return nil when OWN is the first release, or not one of LISTED."
-  (when-let* ((before (cadr (member own (lispm-desktop-store--releases listed)))))
-    (list (concat "--shallow-exclude=" before))))
+(defun lispm-desktop-store--own-release-args (&optional channel)
+  "Return git describe arguments for finding the clone's own release on CHANNEL."
+  (if (eq (lispm-desktop-store--release-channel channel) 'beta)
+      '("describe" "--tags" "--abbrev=0" "--match" "v[0-9]*")
+    lispm-desktop-store--own-release))
+
+(defun lispm-desktop-store--tag-commits (listed)
+  "Return alist of `(TAG . COMMIT)' from `git ls-remote --tags' LISTED.
+Prefers peeled `^{}' commit SHAs for annotated tags."
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (line (split-string (or listed "") "\n" t))
+      (when (string-match "\\`\\([0-9a-f]+\\)[ \t]+refs/tags/\\([^ \t\r\n]+\\)\\'" line)
+        (let ((sha (match-string 1 line))
+              (ref (match-string 2 line)))
+          (if (string-suffix-p "^{}" ref)
+              (puthash (substring ref 0 -3) sha table)
+            (unless (gethash ref table)
+              (puthash ref sha table))))))
+    table))
+
+(defun lispm-desktop-store--shallow-exclude (own listed &optional channel)
+  "Return `--shallow-exclude' for shallow clone at OWN given LISTED tags.
+Skips same-commit tag aliases (e.g. a beta promoted to stable on the same
+commit) so the installed commit is never excluded."
+  (let* ((tags (lispm-desktop-store--releases listed channel))
+         (after (cdr (member own tags)))
+         (commits (lispm-desktop-store--tag-commits listed))
+         (own-sha (gethash own commits))
+         (before (seq-find (lambda (tag)
+                             (or (null own-sha)
+                                 (not (equal (gethash tag commits) own-sha))))
+                           after)))
+    (when before
+      (list (concat "--shallow-exclude=" before)))))
 
 (defun lispm-desktop-store--git-output (directory &rest args)
   "Run git with ARGS in DIRECTORY and return its output unchanged.
@@ -487,6 +544,7 @@ forward update's version check."
     package-pinned-packages package-load-list package-check-signature package-unsigned-archives
     package-gnupghome-dir package-selected-packages package-install-upgrade-built-in
     package-vc-selected-packages package-vc-default-backend package-quickstart package-quickstart-file
+    lispm-desktop-update-channel
     url-proxy-services url-using-proxy gnutls-trustfiles network-security-level)
   "What an Emacs installing in the background takes from this one: how
 packages are installed, and how the network is reached.")

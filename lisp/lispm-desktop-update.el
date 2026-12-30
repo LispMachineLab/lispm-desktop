@@ -119,6 +119,16 @@ first, and installs when told to."
   :type 'boolean
   :group 'lispm-desktop-update)
 
+(defcustom lispm-desktop-update-channel
+  (if (equal (getenv "LISPM_CHANNEL") "beta") 'beta 'stable)
+  "Release channel Software Update follows: `stable' or `beta'.
+On `stable', only tags of the form `vX.Y.Z' are installed.
+On `beta', pre-release tags `vX.Y.Z-beta.N' are installed ahead of the
+matching `vX.Y.Z' stable release."
+  :type '(choice (const :tag "Stable" stable)
+                 (const :tag "Beta" beta))
+  :group 'lispm-desktop-update)
+
 (defcustom lispm-desktop-update-file (locate-user-emacs-file "lispm-update.eld")
   "File Software Update keeps when it last checked and its log in."
   :type 'file
@@ -136,8 +146,12 @@ as `locate-library' finds it.")
 
 (defconst lispm-desktop-update-release-regexp
   "\\`v\\([0-9]+\\.[0-9]+\\.[0-9]+\\)\\'"
-  "What the tag of a release is: v and its version, as v0.2.0.
-A tag with more, as v0.3.0-rc1, is no release.")
+  "What the tag of a stable release is: v and its version, as v0.2.0.
+A tag with more, as v0.3.0-rc1, is no stable release.")
+
+(defconst lispm-desktop-update-beta-regexp
+  "\\`v\\([0-9]+\\.[0-9]+\\.[0-9]+\\(?:-beta\\.\\(?:0\\|[1-9][0-9]*\\)\\)?\\)\\'"
+  "What the tag of a release on the `beta' channel is: vX.Y.Z or vX.Y.Z-beta.N.")
 
 (defconst lispm-desktop-update-log-size 100
   "How many installs the log keeps.")
@@ -499,32 +513,36 @@ Only an application install.sh made carries LispMEmacsBuild."
 to make APP again (or migrate checkouts when APP is nil), opening APP
 after when REOPEN."
   (let ((home (lispm-desktop-home-directory))
+        (channel (if (eq lispm-desktop-update-channel 'beta) "beta" "stable"))
         (log (expand-file-name "update.log" (lispm-desktop-home-directory))))
     (if (eq system-type 'windows-nt)
         (let ((script (expand-file-name "install.ps1" lispm-desktop-directory)))
           (format (concat "while (Get-Process -Id %d -ErrorAction SilentlyContinue) "
                           "{ Start-Sleep -Milliseconds 500 }; "
-                          "$env:LISPM_HOME = %s; $env:LISPM_OPEN = '%d'; "
+                          "$env:LISPM_HOME = %s; $env:LISPM_CHANNEL = '%s'; $env:LISPM_OPEN = '%d'; "
                           "& %s *> %s")
                   (emacs-pid)
                   (lispm-desktop-update--ps-quote home)
+                  channel
                   (if reopen 1 0)
                   (lispm-desktop-update--ps-quote script)
                   (lispm-desktop-update--ps-quote log)))
       (let ((script (expand-file-name "install.sh" lispm-desktop-directory)))
         (if app
             (format (concat "while kill -0 %d 2>/dev/null; do sleep 0.5; done; "
-                            "LISPM_HOME=%s LISPM_APP_DIR=%s LISPM_OPEN=%d /bin/sh %s >%s 2>&1")
+                            "LISPM_HOME=%s LISPM_CHANNEL=%s LISPM_APP_DIR=%s LISPM_OPEN=%d /bin/sh %s >%s 2>&1")
                     (emacs-pid)
                     (shell-quote-argument home)
+                    channel
                     (shell-quote-argument (directory-file-name (file-name-directory app)))
                     (if reopen 1 0)
                     (shell-quote-argument script)
                     (shell-quote-argument log))
           (format (concat "while kill -0 %d 2>/dev/null; do sleep 0.5; done; "
-                          "LISPM_HOME=%s LISPM_OPEN=0 /bin/sh %s >%s 2>&1")
+                          "LISPM_HOME=%s LISPM_CHANNEL=%s LISPM_OPEN=0 /bin/sh %s >%s 2>&1")
                   (emacs-pid)
                   (shell-quote-argument home)
+                  channel
                   (shell-quote-argument script)
                   (shell-quote-argument log)))))))
 
