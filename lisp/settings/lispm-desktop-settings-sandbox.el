@@ -147,10 +147,11 @@ them.  File names are separated by commas, domains by commas or spaces."
   "Make the Custom level's rules those of LEVEL, now and for later starts.
 Rules of the user's own are replaced only once the user says so."
   (when (or (null lispm-sandbox-custom)
-            (lispm-ui-alert
-             'caution (lispm-desktop-tr "Replace your Custom rules with %s's?" (lispm-sandbox-level-name level))
-             `((,(lispm-desktop-tr "Cancel") nil cancel) (,(lispm-desktop-tr "Replace") t default))
-             (lispm-desktop-tr "The rules you set are lost.")))
+            (eq t (lispm-ui-alert
+                   'caution (lispm-desktop-tr "Replace your Custom rules with %s's?"
+                                              (lispm-sandbox-level-name level))
+                   `((,(lispm-desktop-tr "Cancel") cancel cancel) (,(lispm-desktop-tr "Replace") t default))
+                   (lispm-desktop-tr "The rules you set are lost."))))
     (lispm-desktop-settings--save 'lispm-sandbox-custom (copy-tree (lispm-sandbox-rules level)))))
 
 (defun lispm-desktop-settings--sandbox-entries (entries width)

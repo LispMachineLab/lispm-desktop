@@ -388,6 +388,56 @@ rules replaces the user's own only once they say so."
         (should-not asked)
         (should (equal lispm-sandbox-custom (lispm-sandbox-rules 'high)))))))
 
+(ert-deftest lispm-desktop-test-alert-explicit-approval ()
+  "Cancellation never approves an application prompt or saves Custom rules.
+Exercise the popup dispatcher, including older UIs requiring non-nil answers."
+  (lispm-desktop-test--with-sandbox
+    (setq lispm-sandbox-custom '(:pty t))
+    (lispm-desktop-test--with-alert-keys
+      (let ((lispm-ui-alert-function #'lispm-ui-alert-default)
+            (frame (selected-frame))
+            (win (selected-window))
+            (old (frame-parameter nil 'lispm-ui-popup-buttons))
+            (saved nil))
+        (unwind-protect
+            (cl-letf (((symbol-function 'lispm-ui-alert-open)
+                       (lambda (_icon _message buttons &optional _detail)
+                         ;; Place Cancel at column 1, the default at column 2.
+                         (set-frame-parameter
+                          frame 'lispm-ui-popup-buttons
+                          (cl-loop for (label id role) in buttons
+                                   collect (list label id role (if (eq role 'cancel) 1 2) 1 1)))
+                         frame))
+                      ((symbol-function 'lispm-desktop-settings--save)
+                       (lambda (key value) (push (list key value) saved))))
+              (cl-flet ((click (x)
+                          (list (list 'down-mouse-1 (list win 1 (cons x 1) 0))
+                                (list 'mouse-1 (list win 1 (cons x 1) 1))))
+                        (ask (events)
+                          (let ((unread-command-events (append events '(return))))
+                            (prog1 (lispm-desktop-app-ui-ask "Continue?")
+                              (should (equal unread-command-events '(return))))))
+                        (replace-rules (events)
+                          (let ((unread-command-events (append events '(return))))
+                            (setq saved nil)
+                            (lispm-desktop-settings--sandbox-start-from 'low)
+                            (should (equal unread-command-events '(return)))
+                            saved)))
+                (dolist (events (list '(escape) '(7) (click 1)))
+                  (should-not (ask events))
+                  (should-not (replace-rules events)))
+                (dolist (events '((?n) (?N) (backtab 32)))
+                  (should-not (ask events)))
+                (should-not (replace-rules '(tab 32)))
+                (dolist (events (list '(return) (click 2)))
+                  (should (ask events))
+                  (should (equal (replace-rules events)
+                                 (list (list 'lispm-sandbox-custom (lispm-sandbox-rules 'low))))))
+                (should (ask '(?y)))
+                (should (ask '(?Y)))
+                (should draws)))
+          (set-frame-parameter frame 'lispm-ui-popup-buttons old))))))
+
 (ert-deftest lispm-desktop-test-settings-sandbox-custom-panel ()
   "With LispM Agent 0.4.0, Custom is a fifth level.  While it is chosen its
 rules show, each with what changes it, and what is wrong with them."

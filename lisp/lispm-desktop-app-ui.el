@@ -103,9 +103,9 @@ The alert is over the window asking, or over the screen while that
 window is not shown yet, as when a game asks before its first board."
   (let ((frame (selected-frame)))
     (with-selected-frame (if (frame-visible-p frame) frame (lispm-desktop-apps-screen))
-      (lispm-ui-alert 'caution (lispm-desktop-app-ui--question prompt)
-                      `((,(lispm-desktop-tr "Yes") t default ?y ?Y)
-                        (,(lispm-desktop-tr "No") nil cancel ?n ?N))))))
+      (eq t (lispm-ui-alert 'caution (lispm-desktop-app-ui--question prompt)
+                            `((,(lispm-desktop-tr "Yes") t default ?y ?Y)
+                              (,(lispm-desktop-tr "No") no cancel ?n ?N)))))))
 
 (defun lispm-desktop-app-ui--asking (ask prompt &rest arguments)
   "Ask PROMPT in an alert when an application's window asks it, else as ASK

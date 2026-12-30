@@ -157,6 +157,32 @@
             (should-error (lispm-finder-new-folder "../escape") :type 'user-error)))
       (delete-directory tmp t))))
 
+(ert-deftest lispm-finder-test-new-folder-selection ()
+  "Only a new folder's suggestion is selected, including in a chooser.
+Keep the call compatible with older forms supporting only :initial."
+  (let ((tmp (make-temp-file "lispm-finder-name-" t))
+        (seen nil))
+    (unwind-protect
+        (save-window-excursion
+          (with-temp-buffer
+            (set-window-buffer (selected-window) (current-buffer))
+            (lispm-finder-choose-mode)
+            (lispm-finder--go tmp nil)
+            (let ((noninteractive nil))
+              (cl-letf (((symbol-function 'lispm-ui-popup-available-p) (lambda () t))
+                        ((symbol-function 'lispm-ui-form-prompt)
+                         (cl-function
+                          (lambda (_prompt &key initial)
+                            (push (list initial (bound-and-true-p lispm-ui-form-select-initial)) seen)
+                            (if (cdr seen) "New Name" "Hi")))))
+                (call-interactively #'lispm-finder-new-folder)
+                (should (equal lispm-finder--selected "Hi"))
+                (call-interactively #'lispm-finder-rename)
+                (should (equal lispm-finder--selected "New Name"))
+                (should (equal seen (list '("Hi" nil)
+                                          (list (lispm-finder-tr "untitled folder") t))))))))
+      (delete-directory tmp t))))
+
 ;; Resizing a grid should not behave like selecting a file.
 
 (defun lispm-finder-test--grid (tty check)
