@@ -59,8 +59,16 @@ jobs:
           else
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
-      # What the Lisp pins is what the release holds, when it pins these
-      # sources; between a change of them and the next pin it pins others.
+      # A new source version has to build before its first release can
+      # be pinned. Once published, test the installer's actual lookup
+      # before the release job replaces the checkout's pins with test pins.
+      - name: Test the checkout's terminal pin for published sources
+        if: steps.version.outputs.published == 'true'
+        run: |
+          emacs -Q --batch -L lisp -L .deps/lispm-ui -l lispm-desktop-term \
+            --eval '(unless (lispm-desktop-term--pinned-sha256)
+                      (error "Published terminal module has no matching pin. Run make pin"))'
+      # Check every target against the actual published bytes.
       - name: Check the pins
         env:
           VERSION: ${{ steps.version.outputs.version }}
