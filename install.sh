@@ -334,7 +334,7 @@ releases() {
   case "${LISPM_CHANNEL:-stable}" in
     beta)
       git -c versionsort.suffix=- ls-remote --tags --refs --sort=-v:refname "$REPOSITORIES/$1.git" 'v*' |
-        sed -n -E 's|.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+(-beta\.(0|[1-9][0-9]*))?)$|\1|p'
+        sed -n -E 's#.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+(-beta\.(0|[1-9][0-9]*))?)$#\1#p'
       ;;
     *)
       git ls-remote --tags --refs --sort=-v:refname "$REPOSITORIES/$1.git" 'v*' |
