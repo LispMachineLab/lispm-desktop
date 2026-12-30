@@ -68,15 +68,61 @@ named functions; one whose function is not defined does not run."
   "The floating windows hide only behind the editor or the browser filling
 the screen; any other application in front leaves them shown."
   (let ((lispm-desktop-browser-floating nil))
-    (cl-letf (((symbol-function 'lispm-desktop-editor-floating-p) #'ignore))
+    (cl-letf (((symbol-function 'lispm-desktop-editor-floating-p) #'ignore)
+              ((symbol-function 'lispm-desktop-browser-floating-p) #'ignore))
       (should (lispm-desktop-apps-full-screen-p 'editor))
       (should (lispm-desktop-apps-full-screen-p 'browser))
       (should-not (lispm-desktop-apps-full-screen-p 'desktop))
       (should-not (lispm-desktop-apps-full-screen-p 'elfeed)))
+    (cl-letf (((symbol-function 'lispm-desktop-editor-floating-p) #'ignore)
+              ((symbol-function 'lispm-desktop-browser-floating-p) #'always))
+      (should-not (lispm-desktop-apps-full-screen-p 'browser)))
     (let ((lispm-desktop-browser-floating t))
       (cl-letf (((symbol-function 'lispm-desktop-editor-floating-p) #'always))
         (should-not (lispm-desktop-apps-full-screen-p 'editor))
         (should-not (lispm-desktop-apps-full-screen-p 'browser))))))
+
+(ert-deftest lispm-desktop-test-browser-show-from-child-frame-floats ()
+  "Opening the browser from a floating child frame (such as Control Panel
+during OAuth sign-in) opens a floating browser window instead of entering
+full screen, so open floating apps stay visible and the dialog is never split."
+  (require 'lispm-desktop-browser)
+  (let ((lispm-desktop-browser-floating nil)
+        (opened nil))
+    (cl-letf (((symbol-function 'lispm-desktop-browser-floating-p) #'ignore)
+              ((symbol-function 'lispm-desktop-apps-hidden-p) #'ignore)
+              ((symbol-function 'lispm-desktop-apps-floating-look-p) #'ignore)
+              ((symbol-function 'lispm-desktop-browser-workspace-p) #'ignore)
+              ((symbol-function 'frame-parent) (lambda (_f) 'root-screen))
+              ((symbol-function 'lispm-desktop-browser--show-floating)
+               (lambda (&optional _shown) (setq opened 'floating)))
+              ((symbol-function 'lispm-desktop-browser--show-full-screen)
+               (lambda (&optional _shown) (setq opened 'full-screen))))
+      (lispm-desktop-browser-show)
+      (should (eq opened 'floating)))))
+
+(ert-deftest lispm-desktop-test-browser-full-screen-selects-root-screen ()
+  "Full-screen browser switches to the root screen before entering the Browser
+workspace so it never splits a child frame."
+  (require 'lispm-desktop-browser)
+  (let ((root (selected-frame))
+        (focused nil)
+        (entered-on nil))
+    (cl-letf (((symbol-function 'lispm-desktop-editor-hide) #'ignore)
+              ((symbol-function 'lispm-desktop-apps-screen) (lambda () root))
+              ((symbol-function 'select-frame-set-input-focus)
+               (lambda (f &optional _norecord) (setq focused f)))
+              ((symbol-function 'lispm-desktop-apps-set-frontmost) #'ignore)
+              ((symbol-function 'lispm-desktop-workspace-enter)
+               (lambda (_name &optional _dir)
+                 (setq entered-on (selected-frame))
+                 nil))
+              ((symbol-function 'lispm-browser-tabs) #'ignore)
+              ((symbol-function 'xwidget-webkit-browse-url) #'ignore)
+              ((symbol-function 'lispm-desktop-browser--ensure-layout) #'ignore))
+      (lispm-desktop-browser--show-full-screen)
+      (should (eq focused root))
+      (should (eq entered-on root)))))
 
 (ert-deftest lispm-desktop-test-app-window-follows-frontmost ()
   "An application's window hides behind the full-screen editor and shows
