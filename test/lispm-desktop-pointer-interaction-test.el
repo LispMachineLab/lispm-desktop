@@ -189,6 +189,11 @@
   (lispm-desktop-pointer-interaction-test--with-scroll-bar (bar target)
     (with-selected-window target
       (calendar-mode)
+      ;; Emacs 30 has the same three-month command on C-v, but no
+      ;; default wheel binding.  Keep the test binding buffer-local.
+      (unless (local-key-binding [wheel-down])
+        (use-local-map (copy-keymap (current-local-map)))
+        (local-set-key [wheel-down] (local-key-binding (kbd "C-v"))))
       (calendar-generate-window 4 2026)
       (calendar-cursor-to-visible-date '(4 15 2026)))
     (let* ((event (list 'wheel-down (lispm-desktop-pointer-interaction-test--position 1) 1 1))
@@ -204,6 +209,10 @@
     (let ((start (list bar 1 '(4 . 2) 0 nil 1))
           (pixel-scroll-precision-mode t)
           (frame (selected-frame))
+          ;; Keep the macro's final mouse event out of subsequent RET
+          ;; commands, which use it to distinguish clicks from keys.
+          last-command-event last-input-event last-nonmenu-event
+          last-command real-last-command
           received)
       (cl-letf (((symbol-function 'frame-root-window) (lambda (&optional _) bar))
                 ((symbol-function 'lispm-desktop-platinum--window-thumb) #'ignore)
