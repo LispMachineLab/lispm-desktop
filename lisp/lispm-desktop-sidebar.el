@@ -36,6 +36,7 @@
 (require 'text-property-search)
 (require 'lispm-ui-frp)
 (require 'lispm-desktop-platinum)
+(require 'lispm-desktop-sidebar-layout)
 (require 'lispm-desktop-i18n)
 
 (declare-function lispm-desktop-main-area-show-terminal "lispm-desktop-interface" (buffer))
@@ -51,7 +52,7 @@
 ;;
 ;; The left sidebar shows at most one view at a time.  Each tab bar button
 ;; selects a view; selecting the view already shown hides the sidebar.  The
-;; main window is never touched:
+;; main panes of each view are saved and restored independently:
 ;;
 ;;   none --files--> files --agents--> agents --agents--> none
 
@@ -835,107 +836,6 @@ Reuses an existing left side window and matching Treemacs buffer in place."
 (defvar lispm-desktop-sidebar-view-signal (lispm-ui-signal nil #'eq)
   "Reactive signal holding the active left sidebar view symbol, or nil.")
 
-(defvar lispm-desktop-sidebar--main-memory (make-hash-table :test #'equal)
-  "Saved primary buffer per `(WORKSPACE-KEY . VIEW)' across mode switches.")
-
-(defun lispm-desktop-sidebar--workspace-key ()
-  "Return a stable key identifying the current frame and tab-bar workspace."
-  (let ((tab (and (fboundp 'tab-bar--current-tab) (tab-bar--current-tab))))
-    (cons (selected-frame)
-          (if (alist-get 'explicit-name tab)
-              (alist-get 'name tab)
-            (and (fboundp 'tab-bar--current-tab-index)
-                 (tab-bar--current-tab-index))))))
-
-(defun lispm-desktop-sidebar--stage-window-p (window)
-  "Return non-nil when WINDOW carries a stage layout parameter."
-  (or (window-parameter window 'lispm-ui-stage)
-      (window-parameter window 'lispm-stage)))
-
-(defun lispm-desktop-sidebar--inferred-view (to-view)
-  "Infer which sidebar view owns the current main buffer when switching to TO-VIEW."
-  (let ((main (lispm-desktop-platinum-main-window)))
-    (when (and (window-live-p main)
-               (not (lispm-desktop-sidebar--stage-window-p main)))
-      (let ((buf (window-buffer main)))
-        (car (seq-find (lambda (entry)
-                         (let ((view (car entry))
-                               (pred (plist-get (cdr entry) :main-predicate)))
-                           (and (not (eq view to-view))
-                                (functionp pred)
-                                (funcall pred buf))))
-                       lispm-desktop-sidebar-views))))))
-
-(defun lispm-desktop-sidebar--remember-view-buffer (ws from-view &optional to-view)
-  "Save the primary non-stage buffer of FROM-VIEW on workspace WS.
-When FROM-VIEW is nil, infer the owning view other than TO-VIEW from the
-active main window so buffers opened with a hidden sidebar are restored."
-  (when-let* ((owner (or from-view (lispm-desktop-sidebar--inferred-view to-view))))
-    (let* ((from-pred (plist-get (alist-get owner lispm-desktop-sidebar-views)
-                                 :main-predicate))
-           (mru (lispm-desktop-platinum-main-window))
-           (candidates (if (window-live-p mru)
-                           (cons mru (delq mru (lispm-desktop-platinum-main-windows)))
-                         (lispm-desktop-platinum-main-windows)))
-           (chosen (seq-find (lambda (w)
-                               (and (window-live-p w)
-                                    (not (lispm-desktop-sidebar--stage-window-p w))
-                                    (or (not from-pred) (funcall from-pred (window-buffer w)))))
-                             candidates)))
-      (when chosen
-        (puthash (cons ws owner) (window-buffer chosen)
-                 lispm-desktop-sidebar--main-memory)))))
-
-(defun lispm-desktop-sidebar--target-window (wins pred)
-  "Return the MRU or rightmost window in WINS satisfying PRED, or main window."
-  (let ((mru (lispm-desktop-platinum-main-window)))
-    (or (and (window-live-p mru) (memq mru wins)
-             (or (not pred) (funcall pred (window-buffer mru))) mru)
-        (car (last (seq-filter (lambda (w) (or (not pred) (funcall pred (window-buffer w)))) wins)))
-        (car wins)
-        mru)))
-
-(defun lispm-desktop-sidebar--sync-main (from-view to-view &optional target-buffer select)
-  "Switch main area from FROM-VIEW to TO-VIEW with TARGET-BUFFER and SELECT."
-  (let* ((spec (alist-get to-view lispm-desktop-sidebar-views))
-         (pred (plist-get spec :main-predicate))
-         (fallback (plist-get spec :main-fallback))
-         (ws (lispm-desktop-sidebar--workspace-key))
-         (valid-target (and (buffer-live-p target-buffer)
-                            (or (not pred) (funcall pred target-buffer))
-                            target-buffer)))
-    (when valid-target
-      (puthash (cons ws to-view) valid-target lispm-desktop-sidebar--main-memory))
-    (when pred
-      (lispm-desktop-sidebar--remember-view-buffer ws from-view to-view)
-      (dolist (win (lispm-desktop-platinum-main-windows))
-        (when (and (> (length (lispm-desktop-platinum-main-windows)) 1)
-                   (or (lispm-desktop-sidebar--stage-window-p win)
-                       (not (funcall pred (window-buffer win)))))
-          (condition-case nil (delete-window win) (error nil))))
-      (let ((wins (lispm-desktop-platinum-main-windows)))
-        (dolist (win wins)
-          (set-window-parameter win 'lispm-ui-stage nil)
-          (set-window-parameter win 'lispm-stage nil))
-        (unless (or valid-target (seq-some (lambda (w) (funcall pred (window-buffer w))) wins))
-          (let* ((primary (or (car wins) (lispm-desktop-platinum-main-window)))
-                 (saved (gethash (cons ws to-view) lispm-desktop-sidebar--main-memory))
-                 (target (or (and (buffer-live-p saved) (funcall pred saved) saved)
-                             (and fallback (let ((fb (funcall fallback))) (and (buffer-live-p fb) fb)))
-                             (seq-find pred (buffer-list (selected-frame)))
-                             (get-buffer-create "*scratch*"))))
-            (dolist (other (cdr wins))
-              (condition-case nil (delete-window other) (error nil)))
-            (when (and (window-live-p primary) (buffer-live-p target))
-              (set-window-dedicated-p primary nil)
-              (set-window-buffer primary target))))))
-    (when-let* ((valid-target)
-                (win (lispm-desktop-sidebar--target-window (lispm-desktop-platinum-main-windows) pred))
-                ((window-live-p win)))
-      (set-window-dedicated-p win nil)
-      (window--display-buffer valid-target win 'reuse nil)
-      (if select (select-window win) (save-selected-window (select-window win))))))
-
 (defvar lispm-desktop-sidebar-prepare-function nil
   "Function called before a view is shown or hidden, or nil.
 The views belong to the editor; it brings the editor in front when a
@@ -968,8 +868,9 @@ view is asked for elsewhere, as on the desktop.")
 (defun lispm-desktop-sidebar--activate-view (view target-buffer select shown-now)
   "Activate VIEW from SHOWN-NOW with optional TARGET-BUFFER and SELECT."
   (lispm-ui-signal-set lispm-desktop-sidebar-view-signal view)
-  (lispm-desktop-sidebar--sync-main (unless (eq shown-now view) shown-now)
-                                    view target-buffer select)
+  (lispm-desktop-sidebar-layout-sync
+   lispm-desktop-sidebar-views (unless (eq shown-now view) shown-now)
+   view target-buffer select)
   (cond ((not (eq shown-now view))
          (unless (lispm-desktop-sidebar--in-place-p shown-now view)
            (lispm-desktop-sidebar--hide-all))
