@@ -4,10 +4,15 @@ EMACS ?= emacs
 LISPM_BROWSER ?= ../lispm-browser/lisp
 # lisp/ of lispm-agent, whose editor's agents the desktop draws.
 LISPM_AGENT ?= ../lispm-agent/lisp
+# MCP-backed forms use the Agent test dependency when available.
+MCP_LOAD = $(addprefix -L ,$(wildcard $(LISPM_AGENT)/../.deps/mcp-*/))
 # LispM UI (including Kit, Finder, and Prebuilt), with which the desktop draws
 # forms, translates words, and manages files: a checkout beside this one by
 # default, as lispm-desktop-deps.el looks for it.
 LISPM_UI ?= ../lispm-ui
+# Tests load individual UI libraries before the entry point.  Both the
+# flat releases and checkouts with a src/ tree expose the same features.
+UI_LOAD = -L $(LISPM_UI) $(addprefix -L ,$(wildcard $(LISPM_UI)/src/*/))
 # lispm-stickies, whose notes the desktop shows: bundled under builtin/stickies.
 LISPM_STICKIES ?= builtin/stickies
 # lispm-auth, whose store the desktop opens at the first start: under
@@ -34,7 +39,7 @@ BENCH_OUTPUT ?= docs/frp-csp-benchmark.json
 test:
 	$(EMACS) -Q --batch $(TEST_PROFILE) --eval '(setq native-comp-enable-subr-trampolines nil)' \
 	  --eval "(setq lispm-desktop-term-module-source 'build)" \
-	  -L lisp $(FINDER_LOAD) -L $(LISPM_UI) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) $(STICKIES) -l test/lispm-desktop-test.el \
+	  -L lisp $(FINDER_LOAD) $(UI_LOAD) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) $(MCP_LOAD) -L $(LISPM_AUTH) $(STICKIES) -l test/lispm-desktop-test.el \
 	  -l test/lispm-desktop-installer-screen-test.el \
 	  -l test/lispm-desktop-deps-refresh-test.el \
 	  -l test/lispm-desktop-store-defaults-test.el \
@@ -59,13 +64,13 @@ test:
 # no longer gives; the tests fail on either.
 i18n:
 	$(EMACS) -Q --batch $(TEST_PROFILE) --eval '(setq native-comp-enable-subr-trampolines nil)' \
-	  -L lisp -L $(LISPM_UI) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -l test/lispm-desktop-test.el \
+	  -L lisp $(UI_LOAD) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -l test/lispm-desktop-test.el \
 	  -f lispm-desktop-test-report-catalogs
 
 # A check: the .elc files are removed again, as they would shadow the
 # sources of a checkout Emacs loads from.
 compile:
-	$(EMACS) -Q --batch --eval '(package-initialize)' --eval '(setq byte-compile-error-on-warn t)' -L lisp $(FINDER_LOAD) -L $(LISPM_UI) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) \
+	$(EMACS) -Q --batch --eval '(package-initialize)' --eval '(setq byte-compile-error-on-warn t)' -L lisp $(FINDER_LOAD) $(UI_LOAD) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) \
 	  -f batch-byte-compile lisp/*.el $(FINDER_SOURCES) bench/*.el; \
 	status=$$?; rm -f lisp/*.elc $(FINDER_ELCS) bench/*.elc $(LISPM_UI)/*.elc $(LISPM_BROWSER)/*.elc $(LISPM_AGENT)/*.elc; exit $$status
 
