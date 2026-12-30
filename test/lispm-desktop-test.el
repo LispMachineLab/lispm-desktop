@@ -30,6 +30,9 @@
 
 (require 'ert)
 (require 'lispm-desktop-deps)
+;; Direct batch invocations (including Windows) may only have the UI root.
+(unless (locate-library "lispm-kit-i18n-check")
+  (lispm-desktop-deps-ensure 'lispm-ui))
 (require 'lispm-kit-i18n-check)
 ;; lispm-agent is on the load path, used as it is: what its package
 ;; requires is for LispM's own agents, which no test runs.
@@ -6443,13 +6446,19 @@ opens its form to change or add one, or removes it once told to."
         (lispm-desktop-test--press "Remove…"))
       (should-not (assq 'test lispm-backends))
       (should (memq 'lispm-backends saved))
-      ;; With none chosen, the panel says so, offers to set a key for
-      ;; the remaining backends or add one, and hides Change… and Remove….
+      ;; The active backend controls lose Change… and Remove… when there
+      ;; is no selection.  Rows for individual backends still have their own.
       (should (string-search "No backend" (lispm-desktop-test--settings-text)))
-      (should (lispm-desktop-test--settings-button "Set Key…"))
-      (should (lispm-desktop-test--settings-button "Add…"))
-      (should-not (lispm-desktop-test--settings-button "Change…"))
-      (should-not (lispm-desktop-test--settings-button "Remove…"))
+      (save-excursion
+        (save-restriction
+          (goto-char (should (lispm-desktop-test--settings-button "Set Key…")))
+          (narrow-to-region (line-beginning-position) (line-end-position))
+          (should (lispm-desktop-test--settings-button "Add…"))
+          (should-not (lispm-desktop-test--settings-button "Change…"))
+          (should-not (lispm-desktop-test--settings-button "Remove…"))))
+      (when (> (length lispm-backends) 1)
+        (should (lispm-desktop-test--settings-button "Change…"))
+        (should (lispm-desktop-test--settings-button "Remove…")))
       ;; With a single unchosen backend, Set Key… opens its form directly;
       ;; with no backends left at all, only Add… remains.
       (setq lispm-backends '((openai :api openai :url "https://api.openai.com/v1"
@@ -6719,6 +6728,10 @@ selected skill's details and tools, and deletes a user skill or directory."
 stops, edits and removes them, and toggles autostart and default permission."
   (skip-unless (image-type-available-p 'svg))
   (skip-unless (require 'lispm-backend-form nil t))
+  ;; Newer Agents load the MCP form separately from the backend form.
+  (unless (fboundp 'lispm-mcp-form)
+    (skip-unless (or (featurep 'lispm-mcp) (locate-library "mcp")))
+    (require 'lispm-config-forms))
   (lispm-desktop-test--with-lispm-settings
     (let ((lispm-mcp-servers nil)
           (lispm-mcp-autostart t)

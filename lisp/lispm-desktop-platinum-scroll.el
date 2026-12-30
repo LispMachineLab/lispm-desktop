@@ -384,7 +384,8 @@ scroll all the way to their final line."
           (set-frame-position frame x y)))
       (unless (equal key (frame-parameter frame 'lispm-desktop-platinum-scroll-key))
         (set-frame-parameter frame 'lispm-desktop-platinum-scroll-key key)
-        (set-frame-parameter frame 'lispm-ui-scroll-thumb thumb)
+        ;; Keep hit testing in step with the image until the next idle sync.
+        (set-frame-parameter frame 'lispm-ui-scroll-thumb (and active thumb))
         (lispm-desktop-platinum-set-background frame (lispm-ui-color :chrome))
         (let ((root (frame-root-window frame)))
           (with-current-buffer (window-buffer root)
@@ -472,59 +473,116 @@ As Mac OS 9's arrows and track did, holding repeats after a pause."
     (while (sit-for 0.05)
       (lispm-desktop-platinum--scroll-in window step))))
 
+(defun lispm-desktop-platinum-track-press (window motion &optional interval)
+  "Track a primary press on WINDOW and return its release, or nil on cancel.
+Call MOTION on mouse moves and, if INTERVAL is given, with nil after
+INTERVAL seconds without an event.  Replay unrelated input in order
+after the gesture, even on quit or a change of buffer."
+  (let ((buffer (window-buffer window))
+        (echo-keystrokes 0)
+        deferred)
+    (unwind-protect
+        (track-mouse
+          (catch 'released
+            (while (and (window-live-p window) (eq buffer (window-buffer window)))
+              (let ((event (if interval (lispm-ui-modal-read-event interval)
+                             (lispm-ui-modal-read-event))))
+                (cond
+                 ((lispm-ui-modal-cancel-p event) (throw 'released nil))
+                 ((not (and (window-live-p window) (eq buffer (window-buffer window))))
+                  (when (and event (not (or (mouse-movement-p event)
+                                            (lispm-ui-modal-mouse-up-p event))))
+                    (push event deferred))
+                  (throw 'released nil))
+                 ((lispm-ui-modal-mouse-up-p event) (throw 'released event))
+                 ((eq (car-safe event) 'switch-frame) (handle-switch-frame event))
+                 ((or (null event) (mouse-movement-p event)) (funcall motion event))
+                 (t
+                  (push event deferred)
+                  ;; A new press means we missed the original release.
+                  (when (lispm-ui-modal-mouse-down-p event) (throw 'released nil))))))))
+      (dolist (event deferred) (push event unread-command-events)))))
+
 (defun lispm-desktop-platinum--scroll-mouse-y (frame)
-  "Return the mouse's height in pixels from the top of scroll bar FRAME."
-  (pcase-let ((`(,over ,_ . ,y) (mouse-pixel-position)))
-    (cond ((null y) 0)
-          ((eq over frame) y)
-          (t (- y (cdr (frame-position frame)))))))
+  "Return the mouse's distance in pixels from scroll bar FRAME's top."
+  ;; On Cocoa the bar's edges are relative to its parent.  Stay in
+  ;; local coordinates unless the pointer has crossed to another frame.
+  (pcase-let ((`(,over ,_ . ,y) (mouse-pixel-position))
+              (parent (frame-parent frame)))
+    (cond ((eq over frame) y)
+          ((and y (eq over parent)) (- y (cdr (frame-position frame))))
+          (t (when-let* ((position (mouse-absolute-pixel-position)))
+               (- (cdr position) (cdr (lispm-desktop-platinum-origin parent))
+                  (cdr (frame-position frame))))))))
+
+(defun lispm-desktop-platinum--scroll-drag-y (frame event)
+  "Return EVENT's Y in FRAME, polling only without usable coordinates."
+  ;; Outside the bar, Emacs reports the originating frame in place
+  ;; of its window.  Both share an origin on this borderless frame.
+  (let* ((end (and event (event-end event)))
+         (over (and end (posn-window end)))
+         (origin (if (window-live-p over) (window-frame over) over)))
+    (or (and (eq origin frame) (cdr (posn-x-y end)))
+        (lispm-desktop-platinum--scroll-mouse-y frame))))
 
 (defun lispm-desktop-platinum--scroll-drag (window frame grab thumb)
   "Drag WINDOW's thumb, held GRAB pixels from its top, until the button rises.
 THUMB is its (TOP . LENGTH) when the drag began; FRAME holds the bar."
   (let* ((layout (lispm-ui-scroll-layout (frame-pixel-height frame)))
          (from (plist-get layout :track))
-         (track (plist-get layout :track-length))
-         (length (cdr thumb)))
-    (track-mouse
-      (while (mouse-movement-p (let ((echo-keystrokes 0)) (lispm-ui-modal-read-event)))
-        (let* ((top (max from (min (+ from (- track length))
-                                   (- (lispm-desktop-platinum--scroll-mouse-y frame) grab))))
-               (fraction (/ (float (- top from)) (max 1 (- track length)))))
-          (lispm-desktop-platinum--scroll-in
-           window
-           (lambda ()
-             (lispm-desktop-platinum--scroll-to-fraction window fraction))))))))
+         (travel (max 1 (- (plist-get layout :track-length) (cdr thumb))))
+         (last-top (car thumb)))
+    ;; A whole bar is one image glyph.  Cocoa can report no movement
+    ;; inside it, so sample between events and use the actual release.
+    (cl-labels ((move (event)
+                  (when-let* (((frame-live-p frame))
+                              (y (lispm-desktop-platinum--scroll-drag-y frame event))
+                              (top (max from (min (+ from travel) (- y grab))))
+                              ((/= top last-top)))
+                    (setq last-top top)
+                    (lispm-desktop-platinum--scroll-in
+                     window
+                     (lambda ()
+                       (lispm-desktop-platinum--scroll-to-fraction
+                        window (/ (float (- top from)) travel)))))))
+      (when-let* ((release (lispm-desktop-platinum-track-press
+                            window #'move lispm-desktop-platinum-drag-interval)))
+        (move release)))))
+
+(defun lispm-desktop-platinum--scroll-hit (layout thumb y)
+  "Return the action at Y in scroll bar LAYOUT with visible THUMB.
+The thumb drags, the arrows step a line, and the track steps a page.
+The enclosing borders have no action."
+  (let ((arrow (plist-get layout :arrow))
+        (up (plist-get layout :up))
+        (down (plist-get layout :down))
+        (track (plist-get layout :track)))
+    (cond
+     ((<= down y (+ down arrow -1)) '(line . down))
+     ((<= up y (+ up arrow -1)) '(line . up))
+     ((<= track y (+ track (plist-get layout :track-length) -1))
+      (cond ((< y (car thumb)) '(page . up))
+            ((>= y (+ (car thumb) (cdr thumb))) '(page . down))
+            (t 'drag))))))
 
 (defun lispm-desktop-platinum-scroll-press (event)
-  "Act on a press in a scroll bar, as Mac OS 9's scroll bars did.
-The arrows, where `lispm-ui-scroll-layout' puts them,
-together at the bar's bottom in Mac OS 9's, scroll a line and the track
-above or below the thumb a page, over and over while held; the thumb
-drags the window's text along."
+  "Act on EVENT only while the scroll bar shows enabled controls."
   (interactive "e")
-  (let* ((position (event-start event))
-         (frame (window-frame (posn-window position)))
-         (window (frame-parameter frame 'lispm-desktop-platinum-scroll-target))
-         (thumb (frame-parameter frame 'lispm-ui-scroll-thumb))
-         (y (cdr (posn-x-y position)))
-         (layout (lispm-ui-scroll-layout (frame-pixel-height frame)))
-         (arrow (plist-get layout :arrow)))
-    (when (window-live-p window)
-      (cond ((<= (plist-get layout :down) y (+ (plist-get layout :down) arrow -1))
-             (lispm-desktop-platinum--scroll-repeat
-              window (lispm-desktop-platinum--scroll-step-fn window t 'line)))
-            ((<= (plist-get layout :up) y (+ (plist-get layout :up) arrow -1))
-             (lispm-desktop-platinum--scroll-repeat
-              window (lispm-desktop-platinum--scroll-step-fn window nil 'line)))
-            ((null thumb))
-            ((< y (car thumb))
-             (lispm-desktop-platinum--scroll-repeat
-              window (lispm-desktop-platinum--scroll-step-fn window nil 'page)))
-            ((>= y (+ (car thumb) (cdr thumb)))
-             (lispm-desktop-platinum--scroll-repeat
-              window (lispm-desktop-platinum--scroll-step-fn window t 'page)))
-            (t (lispm-desktop-platinum--scroll-drag window frame (- y (car thumb)) thumb))))))
+  (when-let* ((position (event-start event))
+              (bar (posn-window position))
+              ((window-live-p bar))
+              (frame (window-frame bar))
+              (thumb (frame-parameter frame 'lispm-ui-scroll-thumb))
+              (window (frame-parameter frame 'lispm-desktop-platinum-scroll-target))
+              ((window-live-p window))
+              ((eq window (frame-selected-window (window-frame window))))
+              (y (cdr (posn-x-y position)))
+              (layout (lispm-ui-scroll-layout (frame-pixel-height frame))))
+    (pcase (lispm-desktop-platinum--scroll-hit layout thumb y)
+      ('drag (lispm-desktop-platinum--scroll-drag window frame (- y (car thumb)) thumb))
+      (`(,unit . ,direction)
+       (lispm-desktop-platinum--scroll-repeat
+        window (lispm-desktop-platinum--scroll-step-fn window (eq direction 'down) unit))))))
 
 (defun lispm-desktop-platinum-scroll-wheel (event)
   "Scroll the window of the scroll bar the mouse wheel turned over, by EVENT."

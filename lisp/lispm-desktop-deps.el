@@ -70,6 +70,7 @@
 (require 'lispm-desktop-store-installer)
 
 (declare-function lispm-desktop-tr "lispm-desktop-i18n" (message &rest args))
+(declare-function lispm-finder-choose-file "lispm-finder-choose" (&rest keys))
 (declare-function package-desc-archive-location "package" (desc))
 
 (defun lispm-desktop-deps--tr (message &rest args)
@@ -1166,6 +1167,14 @@ its :version, is brought up to date, see `lispm-desktop-deps--catch-up'."
                  (format "Updating component: %s…" feature))
                 (lispm-desktop-deps--catch-up main spec))
             (display-warning 'lispm-desktop behind :warning))))
+      ;; UI 0.17 keeps Kit and the other libraries under src/.  Expose
+      ;; them for early startup and batch tools without loading the UI.
+      (when (eq feature 'lispm-ui)
+        (let ((src (expand-file-name "src" (file-name-directory main))))
+          (when (file-directory-p src)
+            (dolist (dir (directory-files src t "\\`[^.]"))
+              (when (file-directory-p dir)
+                (add-to-list 'load-path dir))))))
       (when-let* ((missing (lispm-desktop-deps--requirements main)))
         (lispm-desktop-deps--notify-progress
          (format "Preparing: %s" feature)

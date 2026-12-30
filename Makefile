@@ -4,6 +4,8 @@ EMACS ?= emacs
 LISPM_BROWSER ?= ../lispm-browser/lisp
 # lisp/ of lispm-agent, whose editor's agents the desktop draws.
 LISPM_AGENT ?= ../lispm-agent/lisp
+# MCP-backed forms use the Agent test dependency when available.
+MCP_LOAD = $(addprefix -L ,$(wildcard $(LISPM_AGENT)/../.deps/mcp-*/))
 # LispM UI (including Kit, Finder, and Prebuilt), with which the desktop draws
 # forms, translates words, and manages files: a checkout beside this one by
 # default, as lispm-desktop-deps.el looks for it.
@@ -35,7 +37,7 @@ BENCH_OUTPUT ?= docs/frp-csp-benchmark.json
 test:
 	$(EMACS) -Q --batch $(TEST_PROFILE) --eval '(setq native-comp-enable-subr-trampolines nil)' \
 	  --eval "(setq lispm-desktop-term-module-source 'build)" \
-	  -L lisp $(FINDER_LOAD) $(LISPM_UI_LOAD) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) -L $(LISPM_AUTH) $(STICKIES) -l test/lispm-desktop-test.el \
+	  -L lisp $(FINDER_LOAD) $(LISPM_UI_LOAD) -L $(LISPM_KERNEL) -L $(LISPM_BROWSER) -L $(LISPM_AGENT) $(MCP_LOAD) -L $(LISPM_AUTH) $(STICKIES) -l test/lispm-desktop-test.el \
 	  -l test/lispm-desktop-installer-screen-test.el \
 	  -l test/lispm-desktop-deps-refresh-test.el \
 	  -l test/lispm-desktop-store-defaults-test.el \
@@ -48,6 +50,9 @@ test:
 	  -l test/lispm-desktop-preview-test.el \
 	  -l test/lispm-desktop-bundles-test.el \
 	  -l test/lispm-desktop-split-compat-test.el \
+	  -l test/lispm-desktop-welcome-test.el \
+	  -l test/lispm-desktop-pointer-interaction-test.el \
+	  -l test/lispm-desktop-sidebar-interaction-test.el \
 	  -l test/lispm-desktop-early-test.el \
 	  -l test/lispm-desktop-agent-optional-test.el \
 	  -l test/lispm-desktop-boundaries-test.el \

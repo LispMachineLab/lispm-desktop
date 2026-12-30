@@ -346,7 +346,7 @@ this, see `lispm-desktop-make-alias'."
 (declare-function lispm-desktop-genera-listener-history-previous "lispm-desktop-genera" ())
 (declare-function lispm-desktop-genera-listener-history-next "lispm-desktop-genera" ())
 (declare-function lispm-desktop-genera-insert-canvas "lispm-desktop-genera"
-                  (image width height &optional cursor-xy))
+                  (image width height &optional cursor-xy native))
 (defvar lispm-desktop-genera--welcome-cursor-xy)
 
 (defun lispm-desktop-self-insert ()
@@ -1098,7 +1098,8 @@ Where images cannot be shown, it is drawn in text, see
                       (if (fboundp 'lispm-desktop-genera-insert-canvas)
                           (lispm-desktop-genera-insert-canvas
                            image width height
-                           (bound-and-true-p lispm-desktop-genera--welcome-cursor-xy))
+                           (bound-and-true-p lispm-desktop-genera--welcome-cursor-xy)
+                           (not lispm-desktop-platinum-coach-mark))
                         (insert (propertize " " 'display image 'pointer 'arrow))
                         (point-min)))
                 ;; Each drawing is a new image as large as the window; the
