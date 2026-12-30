@@ -458,7 +458,7 @@ TTY scales steps to character cells instead of pixels."
             ((or (eq basic 'up) (memq event '(?\C-p ?p))) (cons 0 (- sy)))
             ((or (eq basic 'down) (memq event '(?\C-n ?n))) (cons 0 sy))))))
 
-(defun lispm-desktop-platinum-track (step &optional pointer start)
+(defun lispm-desktop-platinum-track (step &optional pointer start key-limit)
   "Follow the mouse while its button is held, calling STEP with how far it
 has moved from START, (DX . DY) in pixels, whenever that changes.
 POINTER, a function of no arguments, tells where the mouse is, (X . Y),
@@ -475,7 +475,8 @@ DELTA the last move, or nil when it never moved.
 Mac OS 9's mouse had one button, so any of the three let go ends the
 drag: none leaves it following the mouse once every button is up.
 Arrow keys and C-b/C-f/C-p/C-n also step DELTA from the keyboard, and
-Return or Space confirms."
+Return or Space confirms.  Optional KEY-LIMIT maps a keyboard delta
+to its constrained displacement for the next step back."
   (let* ((tty (lispm-desktop-tty-p))
          (pointer (or pointer
                       (if tty
@@ -508,6 +509,13 @@ Return or Space confirms."
                           (seq-intersection (event-modifiers event) '(click drag)))
                      (setq done t))
                     (key-step
+                     ;; Keep outward steps for a possible Coherence drop.
+                     ;; Discard excess only on the axis reversing direction,
+                     ;; without rebasing the absolute mouse position.
+                     (when key-limit
+                       (pcase-let ((`(,x . ,y) (funcall key-limit (cons kb-dx kb-dy))))
+                         (when (< (* (car key-step) (- kb-dx x)) 0) (setq kb-dx x))
+                         (when (< (* (cdr key-step) (- kb-dy y)) 0) (setq kb-dy y))))
                      (setq kb-dx (+ kb-dx (car key-step))
                            kb-dy (+ kb-dy (cdr key-step)))
                      (let* ((place (and (not tty) (funcall pointer)))
@@ -639,6 +647,7 @@ up.  Return non-nil when the window moved or grew."
                    (cons (- (+ left w) (car position)) (- (+ top h) (cdr position))))))
          (width (frame-pixel-width outer))
          (height (frame-pixel-height outer))
+         (initial (list (car position) (cdr position) width height))
          (text (cons (frame-text-width frame) (frame-text-height frame)))
          (title (and (eq kind 'grow) (not (eq outer frame)) lispm-ui-title-bar-height))
          (least (let ((smallest (lispm-desktop-platinum--window-min-size frame)))
@@ -652,9 +661,18 @@ up.  Return non-nil when the window moved or grew."
               (list (car position) (cdr position)
                     (lispm-desktop-platinum--grow-length width (car delta) (car least) (car room))
                     (lispm-desktop-platinum--grow-length height (cdr delta) (cdr least) (cdr room))))))
+         (keyboard nil)
+         (key-limit
+          (unless live
+            (lambda (delta)
+              (setq keyboard t)
+              (pcase-let ((`(,x ,y ,w ,h) (funcall rectangle delta)))
+                (if (eq kind 'move)
+                    (cons (- x (car position)) (- y (cdr position)))
+                  (cons (- w width) (- h height)))))))
          (place
-          (lambda (delta)
-            (pcase-let ((`(,x ,y ,new-width ,new-height) (funcall rectangle delta)))
+          (lambda (bounds)
+            (pcase-let ((`(,x ,y ,new-width ,new-height) bounds))
               (if (eq kind 'move)
                   (set-frame-position outer x y)
                 (set-frame-size frame (+ (car text) (- new-width width))
@@ -663,8 +681,11 @@ up.  Return non-nil when the window moved or grew."
          (shown nil)
          (preview
           (lambda (delta)
-            ;; Beyond an edge several samples can give the same outline.
-            (let ((next (and (lispm-desktop-platinum--moved-p delta) (funcall rectangle delta))))
+            ;; A key step back can land just one pixel from the initial
+            ;; rectangle.  Jitter suppression applies to the mouse alone.
+            (let* ((rect (and (or keyboard (lispm-desktop-platinum--moved-p delta))
+                              (funcall rectangle delta)))
+                   (next (unless (equal rect initial) rect)))
               (unless (equal shown next)
                 (setq shown next)
                 (if next
@@ -678,13 +699,15 @@ up.  Return non-nil when the window moved or grew."
               (select-frame-set-input-focus frame)
               (lispm-desktop-platinum-raise-window frame))
             (unwind-protect
-                (lispm-desktop-platinum-track (if live place preview) nil anchor)
+                (lispm-desktop-platinum-track
+                 (if live (lambda (delta) (funcall place (funcall rectangle delta))) preview)
+                 nil anchor key-limit)
               (lispm-desktop-platinum-hide-outline))))
          (event (car result))
          (delta (cdr result)))
-    (cond ((and event (lispm-desktop-platinum--moved-p delta live))
+    (cond ((and event (if live (lispm-desktop-platinum--moved-p delta t) shown))
            (unless live
-             (funcall place delta))
+             (funcall place shown))
            (select-frame-set-input-focus frame)
            (lispm-desktop-platinum-raise-window frame)
            (run-hook-with-args 'lispm-desktop-platinum-frame-moved-functions frame)
@@ -693,10 +716,11 @@ up.  Return non-nil when the window moved or grew."
            ;; Given up, or a click: a window that followed the mouse goes
            ;; back where it was.
            (when (and live delta)
-             (funcall place '(0 . 0)))
+             (funcall place initial))
            (when event
              ;; A click: what a click there does, it does.
-             (if (memq 'click (event-modifiers event))
+             (if (and (memq 'click (event-modifiers event))
+                      (not (lispm-desktop-platinum--moved-p delta live)))
                  (push event unread-command-events)
                (select-frame-set-input-focus frame)))
            nil))))

@@ -105,7 +105,6 @@ Strip's greys; Platinum names Mac OS 9's."
   "Tabs stand on the pane's edge: the one in front opens into the pane in
 its colour, those behind are darker with the pane's outline under them."
   (let* ((palette (lispm-desktop-test--platinum-palette))
-         (font '(:family "Geneva" :size 12 :weight "normal" :synthetic nil))
          (front (lispm-desktop-platinum-draw-tab palette "Desktop" 70 :front t))
          (back (lispm-desktop-platinum-draw-tab palette "Fonts" 50))
          (edge (lispm-desktop-platinum-draw-tab-edge palette 8)))
@@ -741,6 +740,37 @@ A move this small also stays inside.  Detached windows grow freely."
       (should (lispm-desktop-platinum-drag-outline 'window 'grow))
       (should (equal sizes '((window 439 338)))))))
 
+(ert-deftest lispm-desktop-test-outline-keys-reverse-at-the-visible-edge ()
+  "At a limit the first step back moves or shrinks by a full step."
+  (let ((lispm-desktop-platinum-window-area-function (lambda (_) '(0 25 1200 755)))
+        (lispm-desktop-platinum-window-drop-function nil)
+        (keys (mapcar (lambda (key) (cons '(500 . 300) key))
+                      '(right right down down left up return))))
+    (dolist (kind '(move grow))
+      (lispm-desktop-test--with-outline keys
+        ;; With 23 pixels left on both axes, stepping back ends a pixel
+        ;; from the start.  Mouse jitter filtering would discard that.
+        (set-frame-parameter 'outer 'position '(764 . 449))
+        (should (lispm-desktop-platinum-drag-outline 'window kind))
+        (if (eq kind 'move)
+            (should (equal moves '((outer 763 448))))
+          (should (equal sizes '((window 399 299)))))
+        (should (= ran 1))))))
+
+(ert-deftest lispm-desktop-test-outline-blocked-at-edge ()
+  "Outward motion alone at a hard stop draws and commits nothing."
+  (let ((lispm-desktop-platinum-window-area-function (lambda (_) '(0 25 1200 755)))
+        (lispm-desktop-platinum-window-drop-function nil))
+    (dolist (kind '(move grow))
+      (dolist (events '((((500 . 300) . right) ((500 . 300) . return))
+                        (((500 . 300)) ((550 . 340) mouse-1 (nil)))
+                        (((500 . 300)) ((550 . 340) drag-mouse-1 (nil) (nil)))))
+        (lispm-desktop-test--with-outline events
+          (set-frame-parameter 'outer 'position '(787 . 472))
+          (should-not (lispm-desktop-platinum-drag-outline 'window kind))
+          (should-not (or moves sizes outlines unread-command-events))
+          (should (= ran 0)))))))
+
 (ert-deftest lispm-desktop-test-outline-allows-a-drop-outside-the-desktop ()
   "Coherence can still take a window out by dragging most of it off screen."
   (let ((lispm-desktop-platinum-window-area-function (lambda (_) '(0 25 1200 755)))
@@ -753,6 +783,13 @@ A move this small also stays inside.  Detached windows grow freely."
         (should (lispm-desktop-platinum-drag-outline 'window 'move))
         (should (equal (caar outlines) '(1094 49 413 2 nil)))
         (should (equal moves '((outer 1094 49))))
+        (should (eq (lispm-desktop-coherence--drop-action 'window) 'out)))
+      ;; Continuing outward by keyboard can still cross the drop threshold.
+      (lispm-desktop-test--with-outline
+          (append (make-list 10 '((500 . 300) . right)) '(((500 . 300) . return)))
+        (set-frame-parameter 'outer 'position '(787 . 49))
+        (should (lispm-desktop-platinum-drag-outline 'window 'move))
+        (should (equal moves '((outer 1027 49))))
         (should (eq (lispm-desktop-coherence--drop-action 'window) 'out)))
       (let ((lispm-desktop-coherence-drag-out nil))
         (lispm-desktop-test--with-outline (list (cons '(500 . 300) nil)
