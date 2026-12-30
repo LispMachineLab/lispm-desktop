@@ -14,8 +14,10 @@
 (require 'lispm-ui-controls)
 (require 'lispm-ui-draw)
 (require 'lispm-ui-look)
+(require 'lispm-ui-look-glow)
 (require 'lispm-ui-modal)
 (require 'lispm-ui-text)
+(require 'lispm-ui-tokens)
 
 (declare-function lispm-desktop-editor--choose-action "lispm-desktop-editor" (key))
 
@@ -59,6 +61,9 @@
          (inverse (and mono (or focus pressed)))
          (down (when (or inverse pressed) 'pressed))
          (ink (cond (inverse (plist-get palette :content))
+                    ((and down (lispm-ui-glow-p))
+                     (lispm-ui-ensure-contrast (lispm-ui-glow-color palette :pressed-text)
+                                               (lispm-ui-glow-color palette :pressed)))
                     ((and down (not pc))
                      (plist-get (lispm-ui-push-button-colors palette down) :label))
                     (t (plist-get palette :text))))

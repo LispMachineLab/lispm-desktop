@@ -59,6 +59,48 @@
             (cl-incf width dx)
             (cl-incf height dy)))))))
 
+(ert-deftest lispm-desktop-visual-genera-small-root-results ()
+  "Reclaim the header space before truncating results in a short window."
+  (with-temp-buffer
+    (let ((lispm-desktop-genera--listener-output "1\n2\n3\n4\n5\n6")
+          (lispm-desktop-genera--listener-ai-active nil)
+          previous)
+      (cl-letf (((symbol-function 'frame-char-height) (lambda (&rest _) 16)))
+        (cl-loop for height from 240 to 310 do
+                 (let* ((svg (lispm-desktop-genera-welcome-svg 640 height))
+                        (cursor (cdr lispm-desktop-genera--welcome-cursor-xy)))
+                   (should (string-search ">6</text>" svg))
+                   (should-not lispm-desktop-genera--welcome-output-truncated-p)
+                   (should (<= (+ cursor 20) (- height lispm-desktop-genera--footer-height)))
+                   (when previous (should (<= (abs (- cursor previous)) 1)))
+                   (setq previous cursor)
+                   (when (= height 240)
+                     (should-not (string-search "LispM Desktop™" svg))
+                     (lispm-desktop-genera-insert-canvas
+                      (list 'image :type 'svg :data svg) 640 height
+                      lispm-desktop-genera--welcome-cursor-xy t)
+                     (should (get-text-property 1 'lispm-desktop-listener-columns)))))))))
+
+(ert-deftest lispm-desktop-visual-genera-reports-clipped-output ()
+  "Distinguish clipped and intact output, including a streamed tail."
+  (with-temp-buffer
+    (let ((lispm-desktop-genera--listener-output (make-string 100 ?x))
+          (lispm-desktop-genera--listener-ai-active nil))
+      (lispm-desktop-genera-welcome-svg 640 480)
+      (should lispm-desktop-genera--welcome-output-truncated-p)
+      (setq lispm-desktop-genera--listener-output (string-join (make-list 13 "line") "\n"))
+      (lispm-desktop-genera-welcome-svg 640 480)
+      (should lispm-desktop-genera--welcome-output-truncated-p)
+      (setq lispm-desktop-genera--listener-ai-active t
+            lispm-desktop-genera--listener-output "first\nlast")
+      (cl-letf (((symbol-function 'frame-char-height) (lambda (&rest _) 16))
+                ((symbol-function 'lispm-system-agent) #'ignore)
+                ((symbol-function 'lispm-agent-working-p) (lambda (_) t)))
+        (should (string-search ">last</text>" (lispm-desktop-genera-welcome-svg 640 140)))
+        (should lispm-desktop-genera--welcome-output-truncated-p)
+        (lispm-desktop-genera-welcome-svg 640 240)
+        (should-not lispm-desktop-genera--welcome-output-truncated-p)))))
+
 (ert-deftest lispm-desktop-visual-genera-tall-native-prompt ()
   "Extra lines of output never displace the native command or the footer."
   (cl-letf (((symbol-function 'frame-char-height) (lambda (&optional _) 40)))

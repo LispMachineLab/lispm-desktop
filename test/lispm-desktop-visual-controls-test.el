@@ -14,7 +14,10 @@
 (require 'lispm-desktop-genera)
 (require 'lispm-desktop-win3)
 (require 'lispm-desktop-platinum-scroll)
+(require 'lispm-desktop-welcome)
+(require 'lispm-ui-look-glow)
 (require 'lispm-ui-raster)
+(require 'lispm-ui-tokens)
 
 (declare-function lispm-desktop-test--pixel "lispm-desktop-test" (svg x y))
 (declare-function lispm-desktop-test--size "lispm-desktop-test" (svg))
@@ -89,6 +92,19 @@
           (should (equal (lispm-desktop-test--pixel focus 6 6)
                          (plist-get lispm-ui-current-palette :text))))))))
 
+(ert-deftest lispm-desktop-visual-controls-welcome-glow-press ()
+  "Both the action and its shortcut stay readable while the mouse is down."
+  (dolist (look '(phosphor neon))
+    (let* ((lispm-desktop-look look)
+           (lispm-ui-current-palette (lispm-ui-look-palette look))
+           (svg (lispm-desktop-welcome--button-svg "Open Project" "C-x p p" 225 'pressed))
+           (ground (dom-attr (car (dom-by-tag svg 'path)) 'fill))
+           (labels (last (dom-by-tag svg 'text) 2)))
+      (should (equal (mapcar (lambda (node) (car (dom-children node))) labels)
+                     '("Open Project" "C-x p p")))
+      (dolist (label labels)
+        (should (>= (lispm-ui-contrast-ratio (dom-attr label 'fill) ground) 4.5))))))
+
 (ert-deftest lispm-desktop-visual-controls-win3-tabs ()
   "A Win3 tab opens into the pane only while selected."
   (let* ((lispm-desktop-look 'win3)
@@ -135,6 +151,18 @@
             (set-frame-parameter frame 'lispm-ui-scroll-thumb nil)
             (should-not (seq-some #'press '(0 10 23)))))
       (modify-frame-parameters frame old))))
+
+(ert-deftest lispm-desktop-visual-controls-win3-track-only ()
+  "An arrowless bar must offer no invisible line-step targets."
+  (let ((lispm-desktop-look 'win3))
+    (dolist (height '(12 14 15 16 17))
+      ;; Earlier UI releases disable the entire bar at these heights.
+      (when-let* ((thumb (lispm-ui-scroll-thumb height 0 100 0 1000))
+                  (layout (lispm-ui-scroll-layout height)))
+        (dotimes (y height)
+          (let ((hit (lispm-desktop-platinum--scroll-hit layout thumb y)))
+            (should-not (eq (car-safe hit) 'line))))
+        (should (eq (lispm-desktop-platinum--scroll-hit layout thumb (car thumb)) 'drag))))))
 
 (ert-deftest lispm-desktop-visual-controls-system-icons ()
   "Each look resolves crisp, native-sized system icons before the fallback."

@@ -10,9 +10,21 @@ trap 'rm -rf "$test_root"' 0
 trap 'exit 130' INT TERM
 test_emacs=${EMACS:-emacs}
 test_emacs=$(command -v "$test_emacs")
+host_path=$PATH
 
 # Use only install.sh's definitions, preserving the production entry point.
 sed '/^main "\$@"$/d' "$source_root/install.sh" >"$test_root/functions.sh"
+
+# Updating both pins also makes install.sh change, the file watched by the
+# desktop's Software Update detector in both split and monorepo layouts.
+# shellcheck disable=SC1091
+(
+  . "$test_root/functions.sh"
+  file=$source_root/scripts/install/runtime.sh
+  [ "$(git hash-object --stdin <"$file")" = "$RUNTIME_BLOB" ]
+  [ "$(sha256 "$file")" = "$RUNTIME_SHA256" ]
+)
+printf 'PASS installer pins match scripts/install/runtime.sh\n'
 
 # Platform checks run before any installation, including under Rosetta.
 # The generated definitions call these platform stubs indirectly.
@@ -66,6 +78,8 @@ printf '%s\n' 'PASS: Apple silicon and Rosetta accepted; Intel Mac rejected'
   [ "$EMACS_PROGRAM" = "$test_emacs" ]
   HOME=$test_root/freebsd-user
   DESKTOP=$source_root
+  WORK=$test_root
+  load_runtime
   make_launcher
   grep -Fq "exec \"$test_emacs\" --init-directory=\"$USER_DIR\"" "$HOME/.local/bin/lispm"
 )
@@ -215,12 +229,10 @@ git -C "$lispm_origin" tag v0.2.0
 desktop_new=$(git -C "$lispm_origin" rev-parse HEAD)
 
 # The external sibling participates in the real production fetch loop.
-for project in lispm-browser; do
-  fixture_repository "$test_root/remotes/$project.git"
-  printf 'fixture\n' >"$test_root/remotes/$project.git/source.txt"
-  fixture_commit "$test_root/remotes/$project.git" initial
-  git -C "$test_root/remotes/$project.git" tag v0.1.0
-done
+fixture_repository "$test_root/remotes/lispm-browser.git"
+printf 'fixture\n' >"$test_root/remotes/lispm-browser.git/source.txt"
+fixture_commit "$test_root/remotes/lispm-browser.git" initial
+git -C "$test_root/remotes/lispm-browser.git" tag v0.1.0
 
 # Prepare an installed old monorepo following main under sys/lispm.
 fixture_profile() {
@@ -499,12 +511,20 @@ for name in lispm-desktop lispm-ui lispm-kernel lispm-agent lispm-browser; do
   if [ "$name" = lispm-desktop ]; then
     printf ';;; init.el\n' >"$work/init.el"
     printf ';;; early-init.el\n' >"$work/early-init.el"
+    mkdir "$work/linux"
+    printf 'icon\n' >"$work/linux/lispm.png"
   else
     printf ';;; %s\n' "$name" >"$work/$name.el"
   fi
   git -C "$work" add .
   git -C "$work" commit -q -m "Initial $name"
   git -C "$work" tag v0.1.0
+  if [ "$name" = lispm-desktop ]; then
+    # main has the helper, but a fresh checkout still follows the last tag.
+    mkdir -p "$work/scripts/install"
+    cp "$source_root/scripts/install/runtime.sh" "$work/scripts/install/"
+    fixture_commit "$work" 'Split installer'
+  fi
   git clone -q --bare "$work" "$split_repos/$name.git"
 done
 
@@ -552,3 +572,57 @@ printf ';;; init.el\n;; Managed by LispM install.sh\n(load "../sys/lispm/desktop
 grep -Fq '../sys/lispm-desktop/init.el' "$broken_home/user/init.el"
 grep -Fq '../sys/lispm-desktop/early-init.el' "$broken_home/user/early-init.el"
 printf 'PASS install.sh recovers monorepo missing desktop/init.el into 4-repo split layout\n'
+
+# Exercise the production stdin entry point on a local-only FreeBSD fixture.
+# The tagged checkout must stay pinned while its fetched Git objects supply
+# the helper.  Downloading it or executing an unrelated cwd copy is an error.
+boot="$test_root/bootstrap"
+mkdir -p "$boot/bin" "$boot/scripts/install" "$boot/home"
+ln -s "$split_repos" "$boot/LispMachineLab"
+printf 'exit 93\n' >"$boot/scripts/install/runtime.sh"
+cat >"$boot/bin/uname" <<'EOF'
+#!/bin/sh
+case $1 in -s) echo FreeBSD ;; -m) echo amd64 ;; esac
+EOF
+cat >"$boot/bin/emacs" <<'EOF'
+#!/bin/sh
+case $* in
+  *version*) echo ok ;;
+  *xwidget*) echo yes ;;
+  *pinned-sha256*) echo no ;;
+  *) echo 'LISPM-PACKAGE fixture (1/1)' ;;
+esac
+EOF
+printf '#!/bin/sh\nexit 1\n' >"$boot/bin/pgrep"
+printf '#!/bin/sh\nexit 94\n' >"$boot/bin/curl"
+chmod +x "$boot"/bin/*
+(
+  cd "$boot"
+  env -i PATH="$boot/bin:$host_path" HOME="$boot/home" LISPM_OPEN=0 \
+    LISPM_HOME="$boot/home/.lispm" LISPM_EMACS_BIN="$boot/bin/emacs" \
+    LISPM_GITHUB_URL="file://$boot" XDG_DATA_HOME="$boot/home/share" \
+    GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file sh <"$source_root/install.sh"
+) >"$boot/pipe.log" 2>&1 || { cat "$boot/pipe.log" >&2; exit 1; }
+test -x "$boot/home/.local/bin/lispm"
+test -s "$boot/home/share/applications/lispm.desktop"
+test ! -e "$boot/home/.lispm/sys/lispm-desktop/scripts/install/runtime.sh"
+git -C "$boot/home/.lispm/sys/lispm-desktop" describe --exact-match --tags | grep -Fx v0.1.0
+grep -Fq 'fixture (1/1)' "$boot/pipe.log"
+printf 'PASS stdin installer uses the matching fetched helper without moving the release\n'
+
+# A truncated download, even if syntactically valid, must never execute.
+# shellcheck disable=SC1091,SC2034,SC2329
+if (
+  . "$test_root/functions.sh"
+  WORK=$boot
+  LISPM_REPO=$boot
+  DESKTOP=$boot
+  curl() { printf 'touch "%s/executed"\n' "$boot"; }
+  load_runtime
+) >"$boot/refusal.log" 2>&1; then
+  printf 'FAIL: unverified installer helper accepted\n' >&2
+  exit 1
+fi
+test ! -e "$boot/executed"
+grep -q 'checksum' "$boot/refusal.log"
+printf 'PASS unverified installer helper rejected\n'

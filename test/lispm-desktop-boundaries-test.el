@@ -59,6 +59,29 @@
     (file-name-directory (or load-file-name buffer-file-name))))
   "Root directory of the `lispm-desktop' checkout.")
 
+(ert-deftest lispm-desktop-boundaries-test-source-line-limit ()
+  "Limit each source, entry point and test file to 1000 physical lines."
+  (let ((default-directory lispm-desktop-boundaries-test--root)
+        (extensions '("el" "rs" "sh" "ps1" "cmd" "bat" "py" "swift" "c" "h"
+                      "m" "mm" "js" "ts" "yaml" "yml" "patch"))
+        oversized)
+    ;; Include new files before staging.  Git excludes ignored directories
+    ;; such as .deps, elpa and Cargo's target, even in a linked worktree.
+    (with-temp-buffer
+      (should (zerop (process-file "git" nil t nil "ls-files" "-z" "--cached"
+                                   "--others" "--exclude-standard" "--" ".")))
+      (dolist (file (split-string (buffer-string) "\0" t))
+        (when (and (or (equal (file-name-nondirectory file) "Makefile")
+                       (member (file-name-extension file) extensions))
+                   (file-regular-p file) (not (file-symlink-p file)))
+          (with-temp-buffer
+            (insert-file-contents-literally file)
+            (let ((lines (count-lines (point-min) (point-max))))
+              (when (> lines 1000)
+                (push (format "%s (%d)" file lines) oversized)))))))
+    (when oversized
+      (ert-fail (concat "Over 1000 lines\n" (mapconcat #'identity (sort oversized) "\n"))))))
+
 (defun lispm-desktop-boundaries-test--finder-dir ()
   "Return the bundled Finder directory in standalone or monorepo layouts."
   (or (seq-find #'file-directory-p

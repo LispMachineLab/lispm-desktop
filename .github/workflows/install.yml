@@ -9,12 +9,16 @@ on:
     branches: [main]
     paths:
       - install.sh
+      - scripts/install/**
       - install.ps1
       - macos/**
       - linux/**
       - early-init.el
       - init.el
       - lisp/lispm-desktop-deps.el
+      - lisp/deps/**
+      - lisp/term/**
+      - lisp/watchdog/**
       - lisp/lispm-desktop-store-installer.el
       - lisp/lispm-desktop-update-safety.el
       - lisp/lispm-desktop-early.el
@@ -25,12 +29,16 @@ on:
   pull_request:
     paths:
       - install.sh
+      - scripts/install/**
       - install.ps1
       - macos/**
       - linux/**
       - early-init.el
       - init.el
       - lisp/lispm-desktop-deps.el
+      - lisp/deps/**
+      - lisp/term/**
+      - lisp/watchdog/**
       - lisp/lispm-desktop-store-installer.el
       - lisp/lispm-desktop-update-safety.el
       - lisp/lispm-desktop-early.el

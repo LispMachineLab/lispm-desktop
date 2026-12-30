@@ -701,36 +701,6 @@ component is restored and cleaned up, or signals
      ";; Revisions suppressed after automatic update rollback.")
     existing))
 
-(defun lispm-watchdog-unsuppress-components (components &optional profile-dir)
-  "Clear suppression entries only for directories present in COMPONENTS."
-  (let ((existing (lispm-watchdog-suppressed-targets profile-dir)))
-    (when existing
-      (let* ((dirs (mapcar (lambda (comp)
-                             (lispm-watchdog--canonical-dir (plist-get comp :directory)))
-                           components))
-             (remaining (seq-remove (lambda (entry) (member (car entry) dirs)) existing)))
-        (if remaining
-            (lispm-watchdog--write-eld
-             (lispm-watchdog-suppressed-file profile-dir)
-             remaining
-             ";; Revisions suppressed after automatic update rollback.")
-          (lispm-watchdog-clear-suppressed profile-dir))
-        remaining))))
-
-(defun lispm-watchdog-target-suppressed-p (directory target &optional profile-dir)
-  "Return non-nil when TARGET revision for DIRECTORY is suppressed."
-  (when-let* ((targets (lispm-watchdog-suppressed-targets profile-dir))
-              ((and (stringp directory) (stringp target) (file-exists-p directory))))
-    (let* ((key (lispm-watchdog--canonical-dir directory))
-           (entry (assoc key targets)))
-      (and entry (equal (cdr entry) target)))))
-
-(defun lispm-watchdog-clear-suppressed (&optional profile-dir)
-  "Clear suppressed rollback targets under PROFILE-DIR."
-  (let ((file (lispm-watchdog-suppressed-file profile-dir)))
-    (when (file-exists-p file)
-      (delete-file file))))
-
 ;;;; Transaction persistence & recovery execution
 
 (defun lispm-watchdog-read-transaction (&optional profile-dir)
@@ -1000,5 +970,6 @@ Used when authentication is cancelled or the user quits intentionally."
 (if (and load-file-name
          (equal (file-name-nondirectory load-file-name) "lispm-watchdog.el"))
     (provide 'lispm-watchdog-bootstrap)
+  (require 'lispm-desktop-watchdog-targets "watchdog/lispm-desktop-watchdog-targets")
   (provide 'lispm-desktop-watchdog))
 ;;; lispm-desktop-watchdog.el ends here
