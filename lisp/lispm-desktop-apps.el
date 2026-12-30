@@ -196,8 +196,7 @@ and those of its windows that are out.  They carry the frame parameter
 (defun lispm-desktop-apps--screen-origin (screen)
   "Return where SCREEN's inside starts on the computer's screen: (X . Y).
 A child frame's position counts from there."
-  (pcase-let ((`(,left ,top . ,_) (frame-edges screen 'native-edges)))
-    (cons left top)))
+  (lispm-desktop-platinum-origin screen))
 
 (defun lispm-desktop-apps--geometry (frame)
   "Return where FRAME is: (LEFT TOP TEXT-WIDTH TEXT-HEIGHT) in pixels, over

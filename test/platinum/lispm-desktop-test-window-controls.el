@@ -684,6 +684,37 @@ The tab and mode line press positions count from the whole window."
                        '(-972 . 256)))
         (should-not (lispm-desktop-platinum--press-pixels '(down-mouse-1 (nil))))))))
 
+(ert-deftest lispm-desktop-test-outline-ns-toolbar-offset ()
+  "Native edges can include a 24 px toolbar absent from child coordinates."
+  (let ((window (selected-window))
+        (backend 'ns)
+        (bottom 894))
+    (lispm-desktop-test--with-frames lispm-desktop-test--window-frames
+      (set-frame-parameter 'screen 'size '(1216 . 740))
+      (cl-letf (((symbol-function 'framep) (lambda (_) backend))
+                ((symbol-function 'window-frame) (lambda (&optional _) 'window))
+                ((symbol-function 'window-pixel-edges) (lambda (&optional _) '(0 0 681 432)))
+                ((symbol-function 'frame-edges)
+                 (lambda (frame kind)
+                   (should (eq frame 'screen))
+                   (should (eq kind 'native-edges))
+                   (list 168 130 1384 bottom))))
+        (let ((press (list 'down-mouse-1 (list window 'tab-line '(180 . 10)))))
+          (should (equal (lispm-desktop-platinum--press-pixels press) '(448 . 214)))
+          (should (equal (lispm-desktop-apps--screen-origin 'screen) '(168 . 154)))
+          (should (equal (lispm-desktop-coherence--screen-rectangle 'screen) '(168 154 1216 740)))
+          (setq bottom 870)
+          (should (equal (lispm-desktop-platinum--press-pixels press) '(448 . 190)))
+          (setq bottom 894 backend 'x)
+          (should (equal (lispm-desktop-platinum--press-pixels press) '(448 . 190)))
+          ;; A detached note stores its location relative to the same view.
+          (setq backend 'ns)
+          (set-frame-parameter 'outer 'parent-frame nil)
+          (set-frame-parameter 'outer 'position '(262 . 203))
+          (set-frame-parameter 'window 'lispm-desktop-out 'screen)
+          (should (equal (lispm-desktop-app-stickies--frame-geometry 'window)
+                         '(100 50 400 300))))))))
+
 (ert-deftest lispm-desktop-test-outline-growth-stops-at-the-desktop ()
   "Grow into the remaining 20 pixels without moving the opposite corner.
 A move this small also stays inside.  Detached windows grow freely."

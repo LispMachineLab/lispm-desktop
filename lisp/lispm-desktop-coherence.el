@@ -155,7 +155,7 @@ Both are (X Y WIDTH HEIGHT)."
 
 (defun lispm-desktop-coherence--screen-rectangle (screen)
   "Return SCREEN's inside on the computer's screen: (X Y WIDTH HEIGHT)."
-  (pcase-let ((`(,left ,top ,right ,bottom) (frame-edges screen 'native-edges)))
+  (pcase-let ((`(,left ,top ,right ,bottom) (lispm-desktop-platinum-view-edges screen)))
     (list left top (- right left) (- bottom top))))
 
 ;;;; The minibuffer of the windows out

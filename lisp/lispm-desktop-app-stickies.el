@@ -163,7 +163,7 @@ it rolls down to."
   (pcase-let ((`(,left . ,top) (lispm-desktop-platinum-window-position frame)))
     (when-let* ((screen (and (not (lispm-desktop-platinum-window-parent frame))
                              (lispm-desktop-apps-out-p frame))))
-      (pcase-let ((`(,x ,y . ,_) (frame-edges screen 'native-edges)))
+      (pcase-let ((`(,x . ,y) (lispm-desktop-apps--screen-origin screen)))
         (setq left (- left x) top (- top y))))
     (list left top (frame-text-width frame)
           (or (lispm-desktop-platinum-rolled-up-height frame) (frame-text-height frame)))))

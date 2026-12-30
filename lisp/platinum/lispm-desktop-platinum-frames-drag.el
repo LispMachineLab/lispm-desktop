@@ -410,12 +410,23 @@ from a longer outline are hidden."
       (when (and (frame-live-p frame) (frame-visible-p frame))
         (make-frame-invisible frame t)))))
 
+(defun lispm-desktop-platinum-view-edges (frame)
+  "Return FRAME's view edges in the coordinates used by child frames.
+On NS, native edges include the toolbar above the Emacs view even
+when tool-bar-lines is zero.  The view ends at the native bottom.
+Use its pixel height to exclude just the toolbar, retaining borders."
+  (let ((edges (frame-edges frame 'native-edges)))
+    (if (eq (framep frame) 'ns)
+        (pcase-let ((`(,left ,_ ,right ,bottom) edges))
+          (list left (- bottom (frame-pixel-height frame)) right bottom))
+      edges)))
+
 (defun lispm-desktop-platinum-origin (parent)
   "Return where PARENT's inside starts on the computer's screen, (X . Y),
 or (0 . 0) when PARENT is nil, the computer's screen itself."
   (if (null parent)
       '(0 . 0)
-    (pcase-let ((`(,left ,top . ,_) (frame-edges parent 'native-edges)))
+    (pcase-let ((`(,left ,top . ,_) (lispm-desktop-platinum-view-edges parent)))
       (cons left top))))
 
 (defun lispm-desktop-platinum-tty-pointer ()
@@ -545,7 +556,7 @@ see `lispm-desktop-app-window--tty-geometry'."
 
 (defun lispm-desktop-platinum--press-pixels (event)
   "Return the screen pixel of the initial mouse press EVENT, if known.
-On NS a child frame's edges count from its parent's native origin.
+On NS a child frame's edges count from its parent's view origin.
 A tab, header or mode line reports a position within the whole window, while
 text reports a position within its body.  Use these coordinates only
 for the anchor.  Motion and release still need absolute pointer samples,
