@@ -33,6 +33,7 @@
 (require 'cl-lib)
 (require 'project)
 (require 'seq)
+(require 'text-property-search)
 (require 'lispm-ui-frp)
 (require 'lispm-desktop-platinum)
 (require 'lispm-desktop-i18n)
@@ -43,6 +44,8 @@
 (declare-function treemacs-get-local-buffer "treemacs-scope" ())
 (declare-function treemacs-get-local-window "treemacs-scope" ())
 (declare-function treemacs-select-window "treemacs" (&optional arg))
+(declare-function treemacs-refresh "treemacs-interface" ())
+(declare-function treemacs-add-and-display-current-project-exclusively "treemacs" ())
 
 ;;;; Left sidebar views
 ;;
@@ -394,20 +397,59 @@ it is shown in the sidebar, never in the main area."
   (when-let* ((window (get-buffer-window (lispm-desktop-sidebar--list-buffer view))))
     (delete-window window)))
 
+(defun lispm-desktop-sidebar--anchor (position)
+  "Record the row identity, line and in-row offset at POSITION."
+  (save-excursion
+    (goto-char position)
+    (let ((start (line-beginning-position)))
+      (list (get-text-property start 'lispm-desktop-sidebar-row-key)
+            (line-number-at-pos) (- (point) start)))))
+
+(defun lispm-desktop-sidebar--resolve (anchor &optional viewport)
+  "Recover ANCHOR after redraw, optionally for a VIEWPORT start.
+Only unkeyed rows and scroll positions may fall back to a line number.
+A missing action target must leave point on the inert column heading."
+  (pcase-let ((`(,key ,line ,offset) anchor))
+    (save-excursion
+      (goto-char (point-min))
+      (let ((match (and key (text-property-search-forward
+                             'lispm-desktop-sidebar-row-key key #'equal))))
+        (cond (match (goto-char (prop-match-beginning match)))
+              ((or viewport (null key))
+               (goto-char (point-min))
+               (forward-line (1- line)))
+              (t (goto-char (point-min)) (setq offset 0))))
+      (min (+ (point) offset) (line-end-position)))))
+
+(defun lispm-desktop-sidebar--window-anchors (window)
+  "Record both the action target and visible top row of WINDOW."
+  (list window (lispm-desktop-sidebar--anchor (window-point window))
+        (lispm-desktop-sidebar--anchor (window-start window))
+        (window-vscroll window t)))
+
+(defun lispm-desktop-sidebar--preserve-rows (draw)
+  "Call DRAW, retaining the current list's selection and each viewport."
+  (let ((anchor (lispm-desktop-sidebar--anchor (point)))
+        (views (mapcar #'lispm-desktop-sidebar--window-anchors
+                       (get-buffer-window-list (current-buffer) nil t))))
+    (funcall draw)
+    (goto-char (lispm-desktop-sidebar--resolve anchor))
+    (pcase-dolist (`(,window ,target ,start ,scroll) views)
+      (when (and (window-live-p window) (eq (window-buffer window) (current-buffer)))
+        (set-window-point window (lispm-desktop-sidebar--resolve target))
+        (set-window-start window (lispm-desktop-sidebar--resolve start t) t)
+        (set-window-vscroll window scroll t)))))
+
 (defun lispm-desktop-sidebar-refresh-list (view)
   "Draw list VIEW anew when visible (or mark dirty when hidden)."
   (when-let* ((buffer (get-buffer (lispm-desktop-sidebar--list-buffer view))))
     (with-current-buffer buffer
-      (let ((window (get-buffer-window buffer t)))
-        (if (not (or noninteractive window))
-            (setq-local lispm-desktop-sidebar--dirty t)
-          (let ((line (line-number-at-pos)))
-            (funcall (plist-get (alist-get view lispm-desktop-sidebar-views) :render))
-            (setq-local lispm-desktop-sidebar--dirty nil
-                        lispm-desktop-sidebar--rendered-at (float-time))
-            (goto-char (point-min))
-            (forward-line (1- line))
-            (when window (set-window-point window (point)))))))))
+      (if (not (or noninteractive (get-buffer-window buffer t)))
+          (setq-local lispm-desktop-sidebar--dirty t)
+        (lispm-desktop-sidebar--preserve-rows
+         (plist-get (alist-get view lispm-desktop-sidebar-views) :render))
+        (setq-local lispm-desktop-sidebar--dirty nil
+                    lispm-desktop-sidebar--rendered-at (float-time))))))
 
 (defun lispm-desktop-sidebar--refresh-lists ()
   "Draw every list view anew where it exists, as in another language."

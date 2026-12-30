@@ -166,7 +166,8 @@ NOW dates the sessions; RUNNING-IDS are the ids of sessions live terminals
 run.  The project is a row with a disclosure triangle, as a folder in a
 Finder list; its sessions are rows at the project's own indentation,
 newest first."
-  (let* ((folded (lispm-desktop-agent-list--folded-p group now))
+  (let* ((start (point))
+         (folded (lispm-desktop-agent-list--folded-p group now))
          (directory (plist-get group :dir))
          (chats (plist-get group :chats))
          (sessions (plist-get group :sessions)))
@@ -183,6 +184,8 @@ newest first."
      (apply-partially #'lispm-agents-open-project directory)
      (if chats (lispm-desktop-tr "Open project-less conversations")
        (lispm-desktop-tr "Open %s" directory)))
+    (put-text-property start (1- (point)) 'lispm-desktop-sidebar-row-key
+                       (cons 'project (plist-get group :key)))
     (unless folded
       ;; The sessions are a tree: one a session started goes under it,
       ;; and the preview counts recorded root sessions.  New terminals
@@ -208,7 +211,8 @@ newest first."
                (lispm-desktop-agent-list--running-label row)
                (apply-partially #'lispm-agents-show row)
                (lispm-desktop-tr "Show this terminal")
-               (list 'lispm-desktop-agent-list-buffer row) 0)
+               (list 'lispm-desktop-agent-list-buffer row
+                     'lispm-desktop-sidebar-row-key row) 0)
             (lispm-desktop-agent-list--insert-session row 0 now running-ids chats directory)))
         (when (or expanded (> (length trees) (length shown)))
           (lispm-desktop-sidebar-insert-entry
@@ -221,7 +225,7 @@ newest first."
            nil
            (apply-partially #'lispm-desktop-agent-list--toggle-expanded (plist-get group :key))
            (lispm-desktop-tr "Toggle the full session list of this project")
-           nil 0))))))
+           (list 'lispm-desktop-sidebar-row-key (cons 'more (plist-get group :key))) 0))))))
 
 (defun lispm-desktop-agent-list--waiting-p (session running-ids)
   "Return non-nil when SESSION runs, its id among RUNNING-IDS, and its
@@ -293,7 +297,8 @@ DIRECTORY is its directory."
      (apply-partially #'lispm-agents-resume-session session)
      (lispm-desktop-agent-list--session-help session resumable location archived)
      (list 'lispm-agents-session session 'keymap lispm-desktop-agent-list-entry-map
-           'lispm-desktop-agent-list-buffer buffer)
+           'lispm-desktop-agent-list-buffer buffer
+           'lispm-desktop-sidebar-row-key (list 'session (plist-get session :agent) id))
      depth
      (when subtrees (lispm-ui-triangle opened))
      (when subtrees
