@@ -193,6 +193,24 @@ Restore/Minimize/Maximize state, and draws a distinct restore button glyph."
                 (should-not (plist-get (nth 4 menu) :enabled)))))
         (set-frame-parameter frame 'lispm-desktop-window old)))))
 
+(ert-deftest lispm-desktop-test-menu-bar-status-not-a-title ()
+  "Clipped and fully hidden Application menus leave the status area alone."
+  (let ((frame (selected-frame))
+        (menus '(40 60 60))
+        (width 200))
+    (cl-letf (((symbol-function 'lispm-desktop-platinum--menu-item-width) #'identity)
+              ((symbol-function 'lispm-desktop-platinum-menu-status) (lambda () '(30 50)))
+              ((symbol-function 'frame-inner-width) (lambda (&optional _) width)))
+      (cl-flet ((hit (x)
+                  (lispm-desktop-platinum--menu-index-at
+                   (list frame 'tab-bar (cons x 5) 100) frame menus)))
+        (should (equal (mapcar #'hit '(0 39 40 99 100 142 175 179 180 199 200))
+                       '(0 0 1 1 nil nil nil nil 2 2 nil)))
+        (setq width 150)
+        (should-not (hit 149))
+        (setq width 300)
+        (should (equal (mapcar #'hit '(100 179 239 240 299)) '(nil nil nil 2 2)))))))
+
 (ert-deftest lispm-desktop-test-menu-bar-click-and-key-walk ()
   "One menu bar walk follows arrows or a complete title click, then restores once."
   (let* ((lispm-desktop-look 'platinum)
@@ -214,6 +232,7 @@ Restore/Minimize/Maximize state, and draws a distinct restore button glyph."
     (lispm-desktop-test--with-menu-events
       (cl-letf (((symbol-function 'lispm-desktop-platinum--menu-bar-titles) (lambda () menus))
                 ((symbol-function 'lispm-desktop-platinum-lambda-items) items)
+                ((symbol-function 'lispm-desktop-platinum-menu-status) #'ignore)
                 ((symbol-function 'lispm-desktop-platinum--menu-item-width) (lambda (_) 36))
                 ((symbol-function 'frame-inner-width) (lambda (&optional _) 300)))
         (cl-flet ((walk (start events)

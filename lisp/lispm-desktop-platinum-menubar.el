@@ -218,6 +218,10 @@ or WIDTH columns on a text terminal."
                                                                           width)))))
         #'ignore))
 
+(defun lispm-desktop-platinum--menu-items-width (items)
+  "Return the combined display width of menu bar ITEMS."
+  (apply #'+ (mapcar #'lispm-desktop-platinum--menu-item-width items)))
+
 (defun lispm-desktop-platinum-menu-bar-line ()
   "Return the whole menu bar, as `tab-bar-format' takes it: the λ menu and
 the frontmost application's menus at its left end, the status and the
@@ -225,7 +229,7 @@ Application menu at its right, and the bar's own stretch between them,
 so its lines run from edge to edge."
   (let* ((left (lispm-desktop-platinum-menu-bar))
          (right (append (lispm-desktop-platinum-menu-status) (lispm-desktop-platinum-application-menu)))
-         (used (apply #'+ (mapcar #'lispm-desktop-platinum--menu-item-width (append left right)))))
+         (used (lispm-desktop-platinum--menu-items-width (append left right))))
     (append left (list (lispm-desktop-platinum--menu-filler (max 0 (- (frame-inner-width) used)))) right)))
 
 (defun lispm-desktop-platinum--lambda ()
@@ -414,7 +418,12 @@ Status items and unused space between the two ends are not menu titles."
       (cl-loop for (item . rest) on menus
                for index from 0
                for width = (lispm-desktop-platinum--menu-item-width item)
-               for left = (if rest edge (max edge (- (frame-inner-width frame) width)))
+               ;; When the stretch vanishes, the status items push the
+               ;; Application title past the right edge.  Never hit the clock.
+               for left = (if rest edge
+                            (max (- (frame-inner-width frame) width)
+                                 (+ edge (lispm-desktop-platinum--menu-items-width
+                                          (lispm-desktop-platinum-menu-status)))))
                do (setq edge (+ left width))
                when (and (<= left x) (< x edge)) return index))))
 
