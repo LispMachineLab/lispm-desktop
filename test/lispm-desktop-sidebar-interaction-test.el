@@ -20,10 +20,11 @@
     (list :agent 'demo :id (number-to-string number) :cwd "~/demo/"
           :title (format "Task %d" number) :time time :started time)))
 
-(defun lispm-desktop-sidebar-test--with-list (reader check)
-  "Run CHECK with the agents window selected and READER as its only source."
+(defun lispm-desktop-sidebar-test--with-list (reader check &optional live)
+  "Run CHECK in the selected agents window with READER and optional LIVE buffer."
   (let* ((lispm-agents-defined
-          `((demo :name "Demo" :icon (identity "D" nil) :sessions ,reader)))
+          `((demo :name "Demo" :icon (identity "D" nil) :sessions ,reader
+                  :buffer-p ,(and live (lambda (buffer) (eq buffer live))))))
          (lispm-agents-session-readers `((demo . ,reader)))
          (lispm-agents--archived nil)
          (lispm-agents--session-parents nil)
@@ -69,6 +70,21 @@
            (call-interactively (key-binding (kbd "a"))))
          (should (equal target "27")))))))
 
+(ert-deftest lispm-desktop-sidebar-interaction-narrower-row-keeps-action ()
+  "Keep a selection near the old right edge inside the shortened button."
+  (let ((task (lispm-desktop-sidebar-test--task 1)))
+    (setf (plist-get task :title) (make-string 100 ?a))
+    (lispm-desktop-sidebar-test--with-list
+     (lambda () (list task))
+     (lambda ()
+       (window-resize (selected-window) 20 t t)
+       (lispm-desktop-sidebar--refit-columns (selected-window))
+       (goto-char (text-property-any (point-min) (point-max) 'lispm-agents-session task))
+       (goto-char (1- (line-end-position)))
+       (window-resize (selected-window) -20 t t)
+       (lispm-desktop-sidebar--refit-columns (selected-window))
+       (should (eq (lispm-desktop-agent-list--session-at-point) task))))))
+
 (ert-deftest lispm-desktop-sidebar-interaction-missing-target-is-inert ()
   "The next row must never inherit an archive action when a session vanishes."
   (let ((tasks (mapcar #'lispm-desktop-sidebar-test--task '(1 2 3))))
@@ -110,6 +126,31 @@
              (lispm-desktop-agent-list--toggle-expanded key)
              (should (= (count-lines (point-min) (point-max)) 17))
              (should (text-property-any (point-min) (point-max) 'action action)))))))))
+
+(ert-deftest lispm-desktop-sidebar-interaction-exit-before-idle-refresh ()
+  "An exited session stays selectable on disclosure and resize until refresh."
+  (with-temp-buffer
+    (setq-local default-directory (expand-file-name "~/demo/")
+                lispm-agents-buffer-session-id "1")
+    (let ((live (current-buffer))
+          (task (lispm-desktop-sidebar-test--task 1))
+          (lispm-agents-status-functions
+           (list (lambda (buffer) (should (buffer-live-p buffer)) nil))))
+      (lispm-desktop-sidebar-test--with-list
+       (lambda () (list task))
+       (lambda ()
+         (let ((group (car (lispm-desktop-agent-list--model-groups
+                            lispm-desktop-agent-list--model))))
+           (should (text-property-any (point-min) (point-max)
+                                      'lispm-desktop-agent-list-buffer live))
+           (kill-buffer live)
+           (lispm-desktop-agent-list--toggle-fold group)
+           (lispm-desktop-agent-list--toggle-fold group)
+           (goto-char (text-property-any (point-min) (point-max) 'lispm-agents-session task))
+           (should-not (get-text-property (point) 'lispm-desktop-agent-list-buffer))
+           (lispm-desktop-sidebar-preserve-rows #'lispm-desktop-agent-list--refit)
+           (should (eq (lispm-desktop-agent-list--session-at-point) task))))
+       live))))
 
 (ert-deftest lispm-desktop-sidebar-interaction-resize-does-not-invalidate ()
   "Geometry changes only fit cached data; explicit refresh still reads it."
@@ -194,6 +235,20 @@
          (should (equal (mapcar #'window-point panes) '(150 370)))
          (should (equal (mapcar #'window-start panes) '(118 334)))
          (should (eq (window-buffer (selected-window)) b)))))))
+
+(ert-deftest lispm-desktop-sidebar-interaction-split-respects-sidebar-focus ()
+  "Restoring a split keeps sidebar focus unless the target requests it."
+  (lispm-desktop-sidebar-test--with-panes
+   (lambda (a b)
+     (let ((sidebar (window-with-parameter 'window-side 'left)))
+       (select-window sidebar)
+       (lispm-desktop-sidebar-select 'shells)
+       (lispm-desktop-sidebar-ensure 'agents b nil)
+       (should (eq (selected-window) sidebar))
+       (should (get-buffer-window a))
+       (lispm-desktop-sidebar-select 'shells)
+       (lispm-desktop-sidebar-ensure 'agents a t)
+       (should (eq (window-buffer (selected-window)) a))))))
 
 (ert-deftest lispm-desktop-sidebar-interaction-dead-primary-keeps-survivor ()
   "A dead pane cannot revive as another buffer or break the next switch."

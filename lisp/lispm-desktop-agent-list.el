@@ -248,13 +248,6 @@ newest first."
            (lispm-desktop-tr "Toggle the full session list of this project")
            (list 'lispm-desktop-sidebar-row-key (cons 'more (plist-get group :key))) 0))))))
 
-(defun lispm-desktop-agent-list--waiting-p (session running-ids)
-  "Return non-nil when SESSION runs, its id among RUNNING-IDS, and its
-agent waits for the user, see `lispm-agents-buffer-waiting-p'."
-  (let ((id (plist-get session :id)))
-    (and (member id running-ids)
-         (lispm-agents-buffer-waiting-p (lispm-agents-session-buffer id)))))
-
 (defun lispm-desktop-agent-list--session-help (session resumable location archived)
   "Return what the row of SESSION says of itself: that it is resumed, or
 opened as its transcript when not RESUMABLE, in LOCATION when that is
@@ -297,8 +290,9 @@ DIRECTORY is its directory."
                (id (plist-get session :id))
                (archived (lispm-agents-archived-p session))
                (opened (and subtrees (lispm-desktop-agent-list--opened-p session) t))
-               (waiting (lispm-desktop-agent-list--waiting-p session running-ids))
+               ;; A terminal can exit between the snapshot and a refit.
                (buffer (and (member id running-ids) (lispm-agents-session-buffer id)))
+               (waiting (and buffer (lispm-agents-buffer-waiting-p buffer)))
                (resumable (lispm-agents-session-resumable-p session))
                (location (lispm-agents-location-label
                           (plist-get session :cwd)
@@ -312,7 +306,7 @@ DIRECTORY is its directory."
            (waiting
             (propertize (plist-get session :title) 'face '(:inherit lispm-ui-list :weight bold)))
            (t (plist-get session :title)))
-     (if (member id running-ids)
+     (if buffer
          (lispm-desktop-agent-list--running-label buffer)
        (lispm-agents-age (plist-get session :time) now))
      (apply-partially #'lispm-agents-resume-session session)

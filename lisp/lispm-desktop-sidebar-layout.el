@@ -113,7 +113,12 @@ partial changes before falling back to one pane in that case."
                             (lispm-desktop-sidebar-layout-buffers layout))))
     (let ((before (current-window-configuration)))
       (condition-case-unless-debug nil
-          (progn (window-state-put state window) t)
+          (progn
+            ;; Restore the saved primary only when focus was in the main area.
+            (if (eq (selected-window) window)
+                (window-state-put state window)
+              (save-selected-window (window-state-put state window)))
+            t)
         (error (set-window-configuration before) nil)))))
 
 (defun lispm-desktop-sidebar-layout--fallback (layout predicate fallback)

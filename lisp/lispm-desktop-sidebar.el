@@ -416,12 +416,14 @@ A missing action target must leave point on the inert column heading."
       (goto-char (point-min))
       (let ((match (and key (text-property-search-forward
                              'lispm-desktop-sidebar-row-key key #'equal))))
-        (cond (match (goto-char (prop-match-beginning match)))
+        (cond (match
+               ;; The newline after a shortened row has no action.
+               (min (+ (prop-match-beginning match) offset) (1- (prop-match-end match))))
               ((or viewport (null key))
                (goto-char (point-min))
-               (forward-line (1- line)))
-              (t (goto-char (point-min)) (setq offset 0))))
-      (min (+ (point) offset) (line-end-position)))))
+               (forward-line (1- line))
+               (min (+ (point) offset) (line-end-position)))
+              (t (point-min)))))))
 
 (defun lispm-desktop-sidebar--window-anchors (window)
   "Record both the action target and visible top row of WINDOW."
