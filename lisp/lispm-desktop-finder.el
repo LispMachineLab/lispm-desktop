@@ -449,6 +449,12 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
   "Return non-nil while the Finder window is open."
   (lispm-desktop-app-window-open-p 'finder))
 
+(defun lispm-desktop-finder-can-open-p ()
+  "Return non-nil when the Finder window has exactly one item selected."
+  (lispm-desktop-finder--in
+    (and (lispm-desktop-finder--selected-item)
+         (not (lispm-finder-multiple-p)))))
+
 (defun lispm-desktop-finder--go-items ()
   "Return the items of the desktop's Go menu, moving the Finder window."
   (let ((open (lispm-desktop-finder-shown-p)))

@@ -25,6 +25,7 @@
 (defvar lispm-finder-extra-item-properties)
 
 (declare-function lispm-finder--buffer "lispm-finder" ())
+(declare-function lispm-finder--item-position "lispm-finder" (name &optional label))
 (declare-function lispm-finder--app "lispm-finder" (name))
 (declare-function lispm-finder--drag "lispm-finder" (name))
 (declare-function lispm-finder--call-render "lispm-finder" (&rest args))
@@ -141,6 +142,18 @@ the visible selection changed.  Navigation handles its own redraw."
         (lispm-finder--select-items
          (or lispm-finder--selected (car names)) names (car names))))))
 
+(defun lispm-finder--keyboard-select (name &optional extend)
+  "Select NAME from the keyboard, optionally using EXTEND for a range.
+Scrolling can have moved point away even when NAME is already selected."
+  (let ((same (equal name lispm-finder--selected)))
+    (if extend
+        (lispm-finder--extend-to name)
+      (lispm-finder--select-items name))
+    (when-let* ((same)
+                (window (get-buffer-window (current-buffer) t))
+                (position (lispm-finder--item-position name)))
+      (set-window-point window position))))
+
 (defun lispm-finder--step (step &optional extend)
   "Move focus STEP places, keeping the anchor when EXTEND is non-nil."
   (with-current-buffer (lispm-finder--buffer)
@@ -151,9 +164,7 @@ the visible selection changed.  Navigation handles its own redraw."
              (last (1- (length lispm-finder--items)))
              (next (if index (max 0 (min last (+ index step))) 0))
              (name (car (nth next lispm-finder--items))))
-        (if extend
-            (lispm-finder--extend-to name)
-          (lispm-finder--select-items name))))))
+        (lispm-finder--keyboard-select name extend)))))
 
 (defun lispm-finder-select-right ()
   "Select the next item."
@@ -196,7 +207,7 @@ the visible selection changed.  Navigation handles its own redraw."
     (let ((text (car lispm-finder--typed)))
       (when-let* ((item (seq-find (lambda (item) (string-prefix-p text (car item) t))
                                   lispm-finder--items)))
-        (lispm-finder--select-items (car item))))))
+        (lispm-finder--keyboard-select (car item))))))
 
 ;;;; Pointer targets and marquee
 

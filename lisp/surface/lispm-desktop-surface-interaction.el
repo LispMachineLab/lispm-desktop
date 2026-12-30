@@ -423,19 +423,23 @@ WINDOW, its text area: no floating window is in front of it there."
   "Return non-nil for a complete pixel position XY."
   (and (integerp (car-safe xy)) (integerp (cdr-safe xy))))
 
-(defun lispm-desktop--drag-press (event window)
-  "Locate a source text press EVENT in desktop WINDOW body pixels.
-Walk parent frames, just like `lispm-desktop--pointer'.  Avoid screen
-coordinates and retain the press even when the first poll comes late."
-  (when-let* (((lispm-ui-modal-mouse-down-p event))
-              (position (event-start event))
-              (source (posn-window position))
-              ((window-live-p source))
+(defun lispm-desktop--drag-event-pixel (position window)
+  "Translate mouse POSITION to desktop WINDOW body pixels.
+Dragging outside the initiating frame can yield a frame-relative
+position instead of a text position.  Use only the desktop's frame
+tree, as in `lispm-desktop--pointer', never screen coordinates."
+  (when-let* ((target (posn-window position))
+              (frame (cond ((frame-live-p target) target)
+                           ((and (window-live-p target) (not (posn-area position)))
+                            (window-frame target))))
               (xy (posn-x-y position))
               ((lispm-desktop--drag-pixel-p xy))
-              (box (lispm-desktop--frame-box (window-frame source)
-                                             (window-frame window))))
-    (pcase-let ((`(,left ,top . ,_) (window-inside-pixel-edges source))
+              (screen (window-frame window))
+              (box (if (eq screen frame) '(0 0)
+                     (lispm-desktop--frame-box frame screen))))
+    (pcase-let ((`(,left ,top . ,_) (if (windowp target)
+                                        (window-inside-pixel-edges target)
+                                      '(0 0)))
                 (`(,dx ,dy . ,_) (window-inside-pixel-edges window)))
       (cons (- (+ (car box) left (car xy)) dx)
             (- (+ (cadr box) top (cdr xy)) dy)))))
@@ -469,6 +473,20 @@ header, a neighbouring window or another application's content misses."
           ((lispm-desktop-icon-side) 'miss)
           (t 'miss-no-trash))))
 
+(defun lispm-desktop--drag-release (release sample window source hover)
+  "Validate RELEASE against the live SAMPLE in desktop WINDOW.
+When a Finder SOURCE is known, the release and the poll must agree
+on the destination identified by HOVER.  A queued click may already
+be over by the time the first pointer sample arrives."
+  (let ((target (lispm-desktop--drag-target sample window source hover)))
+    (if (or (not source) (memq target '(miss miss-no-trash)))
+        target
+      (let ((end (lispm-desktop--drag-event-pixel (event-end release) window)))
+        (if (and end (or (equal sample end)
+                         (equal target (lispm-desktop--drag-target end window source hover))))
+            target
+          'cancel)))))
+
 (defun lispm-desktop-drag-item (icon label &optional event hover)
   "Drag ICON and LABEL from primary press EVENT over the desktop.
 Call HOVER on source text positions or nil when the pointer leaves.
@@ -478,9 +496,12 @@ plain click.  Omit EVENT and HOVER for the legacy Trash-only gesture."
   (when-let* ((buffer (lispm-desktop-buffer))
               (window (get-buffer-window buffer 'visible))
               ((not (lispm-desktop-tty-p))))
-    (let* ((press (if event (lispm-desktop--drag-press event window)
+    (let* ((source (and event (posn-window (event-start event))))
+           (press (if event
+                      (and (lispm-ui-modal-mouse-down-p event)
+                           (window-live-p source)
+                           (lispm-desktop--drag-event-pixel (event-start event) window))
                     (lispm-desktop--pointer window)))
-           (source (and event (posn-window (event-start event))))
            (origin (and source (window-live-p source) (window-buffer source)))
            (selected (buffer-local-value 'lispm-desktop--selected buffer))
            frames over sample)
@@ -525,7 +546,7 @@ plain click.  Omit EVENT and HOVER for the legacy Trash-only gesture."
                                      (and (window-live-p source)
                                           (eq origin (window-buffer source))))))
                        'cancel)
-                      (frames (lispm-desktop--drag-target sample window source hover))))
+                      (frames (lispm-desktop--drag-release release sample window source hover))))
             (when frames
               (lispm-ui-popup-dispose (car frames))
               (lispm-ui-popup-dispose (cdr frames)))

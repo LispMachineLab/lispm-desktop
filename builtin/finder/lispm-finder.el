@@ -696,6 +696,23 @@ with LABEL its name under it; nil where it is not."
         (funcall lispm-finder-menu-augment-function items (selected-window))
       items)))
 
+(defun lispm-finder--defer-actions (items)
+  "Copy ITEMS so the minibuffer menu returns a choice before running it.
+The fallback flattens all submenus, including dynamically supplied ones."
+  (mapcar
+   (lambda (item)
+     (cond
+      ((not (consp item)) item)
+      ((plist-get item :submenu)
+       (let ((sub (plist-get item :submenu)))
+         (plist-put (copy-sequence item) :submenu
+                    (lispm-finder--defer-actions (if (functionp sub) (funcall sub) sub)))))
+      ((plist-get item :action)
+       (plist-put (copy-sequence item) :action
+                  (lambda () (throw 'lispm-finder-choice item))))
+      (t item)))
+   items))
+
 (defun lispm-finder--menu (xy)
   "Pop up the current selection's menu at XY, checking its target on dispatch."
   (let* ((buffer (lispm-finder--buffer))
@@ -703,21 +720,22 @@ with LABEL its name under it; nil where it is not."
          (names (with-current-buffer buffer (lispm-finder--selection-names)))
          (items (with-current-buffer buffer (lispm-finder--menu-items names)))
          (ids (with-current-buffer buffer
-                (lispm-finder--drop-source-ids names directory))))
-    ;; The menu may run timers, change focus or outlive its Finder window.
-    ;; Guard augmented commands as well as the built-in ones.
-    (if (not (lispm-ui-popup-available-p))
-        (lispm-ui-menu items (car xy) (cdr xy))
-      (let ((choice (lispm-ui-menu-choose items (car xy) (cdr xy))))
-        (when choice
-          (unless (and (buffer-live-p buffer)
-                       (eq (window-buffer (selected-window)) buffer)
-                       (with-current-buffer buffer
-                         (and (equal directory lispm-finder--directory)
-                              (equal names (lispm-finder--selection-names))
-                              (equal ids (lispm-finder--drop-source-ids names directory)))))
-            (user-error "%s" (lispm-finder-tr "The selection has changed")))
-          (with-current-buffer buffer (lispm-ui-menu-run choice)))))))
+                (lispm-finder--drop-source-ids names directory)))
+         (choice (if (lispm-ui-popup-available-p)
+                     (lispm-ui-menu-choose items (car xy) (cdr xy))
+                   (catch 'lispm-finder-choice
+                     (lispm-ui-menu (lispm-finder--defer-actions items) (car xy) (cdr xy))
+                     nil))))
+    ;; Completion and popups can run timers, change focus or outlive Finder.
+    (when choice
+      (unless (and (buffer-live-p buffer)
+                   (eq (window-buffer (selected-window)) buffer)
+                   (with-current-buffer buffer
+                     (and (equal directory lispm-finder--directory)
+                          (equal names (lispm-finder--selection-names))
+                          (equal ids (lispm-finder--drop-source-ids names directory)))))
+        (user-error "%s" (lispm-finder-tr "The selection has changed")))
+      (with-current-buffer buffer (lispm-ui-menu-run choice)))))
 
 (defun lispm-finder--graphic-binding (command)
   "Return a conditional key binding running COMMAND only on a graphic display."

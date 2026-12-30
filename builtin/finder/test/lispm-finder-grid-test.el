@@ -184,5 +184,42 @@
       (should (eq binding #'lispm-finder--keyboard-menu))
       (should (commandp binding)))))
 
+(ert-deftest lispm-finder-grid-fallback-rechecks-menu-target ()
+  "The minibuffer menu must validate the original target before dispatch."
+  (lispm-finder-test--grid
+   t
+   (lambda (_resize)
+     (let ((lispm-finder-menu-augment-function nil)
+           (lispm-finder-trash-changed-function nil) moved)
+       (lispm-finder--select "Note-002.txt")
+       (cl-letf (((symbol-function 'lispm-ui-popup-available-p) (lambda () nil))
+                 ((symbol-function 'move-file-to-trash)
+                  (lambda (path &rest _) (push (file-name-nondirectory path) moved)))
+                 ((symbol-function 'completing-read)
+                  (lambda (_prompt &rest _)
+                    (lispm-finder--select "Note-003.txt")
+                    (lispm-finder-trash-label))))
+         (should-error (lispm-finder--menu '(0 . 0)) :type 'user-error)
+         (should-not moved)
+         (lispm-finder--menu '(0 . 0))
+         (should (equal moved '("Note-003.txt"))))))))
+
+(ert-deftest lispm-finder-grid-keyboard-reveals-unchanged-match ()
+  "Keyboard input reveals the selected item even after scrolling away."
+  (dolist (tty '(nil t))
+    (lispm-finder-test--grid
+     tty
+     (lambda (_resize)
+       (lispm-finder--select "Note-001.txt")
+       (dolist (command '(lispm-finder-select-left lispm-finder-type-select))
+         (let ((start (lispm-finder-test--line "Note-099.txt"))
+               (last-command-event ?n))
+           (set-window-point nil start)
+           (set-window-start nil start)
+           (funcall command)
+           (should (equal lispm-finder--selected "Note-001.txt"))
+           (should (= (window-point)
+                      (lispm-finder--item-position "Note-001.txt")))))))))
+
 (provide 'lispm-finder-grid-test)
 ;;; lispm-finder-grid-test.el ends here

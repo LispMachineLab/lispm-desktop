@@ -80,13 +80,68 @@
   "Measure motion from the actual press, retaining clicks and cancels."
   (let ((press `(down-mouse-1 (,(selected-window) 1 (80 . 60) 0))))
     (should (eq (lispm-desktop-test--drag-script
-                 '(((750 . 100) (drag-mouse-1 (nil) (nil)))) press)
+                 `(((750 . 100) (drag-mouse-1 ,(event-start press)
+                                             (,(selected-window) 9 (750 . 100) 1))))
+                 press)
                 'trash))
     (should-not (lispm-desktop-test--drag-script
                  '(((83 . 64) (mouse-1 (nil)))) press))
     (should (eq (lispm-desktop-test--drag-script
                  '(((750 . 100) nil) (nil (mouse-1 (nil)))) press)
                 'cancel))))
+
+(ert-deftest lispm-desktop-test-finder-drag-queued-release ()
+  "Moving the pointer over Trash after letting go cannot cause disposal."
+  (let* ((window (selected-window))
+         (start (list window 1 '(80 . 60) 0))
+         (press (list 'down-mouse-1 start)))
+    (dolist (release `((mouse-1 ,start)
+                       (drag-mouse-1 ,start (,window 9 (325 . 100) 1))
+                       (drag-mouse-1 ,start (,window header-line (750 . 100) 1))
+                       (drag-mouse-1 ,start (nil))))
+      (should (eq (lispm-desktop-test--drag-script
+                   `(((750 . 100) ,release)) press)
+                  'cancel)))
+    ;; A drag may return a frame when the pointer has left its source.
+    ;; Small motion within the same target should not invalidate the drop.
+    (let ((release `(drag-mouse-1 ,start (,(selected-frame) nil (746 . 99) 1))))
+      (should (eq (lispm-desktop-test--drag-script
+                   `(((750 . 100) ,release)) press)
+                  'trash)))))
+
+(ert-deftest lispm-desktop-test-finder-drag-queued-folder-change ()
+  "Reject drops that reached another folder after the button was released."
+  (let* ((window (selected-window))
+         (start (list window 1 '(80 . 60) 0))
+         (press (list 'down-mouse-1 start))
+         (release `(drag-mouse-1 ,start (,window 9 (200 . 100) 1)))
+         (hover (lambda (point) (and point (if (< point 300) "Box" "Archive")))))
+    (cl-letf (((symbol-function 'lispm-desktop--drag-point)
+               (lambda (xy _window _source) (car xy))))
+      (should (eq (lispm-desktop-test--drag-script
+                   `(((200 . 100) nil) ((400 . 100) ,release)) press hover)
+                  'cancel))
+      (should (equal (lispm-desktop-test--drag-script
+                      `(((204 . 100) ,release)) press hover)
+                     "Box")))))
+
+(ert-deftest lispm-desktop-test-finder-drag-ns-event-pixels ()
+  "Map NS text and outside-frame positions to the observed desktop samples."
+  (let ((finder (selected-window))
+        (child (selected-frame)))
+    (cl-letf (((symbol-function 'window-frame)
+               (lambda (window) (if (eq window 'desktop) 'screen child)))
+              ((symbol-function 'window-inside-pixel-edges)
+               (lambda (window)
+                 (if (eq window 'desktop) '(1 20 1215 767) '(0 43 681 410))))
+              ((symbol-function 'lispm-desktop--frame-box)
+               (lambda (frame screen)
+                 (and (eq frame child) (eq screen 'screen) '(40 50 721 482)))))
+      (dolist (pair `(((,finder 5 (56 . 32) 0) . (95 . 105))
+                      ((,finder 9 (256 . 40) 1) . (295 . 113))
+                      ((,child nil (1123 . 648) 1) . (1162 . 678))))
+        (should (equal (lispm-desktop--drag-event-pixel (car pair) 'desktop)
+                       (cdr pair)))))))
 
 (ert-deftest lispm-desktop-test-finder-drag-target-is-frontmost-text ()
   "Map child pixels into source text only when visible, excluding headers."
@@ -125,7 +180,9 @@
       (should-not hits)
       (setq hits '(42 42))
       (should (equal (lispm-desktop-test--drag-script
-                      '(((400 . 100) (mouse-1 (nil)))) press
+                      `(((400 . 100) (drag-mouse-1 ,(event-start press)
+                                                  (,(selected-window) 9 (400 . 100) 1))))
+                      press
                       (lambda (point) (and point "Box")))
                      "Box")))))
 
