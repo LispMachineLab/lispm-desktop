@@ -449,14 +449,33 @@ one above or below it."
             (push (cons item (car taken)) spots))))
       (append (nreverse placed) (seq-keep (lambda (item) (assq item spots)) items)))))
 
+(defun lispm-desktop--compact-anchors (layout width height)
+  "Honor saved positions that fit the compact LAYOUT in WIDTH by HEIGHT.
+Check both the positions already taken and the slots still needed.  If an
+anchor conflicts, leave this icon in its temporary slot without moving the
+others or changing its saved position."
+  (let ((taken nil) (result nil))
+    (cl-loop for ((item x y) . rest) on layout
+             for place = (alist-get (car item) lispm-desktop-icon-places)
+             for xy = (and place (lispm-desktop--place-xy place width height))
+             for position = (if (and xy
+                                     (lispm-desktop--cell-free-p xy taken)
+                                     (lispm-desktop--cell-free-p xy (mapcar #'cdr rest)))
+                                (list (car xy) (cdr xy))
+                              (list x y))
+             do (push position taken)
+             (push (cons item position) result))
+    (nreverse result)))
+
 (defun lispm-desktop--grid (width height)
-  "Return the actual column spacing and layout for WIDTH by HEIGHT.
+  "Return (PITCH LAYOUT COMPACT) for a desktop WIDTH by HEIGHT.
 If the translated names and saved positions cannot all fit, narrow
 the columns.  Never rewrite saved positions for a temporary resize."
   (when (lispm-desktop-icon-side)
     (let* ((items (lispm-desktop--items))
            (pitch (lispm-desktop--column-pitch width height items))
-           (layout (lispm-desktop--fill-grid width height items pitch)))
+           (layout (lispm-desktop--fill-grid width height items pitch))
+           compact)
       (when (and (not layout) (> pitch lispm-desktop-column))
         (setq pitch lispm-desktop-column
               layout (lispm-desktop--fill-grid width height items pitch)))
@@ -474,18 +493,20 @@ the columns.  Never rewrite saved positions for a temporary resize."
                (room (- width lispm-desktop-column))
                (margin (min lispm-desktop-margin (floor (- room (* stride (1- columns))) 2)))
                (right (eq (lispm-desktop-icon-side) :right)))
-          (setq pitch stride
+          (setq compact t
+                pitch stride
                 layout (cl-loop for item in items for index from 0
                                 for offset = (+ margin (* stride (/ index rows)))
                                 collect (list item (if right (- room offset) offset)
-                                              (+ top (* step (% index rows))))))))
-      (cons pitch layout))))
+                                              (+ top (* step (% index rows)))))))
+        (setq layout (lispm-desktop--compact-anchors layout width height)))
+      (list pitch layout compact))))
 
 (defun lispm-desktop--layout (width height)
   "Return the list of (ITEM X Y) cells on a desktop WIDTH by HEIGHT.
 X and Y are the cell's top left corner.  With no desktop icons, as
 on Open Genera, return nil."
-  (cdr (lispm-desktop--grid width height)))
+  (cadr (lispm-desktop--grid width height)))
 
 (defun lispm-desktop--label-center (spec x)
   "Return where the name of the icon SPEC, its cell's left at X, is

@@ -184,6 +184,22 @@ and the Trash from the bottom, so a dropped icon lines up with them."
                                          (expt (- (cadr here) y) 2)))))
         (nth 1 nearest)))))
 
+(defun lispm-desktop--compact-drop (key place others width height)
+  "Return new anchors if moving KEY to PLACE leaves OTHERS in place.
+A new anchor can change which grid fits in WIDTH by HEIGHT.  Check the
+actual redraw before saving, keeping unplaced icons automatic."
+  (let* ((lispm-desktop-icon-places
+          (cons (cons key place) (assq-delete-all key (copy-alist lispm-desktop-icon-places))))
+         (layout (lispm-desktop--layout width height))
+         (xy (lispm-desktop--place-xy place width height)))
+    (cl-flet ((position-of (item)
+                (cdr (seq-find (lambda (cell) (eq (caar cell) item)) layout))))
+      (when (and (equal (position-of key) (list (car xy) (cdr xy)))
+                 (seq-every-p (lambda (peer)
+                                (equal (position-of (caar peer)) (cdr peer)))
+                              others))
+        lispm-desktop-icon-places))))
+
 (defun lispm-desktop--drop (key x y window)
   "Leave icon KEY dropped with its cell's top left at X, Y of the desktop in
 WINDOW, on the nearest free cell of the grid, see `lispm-desktop--snap'.
@@ -192,21 +208,24 @@ and the places are saved for the next start."
   (let* ((width (window-body-width window t))
          (height (1- (window-body-height window t)))
          (grid (lispm-desktop--grid width height))
-         (layout (cdr grid))
+         (layout (cadr grid))
+         (compact (nth 2 grid))
          (others (seq-remove (lambda (entry) (eq (car (car entry)) key)) layout))
          (here (cdr (seq-find (lambda (entry) (eq (car (car entry)) key)) layout)))
          (place (lispm-desktop--snap x y width height (mapcar #'cdr others) (car grid) here))
-         (places (mapcar (pcase-lambda (`((,item . ,_) ,item-x ,item-y))
-                           (cons item
-                                 (if (eq item key)
-                                     place
-                                   ;; Keep the anchor, not its temporary
-                                   ;; position on a smaller desktop.
-                                   (or (alist-get item lispm-desktop-icon-places)
-                                       (lispm-desktop--xy-place item-x item-y width height)))))
-                         layout)))
+         (places
+          (when (and here place)
+            (if compact
+                (lispm-desktop--compact-drop key place others width height)
+              (mapcar (pcase-lambda (`((,item . ,_) ,item-x ,item-y))
+                        (cons item
+                              (if (eq item key)
+                                  place
+                                (or (alist-get item lispm-desktop-icon-places)
+                                    (lispm-desktop--xy-place item-x item-y width height)))))
+                      layout)))))
     ;; Dropped back on its own cell, nothing moved: nothing is saved.
-    (when (and here place
+    (when (and places
                (not (equal (lispm-desktop--place-xy place width height)
                            (cons (car here) (cadr here)))))
       (customize-save-variable 'lispm-desktop-icon-places places))))
