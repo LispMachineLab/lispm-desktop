@@ -326,6 +326,48 @@
      (should (eq (lispm-desktop-sidebar-current-view) 'agents))
      (should (eq (lispm-ui-signal-get lispm-desktop-sidebar-view-signal) 'agents)))))
 
+(ert-deftest lispm-desktop-sidebar-interaction-atomic-refusal-rolls-back ()
+  "A veto on the second pane restores the first pane and its atomic group."
+  (lispm-desktop-sidebar-test--with-panes
+   (lambda (a b)
+     (with-temp-buffer
+       (setq-local lispm-desktop-conversation-buffer t)
+       (set-window-buffer (split-window-below) (current-buffer))
+       (window-make-atom (window-main-window))
+       (let* ((panes (lispm-desktop-platinum-main-windows))
+              (owner (cadr panes))
+              (focus (selected-window)))
+         (unwind-protect
+             (progn
+               (set-window-parameter owner 'delete-window
+                                     (lambda (_) (user-error "Pane held by its owner")))
+               (should-error (lispm-desktop-sidebar-select 'shells) :type 'user-error))
+           (set-window-parameter owner 'delete-window nil))
+         (should (equal (lispm-desktop-platinum-main-windows) panes))
+         (should (equal (mapcar #'window-buffer panes) (list a b (current-buffer))))
+         (should (eq focus (selected-window)))
+         (dolist (pane panes)
+           (should (eq (window-atom-root pane) (window-main-window))))
+         (should (eq (lispm-desktop-sidebar-current-view) 'agents))
+         (should (eq (lispm-ui-signal-get lispm-desktop-sidebar-view-signal) 'agents)))))))
+
+(ert-deftest lispm-desktop-sidebar-interaction-render-error-rolls-back ()
+  "A failed first render must restore the visible list, panes and focus."
+  (lispm-desktop-sidebar-test--with-panes
+   (lambda (a b)
+     (let ((sidebar (window-with-parameter 'window-side 'left)))
+       (select-window sidebar)
+       (setf (plist-get (alist-get 'shells lispm-desktop-sidebar-views) :render)
+             (lambda () (user-error "Cannot render this list")))
+       (should-error (lispm-desktop-sidebar-select 'shells) :type 'user-error)
+       (should (eq (lispm-desktop-sidebar-current-view) 'agents))
+       (should (eq (lispm-ui-signal-get lispm-desktop-sidebar-view-signal) 'agents))
+       (should (eq (selected-window) sidebar))
+       (let ((panes (lispm-desktop-platinum-main-windows)))
+         (should (equal (mapcar #'window-buffer panes) (list a b)))
+         (should (equal (mapcar #'window-point panes) '(150 370)))
+         (should (equal (mapcar #'window-start panes) '(118 334))))))))
+
 (ert-deftest lispm-desktop-sidebar-interaction-dead-primary-keeps-survivor ()
   "A dead pane cannot revive as another buffer or break the next switch."
   (lispm-desktop-sidebar-test--with-panes

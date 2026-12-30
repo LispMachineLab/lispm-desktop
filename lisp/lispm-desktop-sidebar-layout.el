@@ -152,6 +152,26 @@ partial changes before falling back to one pane in that case."
         (window--display-buffer target win 'reuse nil))
       (if select (select-window win) (save-selected-window (select-window win))))))
 
+(defun lispm-desktop-sidebar-layout-transition (change restore-view)
+  "Run CHANGE, restoring the layout and calling RESTORE-VIEW on failure.
+Protect the whole switch, including the first render in the new sidebar."
+  (let* ((before (let ((window-persistent-parameters
+                        (append '((window-atom . t) (lispm-stage . t) (lispm-ui-stage . t))
+                                window-persistent-parameters)))
+                   (current-window-configuration)))
+         ;; The configuration omits point in the current buffer.
+         (focus (selected-window))
+         (position (window-point focus))
+         complete)
+    (unwind-protect
+        (prog1 (funcall change)
+          (setq complete t))
+      (unless complete
+        (set-window-configuration before)
+        (when (window-live-p focus)
+          (set-window-point focus position))
+        (funcall restore-view)))))
+
 (defun lispm-desktop-sidebar-layout-sync (views from to &optional target select)
   "Switch main panes FROM one of VIEWS TO another.
 A live TARGET belonging to the destination takes precedence over the

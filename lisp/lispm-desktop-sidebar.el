@@ -897,7 +897,10 @@ view is asked for elsewhere, as on the desktop.")
   "Prepare the editor, run STEP in an FRP batch, and refresh sidebar hooks."
   (when lispm-desktop-sidebar-prepare-function
     (funcall lispm-desktop-sidebar-prepare-function))
-  (lispm-ui-frp-batch (funcall step (lispm-desktop-sidebar-current-view)))
+  (let ((view (lispm-ui-signal-get lispm-desktop-sidebar-view-signal)))
+    (lispm-desktop-sidebar-layout-transition
+     (lambda () (lispm-ui-frp-batch (funcall step (lispm-desktop-sidebar-current-view))))
+     (lambda () (lispm-ui-signal-set lispm-desktop-sidebar-view-signal view))))
   (run-hooks 'lispm-desktop-sidebar-change-hook)
   (force-mode-line-update t))
 
