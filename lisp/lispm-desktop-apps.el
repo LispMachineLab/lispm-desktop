@@ -104,6 +104,7 @@ with the desktop and hides from the full-screen editor.")
   (run-hook-with-args 'lispm-desktop-apps-frontmost-functions app))
 
 (declare-function lispm-desktop-editor-floating-p "lispm-desktop-editor" ())
+(declare-function lispm-desktop-browser-floating-p "lispm-desktop-browser" ())
 (defvar lispm-desktop-browser-floating)
 
 (cl-defgeneric lispm-desktop-apps-floating-look-p ()
@@ -117,7 +118,9 @@ floating windows: the editor or the browser, unless it floats itself.
 The floating windows show while any other application is in front."
   (pcase app
     ('editor (not (and (fboundp 'lispm-desktop-editor-floating-p) (lispm-desktop-editor-floating-p))))
-    ('browser (not (bound-and-true-p lispm-desktop-browser-floating)))))
+    ('browser (not (or (bound-and-true-p lispm-desktop-browser-floating)
+                       (and (fboundp 'lispm-desktop-browser-floating-p)
+                            (lispm-desktop-browser-floating-p)))))))
 
 (defvar lispm-desktop-apps-changed-hook nil
   "Hook run once an application was defined, again or anew, or removed.")

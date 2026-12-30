@@ -131,18 +131,20 @@ screen.  Its zoom box, and the View menu, switch it.")
 
 (defun lispm-desktop-browser--window ()
   "Return the window showing a browser tab, if any: in the floating browser,
-or else in the main area."
+or else in the main area of the root screen."
   (seq-find (lambda (window)
               (eq (buffer-local-value 'major-mode (window-buffer window))
                   'xwidget-webkit-mode))
             (if (lispm-desktop-browser-floating-p)
                 (window-list lispm-desktop-browser--frame 'no-mini)
-              (lispm-desktop-main-area--windows))))
+              (lispm-desktop-main-area--windows (lispm-desktop-apps-screen)))))
 
 (defun lispm-desktop-browser--address-window ()
-  "Return the address window: the floating browser's, or this frame's."
+  "Return the address window: the floating browser's, or the root screen's."
   (get-buffer-window lispm-desktop-browser-address-buffer-name
-                     (and (lispm-desktop-browser-floating-p) lispm-desktop-browser--frame)))
+                     (if (lispm-desktop-browser-floating-p)
+                         lispm-desktop-browser--frame
+                       (lispm-desktop-apps-screen))))
 
 (defun lispm-desktop-browser-search ()
   "Select the location field for a search: what is typed there that is not
@@ -489,11 +491,17 @@ tick stops once no address window is left."
 recent tab, opening `lispm-browser-home-url' when there is no tab.  The
 desktop's Browser icon runs this, and the browser comes in front."
   (interactive)
-  ;; With the desktop hidden, or in looks where applications float over the
-  ;; root screen, the browser floats in its own window.
+  ;; With the desktop hidden, in looks where applications float over the
+  ;; root screen, while already floating, or when invoked from a floating
+  ;; child frame (such as Control Panel during OAuth sign-in), float the
+  ;; browser in its own window so open floating apps stay visible and no
+  ;; dialog buffer is split.
   (if (or lispm-desktop-browser-floating
+          (lispm-desktop-browser-floating-p)
           (lispm-desktop-apps-hidden-p)
-          (lispm-desktop-apps-floating-look-p))
+          (lispm-desktop-apps-floating-look-p)
+          (and (frame-parent (selected-frame))
+               (not (lispm-desktop-browser-workspace-p))))
       (lispm-desktop-browser--show-floating)
     (lispm-desktop-browser--show-full-screen))
   (force-mode-line-update t))
@@ -507,18 +515,22 @@ editor's own; it is shown in place, see `lispm-desktop-show-in-new-tab', so
 no session of the workspace left comes along."
   (when (fboundp 'lispm-desktop-editor-hide)
     (lispm-desktop-editor-hide))
-  (lispm-desktop-apps-set-frontmost 'browser)
-  (let* ((fresh (let ((tab-bar-new-tab-choice #'lispm-desktop--new-tab-empty))
-                  (lispm-desktop-workspace-enter lispm-desktop-browser-workspace-name)))
-         (browser (or shown (car (lispm-browser-tabs)))))
-    (cond ((and browser fresh) (lispm-desktop-workspace-show-alone browser))
-          (browser (unless (get-buffer-window browser)
-                     (select-window (lispm-desktop-platinum-main-window))
-                     (pop-to-buffer-same-window browser)))
-          (t (select-window (lispm-desktop-platinum-main-window))
-             (xwidget-webkit-browse-url lispm-browser-home-url t)
-             (when fresh (tabspaces-reset-buffer-list))))
-    (lispm-desktop-browser--ensure-layout)))
+  (let ((screen (lispm-desktop-apps-screen)))
+    (when (frame-live-p screen)
+      (select-frame-set-input-focus screen))
+    (with-selected-frame (if (frame-live-p screen) screen (selected-frame))
+      (lispm-desktop-apps-set-frontmost 'browser)
+      (let* ((fresh (let ((tab-bar-new-tab-choice #'lispm-desktop--new-tab-empty))
+                      (lispm-desktop-workspace-enter lispm-desktop-browser-workspace-name)))
+             (browser (or shown (car (lispm-browser-tabs)))))
+        (cond ((and browser fresh) (lispm-desktop-workspace-show-alone browser))
+              (browser (unless (get-buffer-window browser (selected-frame))
+                         (select-window (lispm-desktop-platinum-main-window (selected-frame)))
+                         (pop-to-buffer-same-window browser)))
+              (t (select-window (lispm-desktop-platinum-main-window (selected-frame)))
+                 (xwidget-webkit-browse-url lispm-browser-home-url t)
+                 (when fresh (tabspaces-reset-buffer-list))))
+        (lispm-desktop-browser--ensure-layout)))))
 
 (defun lispm-desktop-browser--default-geometry (screen)
   "Return where the browser floats first: nearly all of SCREEN under its menu
