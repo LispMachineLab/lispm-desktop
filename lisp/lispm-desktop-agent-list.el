@@ -61,6 +61,14 @@
 (defconst lispm-desktop-agent-list-fold-age (* 7 86400)
   "Seconds of inactivity after which a project group starts folded.")
 
+(cl-defstruct (lispm-desktop-agent-list--model
+               (:constructor lispm-desktop-agent-list--make-model))
+  "One reader snapshot shared across geometry and disclosure changes."
+  groups running-ids counts (trees (make-hash-table :test #'eq)))
+
+(defvar-local lispm-desktop-agent-list--model nil
+  "Grouped sessions and lazy project trees for this list's current snapshot.")
+
 (defvar-local lispm-desktop-agent-list--folds nil
   "Alist of directory keys to an explicit folded state chosen by the user.
 Directories absent from it use `lispm-desktop-agent-list--default-folded-p'.")
@@ -93,7 +101,7 @@ Groups without running terminals and idle for
         (cons (cons (plist-get group :key)
                     (not (lispm-desktop-agent-list--folded-p group (float-time))))
               (assoc-delete-all (plist-get group :key) lispm-desktop-agent-list--folds)))
-  (lispm-desktop-agent-list--redraw))
+  (lispm-desktop-agent-list--redraw-group (plist-get group :key)))
 
 (defun lispm-desktop-agent-list--toggle-expanded (directory)
   "List every session of DIRECTORY's group, or only a preview again."
@@ -101,7 +109,7 @@ Groups without running terminals and idle for
         (if (member directory lispm-desktop-agent-list--expanded)
             (delete directory lispm-desktop-agent-list--expanded)
           (cons directory lispm-desktop-agent-list--expanded)))
-  (lispm-desktop-agent-list--redraw))
+  (lispm-desktop-agent-list--redraw-group directory))
 
 (defvar-local lispm-desktop-agent-list--opened nil
   "The sessions whose sub sessions are shown, as (AGENT . ID).
@@ -122,7 +130,11 @@ drawn again."
           (if open
               (cons key (delete key lispm-desktop-agent-list--opened))
             (delete key lispm-desktop-agent-list--opened))))
-  (lispm-desktop-agent-list--redraw))
+  (lispm-desktop-agent-list--redraw-group
+   (save-excursion
+     (goto-char (point-min))
+     (when-let* ((match (text-property-search-forward 'lispm-agents-session session #'eq)))
+       (get-text-property (prop-match-beginning match) 'lispm-desktop-agent-list-project)))))
 
 (defun lispm-desktop-agent-list--running-label (buffer)
   "Return the label of running agent BUFFER in the sidebar: what its
@@ -160,6 +172,14 @@ a terminal cannot change its position."
       (if (= (car a) (car b)) (string< (cadr a) (cadr b))
         (> (car a) (car b)))))))
 
+(defun lispm-desktop-agent-list--project-trees (group)
+  "Build the session tree of GROUP once per snapshot, on first expansion."
+  (let ((sessions (plist-get group :sessions)))
+    (if-let* ((model lispm-desktop-agent-list--model))
+        (with-memoization (gethash group (lispm-desktop-agent-list--model-trees model))
+          (lispm-agents-session-tree sessions))
+      (lispm-agents-session-tree sessions))))
+
 (defun lispm-desktop-agent-list--insert-project (group now running-ids)
   "Insert project GROUP, its running terminals and a preview of its sessions.
 NOW dates the sessions; RUNNING-IDS are the ids of sessions live terminals
@@ -191,7 +211,7 @@ newest first."
       ;; and the preview counts recorded root sessions.  New terminals
       ;; without transcripts remain visible, merged in opening order.
       (let* ((expanded (member (plist-get group :key) lispm-desktop-agent-list--expanded))
-             (trees (lispm-agents-session-tree sessions))
+             (trees (lispm-desktop-agent-list--project-trees group))
              (shown (if expanded trees
                       (seq-take trees lispm-desktop-agent-list-project-preview)))
              (unrecorded
@@ -202,7 +222,7 @@ newest first."
                                (and (eq (plist-get session :agent) (lispm-agents-of-buffer buffer))
                                     (equal (plist-get session :id) id)))
                              sessions)))
-               (plist-get group :running))))
+               (seq-filter #'buffer-live-p (plist-get group :running)))))
         (dolist (row (lispm-desktop-agent-list--ordered-rows unrecorded shown))
           (if (bufferp row)
               (lispm-desktop-sidebar-insert-entry
@@ -454,9 +474,7 @@ the buffers of agents still running them with them: hidden, not stopped.
 The sessions are those known now, see `lispm-agents-sessions-snapshot':
 while a session reader has none yet, the window's bottom edge says the
 sessions are still being read."
-  (let* ((inhibit-read-only t)
-         (lispm-desktop-agent-list--rendering t)
-         (now (float-time))
+  (let* ((lispm-desktop-agent-list--rendering t)
          (snapshot (lispm-agents-sessions-snapshot))
          (all (car snapshot))
          (reading (cdr snapshot))
@@ -478,7 +496,6 @@ sessions are still being read."
     ;; The agents' icons are Nerd Font glyphs where nerd-icons is; text
     ;; icons stand in elsewhere, see `lispm-agents-icon'.
     (require 'nerd-icons nil t)
-    (erase-buffer)
     (lispm-desktop-sidebar-set-toolbar
      'agents #'lispm-desktop-agent-list-refresh
      (lispm-desktop-agent-list--toolbar-actions (lispm-agents-available)
@@ -495,19 +512,62 @@ sessions are still being read."
     (setq lispm-desktop-platinum-info
           (lispm-desktop-agent-list--info (length sessions) (length running) reading
                                           (seq-count #'lispm-agents-buffer-waiting-p running)))
-    (lispm-ui-signal-set
-     lispm-desktop-agent-list-state-signal
-     (list :sessions (length sessions)
-           :running (length running)
-           :reading reading
-           :archived archived
-           :show-archived lispm-desktop-agent-list--show-archived
-           :folds (copy-alist lispm-desktop-agent-list--folds)
-           :expanded (copy-sequence lispm-desktop-agent-list--expanded)))
-    (lispm-desktop-sidebar-insert-columns (lispm-desktop-tr "Name") (lispm-desktop-tr "Modified"))
-    (dolist (group (lispm-agents-group-by-directory sessions live))
-      (lispm-desktop-agent-list--insert-project group now live-ids))
-    (lispm-desktop-agent-list--mark-working)))
+    (setq lispm-desktop-agent-list--model
+          (lispm-desktop-agent-list--make-model
+           :groups (lispm-agents-group-by-directory sessions live)
+           :running-ids live-ids
+           :counts (list :sessions (length sessions) :running (length running)
+                         :reading reading :archived archived
+                         :show-archived lispm-desktop-agent-list--show-archived)))
+    (lispm-desktop-agent-list--publish)
+    (lispm-desktop-agent-list--refit)))
+
+(defun lispm-desktop-agent-list--publish ()
+  "Publish the current snapshot's counts and disclosure state."
+  (lispm-ui-signal-set
+   lispm-desktop-agent-list-state-signal
+   (append (lispm-desktop-agent-list--model-counts lispm-desktop-agent-list--model)
+           (list :folds (copy-alist lispm-desktop-agent-list--folds)
+                 :expanded (copy-sequence lispm-desktop-agent-list--expanded)))))
+
+(defun lispm-desktop-agent-list--draw-group (group now)
+  "Draw GROUP at NOW and tag all its lines for local replacement."
+  (let ((start (point)))
+    (lispm-desktop-agent-list--insert-project
+     group now (lispm-desktop-agent-list--model-running-ids lispm-desktop-agent-list--model))
+    (put-text-property start (point) 'lispm-desktop-agent-list-project
+                       (plist-get group :key))))
+
+(defun lispm-desktop-agent-list--refit ()
+  "Fit the current snapshot to the sidebar without consulting readers."
+  (when-let* ((model lispm-desktop-agent-list--model))
+    (let ((inhibit-read-only t)
+          (now (float-time)))
+      (erase-buffer)
+      (lispm-desktop-sidebar-insert-columns (lispm-desktop-tr "Name") (lispm-desktop-tr "Modified"))
+      (dolist (group (lispm-desktop-agent-list--model-groups model))
+        (lispm-desktop-agent-list--draw-group group now))
+      (lispm-desktop-agent-list--mark-working))))
+
+(defun lispm-desktop-agent-list--redraw-group (key)
+  "Redraw only the project named by KEY after a disclosure change."
+  (if-let* ((key)
+            (model lispm-desktop-agent-list--model)
+            (group (seq-find (lambda (item) (equal (plist-get item :key) key))
+                             (lispm-desktop-agent-list--model-groups model)))
+            (match (save-excursion
+                     (goto-char (point-min))
+                     (text-property-search-forward 'lispm-desktop-agent-list-project key #'equal))))
+      (progn
+        (lispm-desktop-sidebar-preserve-rows
+         (lambda ()
+           (let ((inhibit-read-only t))
+             (goto-char (prop-match-beginning match))
+             (delete-region (point) (prop-match-end match))
+             (lispm-desktop-agent-list--draw-group group (float-time))
+             (lispm-desktop-agent-list--mark-working))))
+        (lispm-desktop-agent-list--publish))
+    (lispm-desktop-agent-list--redraw)))
 
 ;;;; The session at work
 
@@ -747,6 +807,7 @@ buffer must not replace the welcome screen on startup or mode switch."
  :buffer lispm-desktop-agent-list-buffer-name
  :mode #'lispm-desktop-agent-list-mode
  :render #'lispm-desktop-agent-list--render
+ :refit #'lispm-desktop-agent-list--refit
  :main-predicate #'lispm-desktop-agent-list--main-buffer-p
  :main-fallback #'lispm-desktop-agent-list--main-fallback)
 

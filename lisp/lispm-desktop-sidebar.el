@@ -74,6 +74,7 @@ its list:
   :mode     the list buffer's major mode, which calls
             `lispm-desktop-sidebar-setup-buffer'
   :render   a function drawing the list into the current buffer
+  :refit    optional function laying out cached rows after a resize
 Any other view gives the functions testing, showing and hiding it in the
 selected frame, each called with no arguments: :visible, :show and
 :hide.  Views are listed in the order they were first defined."
@@ -427,7 +428,7 @@ A missing action target must leave point on the inert column heading."
         (lispm-desktop-sidebar--anchor (window-start window))
         (window-vscroll window t)))
 
-(defun lispm-desktop-sidebar--preserve-rows (draw)
+(defun lispm-desktop-sidebar-preserve-rows (draw)
   "Call DRAW, retaining the current list's selection and each viewport."
   (let ((anchor (lispm-desktop-sidebar--anchor (point)))
         (views (mapcar #'lispm-desktop-sidebar--window-anchors
@@ -446,7 +447,7 @@ A missing action target must leave point on the inert column heading."
     (with-current-buffer buffer
       (if (not (or noninteractive (get-buffer-window buffer t)))
           (setq-local lispm-desktop-sidebar--dirty t)
-        (lispm-desktop-sidebar--preserve-rows
+        (lispm-desktop-sidebar-preserve-rows
          (plist-get (alist-get view lispm-desktop-sidebar-views) :render))
         (setq-local lispm-desktop-sidebar--dirty nil
                     lispm-desktop-sidebar--rendered-at (float-time))))))
@@ -493,7 +494,11 @@ This is a buffer-local `window-size-change-functions' function."
   (with-current-buffer (window-buffer window)
     (when (and lispm-desktop-sidebar--columns-width lispm-desktop-sidebar--header
                (/= (lispm-desktop-sidebar--row-width) lispm-desktop-sidebar--columns-width))
-      (funcall (nth 1 lispm-desktop-sidebar--header)))))
+      (when-let* ((view (lispm-desktop-sidebar-buffer-view (current-buffer)))
+                  (spec (alist-get view lispm-desktop-sidebar-views))
+                  (draw (or (plist-get spec :refit) (plist-get spec :render))))
+        ;; The toolbar's refresh action may invalidate pending data reads.
+        (lispm-desktop-sidebar-preserve-rows draw)))))
 
 (defun lispm-desktop-sidebar--row-width ()
   "Return the pixel width rows have to fill: the sidebar's text area, on a
