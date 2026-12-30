@@ -226,7 +226,10 @@ Kinds are `markdown', `org', `latex', `svg-source', and `image'."
   "Return non-nil when automatic right-split preview is enabled for BUFFER."
   (when-let* (((buffer-live-p buffer))
               (kind (lispm-desktop-preview-buffer-kind buffer)))
-    (and (buffer-local-value 'lispm-desktop-preview-auto buffer)
+    (and (not (with-current-buffer buffer
+                (or (bound-and-true-p lispm-session-mode)
+                    (bound-and-true-p lispm-desktop-conversation-buffer))))
+         (buffer-local-value 'lispm-desktop-preview-auto buffer)
          (memq kind (buffer-local-value 'lispm-desktop-preview-auto-types buffer))
          t)))
 
