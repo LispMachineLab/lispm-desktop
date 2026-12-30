@@ -418,7 +418,7 @@ moved a window by its title bar."
   (interactive "e")
   (let ((window (posn-window (event-start event))))
     (when (windowp window)
-      (lispm-desktop-platinum-drag-outline (window-frame window) 'move))))
+      (lispm-desktop-platinum-drag-outline (window-frame window) 'move event))))
 
 (defun lispm-desktop-app-stickies--title-double-click (event)
   "Roll the note whose title bar EVENT double-clicked up, or down."
@@ -521,7 +521,7 @@ GrowWindow did."
   (interactive "e")
   (let ((window (posn-window (event-start event))))
     (when (windowp window)
-      (lispm-desktop-platinum-drag-outline (window-frame window) 'grow))))
+      (lispm-desktop-platinum-drag-outline (window-frame window) 'grow event))))
 
 (defun lispm-desktop-app-stickies--bottom ()
   "The mode line of a note's window: its bottom, see

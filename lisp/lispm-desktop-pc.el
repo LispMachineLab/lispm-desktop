@@ -202,7 +202,7 @@ a star; STATUS follows it."
                (`(,lead . ,trail) (plist-get layout :margins))
                (start (plist-get layout :start))
                (end (plist-get layout :end))
-               (title-help (lispm-desktop-platinum-title-help status))
+               (title-help (lispm-desktop-platinum-title-help status controls))
                (palette lispm-ui-current-palette)
                (icon (and (lispm-ui-look-metric :system-icon) icon))
                (zoomed (lispm-desktop-pc-window-zoomed-p (selected-window)))

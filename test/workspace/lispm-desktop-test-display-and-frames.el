@@ -345,11 +345,12 @@ windows do, its process dragging it; others, and growing, as before."
         (should-not dragged)
         (should (equal sent '((:op "drag"))))
         (should-not (process-get client :down))
-        (lispm-desktop-display--drag-outline (lambda (&rest _) (setq dragged t)) 'exported 'grow)
-        (should dragged)
-        (setq dragged nil)
-        (lispm-desktop-display--drag-outline (lambda (&rest _) (setq dragged t)) 'other 'move)
-        (should dragged)))))
+        (lispm-desktop-display--drag-outline
+         (lambda (&rest args) (setq dragged args)) 'exported 'grow 'press)
+        (should (equal dragged '(exported grow press)))
+        (lispm-desktop-display--drag-outline
+         (lambda (&rest args) (setq dragged args)) 'other 'move 'press)
+        (should (equal dragged '(other move press)))))))
 
 ;;;; lispm-desktop-frame
 

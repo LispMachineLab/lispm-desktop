@@ -76,6 +76,31 @@ be of its frame.")
 floating window out on the computer's screen."
   (or (frame-parent frame) (frame-parameter frame 'lispm-desktop-window)))
 
+(defconst lispm-desktop-platinum-resize-corners
+  '((left top . 12) (right top . 12) (left bottom . 12) (right bottom . 15))
+  "Where macOS takes a press on an undecorated frame as resizing it from a
+corner: (SIDE END . SQUARE), a square SQUARE pixels on a side, in the
+frame, at its SIDE and END.  Between the corners it takes three pixels
+along each edge, and nothing outside the frame.  So AppKit reports a
+borderless resizable window on macOS 27, as an undecorated frame is; see
+\"Window frames\" in lispm-desktop-platinum-frames.el.")
+
+(defun lispm-desktop-platinum--title-moves-frame-p (window)
+  "Return non-nil when dragging WINDOW's title bar moves its frame."
+  (and (lispm-desktop-platinum--movable-p (window-frame window))
+       (window-at-side-p window 'top)))
+
+(defun lispm-desktop-platinum--title-press (event)
+  "Move the child frame whose top title bar EVENT pressed, as a window.
+A window at the top of a child frame, such as the floating editor's
+title strip, moves the frame by its outline, as Mac OS 9 moved a window
+by its title, see `lispm-desktop-platinum-drag-outline'; elsewhere the
+press does nothing and the release selects the window."
+  (interactive "e")
+  (let ((window (posn-window (event-start event))))
+    (when (and (window-live-p window) (lispm-desktop-platinum--title-moves-frame-p window))
+      (lispm-desktop-platinum-drag-outline (window-frame window) 'move event))))
+
 (defun lispm-desktop-platinum-space (width)
   "Return a blank WIDTH pixels wide."
   (propertize " " 'display `(space :width (,(max 0 width)))))
@@ -164,7 +189,7 @@ elsewhere windows tile, and the grow box only marks the corner."
   (let* ((window (posn-window (event-start event)))
          (frame (and (windowp window) (window-frame window))))
     (when (and frame (lispm-desktop-platinum--movable-p frame))
-      (lispm-desktop-platinum-drag-outline frame 'grow))))
+      (lispm-desktop-platinum-drag-outline frame 'grow event))))
 
 (defvar lispm-desktop-platinum--grow-map
   (let ((map (make-sparse-keymap)))
@@ -785,7 +810,7 @@ frame did, see `lispm-desktop-platinum-drag-outline'."
   (interactive "e")
   (when-let* ((frame (lispm-desktop-platinum-window-frame-p
                       (window-frame (posn-window (event-start event))))))
-    (lispm-desktop-platinum-drag-outline frame 'move)))
+    (lispm-desktop-platinum-drag-outline frame 'move event)))
 
 (defun lispm-desktop-platinum-frames-enable ()
   "Frame floating windows as Mac OS 9 framed its windows, each frame as

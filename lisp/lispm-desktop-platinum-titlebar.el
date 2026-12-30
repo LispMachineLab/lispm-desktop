@@ -67,13 +67,6 @@ its own.")
 dropped on another by its title bar trades places with it only when
 both are of one kind.  Sessions keep to the left of the main area this way.")
 
-(defvar lispm-desktop-platinum-window-area-function nil
-  "Function of a floating window saying where it may zoom to: (LEFT TOP
-WIDTH HEIGHT), in the space `lispm-desktop-platinum-window-position'
-counts a window's place in.  The desktop tells platinum this of its own
-windows: an application's, out on the computer's screen, zooms to that
-screen's work area, a window over the desktop to the desktop's area.")
-
 (defvar lispm-desktop-platinum-side-window-close-function #'delete-window
   "Function closing a side window from its close box, called with the
 window.  The sidebar hides its view.")
@@ -272,18 +265,6 @@ It is pressed rather than clicked, see `lispm-desktop-platinum-press'."
                                       (lispm-desktop-platinum--window-command double-command)))
                         map)))
 
-(defun lispm-desktop-platinum--title-press (event)
-  "Move the child frame whose top title bar EVENT pressed, as a window.
-A window at the top of a child frame, such as the floating editor's
-title strip, moves the frame by its outline, as Mac OS 9 moved a window
-by its title, see `lispm-desktop-platinum-drag-outline'; elsewhere the
-press does nothing and the release selects the window."
-  (interactive "e")
-  (let* ((window (posn-window (event-start event)))
-         (frame (and (windowp window) (window-frame window))))
-    (when (and frame (lispm-desktop-platinum--movable-p frame) (window-at-side-p window 'top))
-      (lispm-desktop-platinum-drag-outline frame 'move))))
-
 (defvar lispm-desktop-platinum-title-map
   (let ((map (make-sparse-keymap)))
     (keymap-set map "<tab-line> <down-mouse-1>" #'lispm-desktop-platinum--title-press)
@@ -297,8 +278,8 @@ press does nothing and the release selects the window."
     (keymap-set map "<tab-line> M-<mouse-1>"
                 (lispm-desktop-platinum--window-command #'lispm-desktop-platinum-title-menu))
     map)
-  "Keymap of a title bar outside its boxes, as Mac OS 9's title bars
-behaved: a click brings the window forward, a double click rolls it up,
+  "Keymap of a title bar outside its boxes.
+A click brings the window forward, a double click rolls it up or zooms it,
 a drag moves the window, and a Command click (Meta) pops up its buffers.")
 
 (defun lispm-desktop-platinum-status-text (status &optional compact)
@@ -315,13 +296,26 @@ a drag moves the window, and a Command click (Meta) pops up its buffers.")
     (string-join (seq-filter #'stringp (list (substring-no-properties status)
                                              (get-text-property 0 'help-echo status) help)) "\n")))
 
-(defun lispm-desktop-platinum-title-help (&optional status)
-  "Return title bar help including the full program STATUS."
-  (lispm-desktop-platinum-status-help
-   (lispm-desktop-tr "Drag onto another window to swap them; double-click to roll up; %s-click, or \
-C-c u, for the window's buffers"
-                     (if (eq system-type 'darwin) "⌘" "M"))
-   status))
+(defun lispm-desktop-platinum-title-help (&optional status controls)
+  "Describe the title bar actions available with CONTROLS, including STATUS."
+  (let* ((window (selected-window))
+         (buttons (or controls (lispm-desktop-platinum-window-controls window)))
+         (zoom (eq (lispm-desktop-look-property :title-double-click 'collapse) 'zoom)))
+    (lispm-desktop-platinum-status-help
+     (string-join
+      (delq nil
+            (list (cond ((lispm-desktop-platinum--title-moves-frame-p window)
+                         (lispm-desktop-tr "Drag to move this window."))
+                        ((lispm-desktop-platinum-main-window-p window)
+                         (lispm-desktop-tr "Drag onto another window to swap them.")))
+                  (cond ((and (not zoom) (nth 2 buttons))
+                         (lispm-desktop-tr "Double-click to roll up or down."))
+                        ((nth 1 buttons)
+                         (lispm-desktop-tr "Double-click to zoom or restore.")))
+                  (lispm-desktop-tr "%s-click or press C-c u to list this window's buffers."
+                                    (if (eq system-type 'darwin) "⌘" "M"))))
+      " ")
+     status)))
 
 (defun lispm-desktop-platinum-drag-window (event)
   "Move the window whose title bar EVENT dragged to where it was dropped.
@@ -353,15 +347,6 @@ The ellipsis takes the face of the text it follows."
           (setq n (max 0 (min (1- n) (floor (* n width) span))))))
       (if (and (zerop n) (> (string-pixel-width ellipsis) width)) ""
         (concat (substring string 0 n) ellipsis)))))
-
-(defconst lispm-desktop-platinum-resize-corners
-  '((left top . 12) (right top . 12) (left bottom . 12) (right bottom . 15))
-  "Where macOS takes a press on an undecorated frame as resizing it from a
-corner: (SIDE END . SQUARE), a square SQUARE pixels on a side, in the
-frame, at its SIDE and END.  Between the corners it takes three pixels
-along each edge, and nothing outside the frame.  So AppKit reports a
-borderless resizable window on macOS 27, as an undecorated frame is; see
-\"Window frames\" in lispm-desktop-platinum-frames.el.")
 
 (defun lispm-desktop-platinum--resized-from-corners-p (frame)
   "Return non-nil when the window system resizes FRAME from its corners, see
@@ -471,6 +456,8 @@ collapses; a window collapses only when another shares its column."
                       t))
          (rolled (lispm-desktop-platinum-rolled-up-height frame))
          (key (list lispm-ui-palette-generation width active icon title modified controls
+                    (lispm-desktop-platinum--title-moves-frame-p window)
+                    (lispm-desktop-platinum-main-window-p window)
                     pressed (and status (lispm-ui-content-key status)) edges margins tty zoomed rolled))
          (cached (window-parameter window 'lispm-desktop-platinum-title-bar)))
     (if (equal (car cached) key)
@@ -529,7 +516,7 @@ title too."
                (end (plist-get layout :end))
                (lead (if edges (car edges) t))
                (trail (if edges (cdr edges) t))
-               (title-help (lispm-desktop-platinum-title-help status))
+               (title-help (lispm-desktop-platinum-title-help status controls))
                (title-part
                 (lambda (from to &rest options)
                   (propertize (apply #'lispm-desktop-platinum--title-part (- to from) :active active
@@ -580,7 +567,7 @@ with a dot, and PRESSED shows its box held down."
                (palette lispm-ui-current-palette)
                (rule `(:foreground ,(plist-get palette (if active :text :muted))))
                (face (if active 'lispm-ui-title 'lispm-ui-title-inactive))
-               (title-help (lispm-desktop-platinum-title-help status))
+               (title-help (lispm-desktop-platinum-title-help status controls))
                (rules (lambda (n)
                         (propertize (make-string (max 0 n) (if active ?═ ?─))
                                     'face rule 'keymap lispm-desktop-platinum-title-map

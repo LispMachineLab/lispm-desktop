@@ -312,7 +312,7 @@ MODIFIED marks the title with a star; STATUS follows it."
                         (add-face-text-property 0 (length label) face t label)
                         (lispm-desktop-platinum-fit label (plist-get layout :title))))
                (title-width (lispm-ui-text-width label face))
-               (title-help (lispm-desktop-platinum-title-help))
+               (title-help (lispm-desktop-platinum-title-help status controls))
                (palette lispm-ui-current-palette)
                (b lispm-desktop-glow-box-width))
     (cl-flet ((caption (from to &optional text)

@@ -464,30 +464,37 @@ frame carrying it in again, reading from the screen's minibuffer."
         (lispm-desktop-platinum-raise-window frame))
       (lispm-desktop-apps-keep-on-desktop frame))))
 
-(defun lispm-desktop-coherence--dropped (frame)
-  "Take FRAME out, or bring it in, by where its outline was dropped, which
-is where it now is: mostly past its screen's edge, it goes out; mostly
-over the screen shown, it comes in.  This is a
-`lispm-desktop-platinum-frame-moved-functions' function, run before the
-window is kept in place."
+(defun lispm-desktop-coherence--drop-action (frame &optional rectangle)
+  "Return `out', `in' or nil for dropping FRAME at its current position.
+For a preview, RECTANGLE is a child frame's proposed outer rectangle
+relative to the inside of its screen.  Compare both in that space."
   (when-let* (((frame-parameter frame 'lispm-desktop-window))
               (screen (lispm-desktop-apps-window-screen frame))
               ((frame-live-p screen))
               ((lispm-desktop-coherence-available-p screen))
               ;; Full screen, the desktop leaves nothing to drop a window on.
               ((not (lispm-desktop-coherence--full-screen-p screen))))
-    (let* ((inside (and (frame-live-p screen)
-                        (lispm-desktop-coherence-inside-fraction
-                         (lispm-desktop-coherence--outer-rectangle frame)
-                         (lispm-desktop-coherence--screen-rectangle screen)))))
-      (cond ((not inside))
-            ((and (lispm-desktop-platinum-window-parent frame) lispm-desktop-coherence-drag-out
+    (let* ((bounds (lispm-desktop-coherence--screen-rectangle screen))
+           (inside (lispm-desktop-coherence-inside-fraction
+                    (or rectangle (lispm-desktop-coherence--outer-rectangle frame))
+                    (if rectangle (append '(0 0) (cddr bounds)) bounds))))
+      (cond ((and (lispm-desktop-platinum-window-parent frame) lispm-desktop-coherence-drag-out
                   (< inside lispm-desktop-coherence-out-fraction))
-             (lispm-desktop-coherence-take-out frame))
+             'out)
             ((and (not (lispm-desktop-platinum-window-parent frame))
                   (not (lispm-desktop-apps-hidden-p screen))
                   (>= inside lispm-desktop-coherence-out-fraction))
-             (lispm-desktop-coherence-bring-in frame))))))
+             'in)))))
+
+(defun lispm-desktop-coherence--dropped (frame)
+  "Take FRAME out, or bring it in, by where its outline was dropped, which
+is where it now is: mostly past its screen's edge, it goes out; mostly
+over the screen shown, it comes in.  This is a
+`lispm-desktop-platinum-frame-moved-functions' function, run before the
+window is kept in place."
+  (pcase (lispm-desktop-coherence--drop-action frame)
+    ('out (lispm-desktop-coherence-take-out frame))
+    ('in (lispm-desktop-coherence-bring-in frame))))
 
 ;;;; Hiding the desktop
 
@@ -646,6 +653,7 @@ front then comes in front."
 
 (defun lispm-desktop-setup-coherence ()
   "Let the desktop's windows go out on the computer's screen."
+  (setq lispm-desktop-platinum-window-drop-function #'lispm-desktop-coherence--drop-action)
   (add-hook 'lispm-desktop-platinum-frame-moved-functions #'lispm-desktop-coherence--dropped -50)
   (add-hook 'minibuffer-setup-hook #'lispm-desktop-coherence--place-minibuffer 90)
   (add-hook 'minibuffer-exit-hook #'lispm-desktop-coherence--hide-minibuffer)
