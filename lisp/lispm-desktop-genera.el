@@ -737,12 +737,32 @@ candidate box align with the inline `Command: █' prompt.")
 (with-eval-after-load 'lispm-bar
   (lispm-desktop-genera--ensure-agent-hooks))
 
+(defun lispm-desktop-genera--output-tail (suffix width rows)
+  "Fit a bounded SUFFIX of streaming output into WIDTH by ROWS.
+For a one-row preview use the last logical line.  In a larger preview
+only the first line can have lost its start when slicing.  Align an
+unbroken fragment to its end, leaving word wrapping to the renderer."
+  (let* ((lines (split-string suffix "\n"))
+         (single (= rows 1))
+         (fragment (if single (car (last lines)) (car lines)))
+         (rest (unless single (cdr lines))))
+    (if (and (not single) (string-match-p "[ \t]" fragment))
+        (concat "…" suffix)
+      (let ((end (string-width fragment)))
+        (dotimes (_ (max 0 (- rows (length rest))))
+          (let ((part (truncate-string-to-width fragment end (max 0 (- end width)))))
+            (push part rest)
+            (setq end (- end (string-width part)))))
+        (string-join (if single rest (cons "…" rest)) "\n")))))
+
 (defun lispm-desktop-genera--output-slice (text width rows tail)
   "Bound TEXT for wrapping to WIDTH by ROWS, keeping the end if TAIL.
 Allow extra characters for combining marks and a partial line."
   (let ((limit (* 2 (1+ rows) (1+ width))))
-    (cond ((<= (length text) limit) text)
-          (tail (concat "…" (substring text (- limit))))
+    (cond ((and tail (or (= rows 1) (> (length text) limit)))
+           (lispm-desktop-genera--output-tail
+            (substring text (max 0 (- (length text) limit))) width rows))
+          ((<= (length text) limit) text)
           (t (concat (substring text 0 limit) "…")))))
 
 (defun lispm-desktop-genera--wrap-lines (text max-cols)
@@ -904,14 +924,11 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
                          (fboundp 'lispm-system-agent)
                          (fboundp 'lispm-agent-working-p)
                          (ignore-errors (lispm-agent-working-p (lispm-system-agent)))))
-         (wrapped-out
-          (lispm-desktop-genera--wrap-listener-output
-           (lispm-desktop-genera--output-slice output max-chars avail streaming)
-           max-chars))
+         (wrapped-out (lispm-desktop-genera--wrap-listener-output
+                       output max-chars avail streaming))
          (vis-lines
           (cond
            ((<= (length wrapped-out) avail) wrapped-out)
-           ((and streaming (= avail 1)) (last wrapped-out))
            ((= avail 1)
             (list (concat (truncate-string-to-width (car wrapped-out) (1- max-chars)) "…")))
            (streaming
@@ -1037,15 +1054,14 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
     (lispm-desktop-tr "Type a command, a Lisp form or a question and press Return."))
    (t (lispm-desktop-tr "Type a command or Lisp form and press Return."))))
 
-(defun lispm-desktop-genera--wrap-listener-output (out-raw max-chars)
-  "Wrap or truncate listener output string OUT-RAW to MAX-CHARS columns."
-  (if (or (string-search "\n" out-raw)
-          (and lispm-desktop-genera--listener-ai-active
-               (> (string-width out-raw) max-chars)))
-      (lispm-desktop-genera--wrap-lines out-raw max-chars)
-    (list (if (> (string-width out-raw) max-chars)
-              (concat (truncate-string-to-width out-raw (1- max-chars)) "…")
-            out-raw))))
+(defun lispm-desktop-genera--wrap-listener-output (output width rows streaming)
+  "Wrap OUTPUT for WIDTH by ROWS, keeping the tail when STREAMING."
+  ;; The first newline can lie beyond the part worth wrapping.
+  (let ((wrap (or lispm-desktop-genera--listener-ai-active (string-search "\n" output)))
+        (slice (lispm-desktop-genera--output-slice output width rows streaming)))
+    (if wrap
+        (lispm-desktop-genera--wrap-lines slice width)
+      (list (truncate-string-to-width slice width nil nil "…")))))
 
 (defun lispm-desktop-genera-welcome-svg (width height &optional standalone focused)
   "Return the unified LispM × GNU Emacs welcome screen SVG for WIDTH by HEIGHT.

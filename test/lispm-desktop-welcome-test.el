@@ -204,6 +204,46 @@
         (setq lispm-desktop-genera--listener-output "ok")
         (should-not (lispm-desktop-genera--welcome-output 10 -2))))))
 
+(ert-deftest lispm-desktop-welcome-streaming-tail-fills-line ()
+  "Fill the last row with whole characters up to its display width."
+  (with-temp-buffer
+    (let ((lispm-desktop-genera--listener-ai-active t)
+          (lispm-desktop-genera--listener-output nil))
+      (cl-letf (((symbol-function 'lispm-system-agent) #'ignore)
+                ((symbol-function 'lispm-agent-working-p) (lambda (_) t)))
+        (dolist (reply (list (concat (make-string 308 ?中) "终")
+                             (concat (make-string 617 ?x) "END")))
+          (setq lispm-desktop-genera--listener-output (concat "λ test\n⏺ " reply))
+          (let ((cols (char-width (aref reply 0))))
+            (should (equal (lispm-desktop-genera--welcome-output 62 1)
+                           (list (substring reply (- (/ 62 cols))))))
+            (should (string-search (concat ">" (substring reply (- (/ 78 cols))) "</text>")
+                                   (lispm-desktop-genera-welcome-svg 640 140)))))
+        (setq lispm-desktop-genera--listener-output "earlier line\nshort")
+        (should (equal (lispm-desktop-genera--welcome-output 62 1) '("short")))))))
+
+(ert-deftest lispm-desktop-welcome-streaming-tail-fills-multiple-lines ()
+  "A sliced long word should fill each row, even on an odd-width split."
+  (let ((lispm-desktop-genera--listener-ai-active t)
+        (lispm-desktop-genera--listener-output (concat (make-string 600 ?x) "END")))
+    (should (equal (lispm-desktop-genera--welcome-output 62 2)
+                   (list (make-string 62 ?x) (concat (make-string 59 ?x) "END"))))
+    (setq lispm-desktop-genera--listener-output (concat (make-string 600 ?中) "终"))
+    (should (equal (lispm-desktop-genera--welcome-output 61 2)
+                   (list (make-string 30 ?中) (concat (make-string 29 ?中) "终"))))))
+
+(ert-deftest lispm-desktop-welcome-multiline-wraps-past-slice ()
+  "A newline after the visible prefix still makes the SVG result multiline."
+  (with-temp-buffer
+    (let* ((prefix (concat (make-string 90 ?x) "SECOND" (make-string 3000 ?x)))
+           (lispm-desktop-genera--listener-ai-active nil)
+           (lispm-desktop-genera--listener-output prefix))
+      (should-not (string-search "SECOND" (lispm-desktop-genera-welcome-svg 640 640)))
+      (setq lispm-desktop-genera--listener-output (concat prefix "\nEND"))
+      (let ((svg (lispm-desktop-genera-welcome-svg 640 640)))
+        (should (string-search "SECOND" svg))
+        (should (string-search "x…</text>" svg))))))
+
 (ert-deftest lispm-desktop-welcome-large-font-keeps-result ()
   "Reserve a tall native prompt below the last SVG result and above the footer."
   (with-temp-buffer
