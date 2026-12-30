@@ -39,6 +39,17 @@
             (should (<= 0 x (+ x width) w))
             (should (<= 0 y (+ y height) h))))))))
 
+(ert-deftest lispm-desktop-welcome-keeps-command-result-on-resize ()
+  "Changing the space for titles and artwork must not hide the result."
+  (let ((lispm-desktop-genera--listener-output "Result 42")
+        (lispm-desktop-genera--listener-input "(+ 40 2)"))
+    (dolist (width '(34 80))
+      (dolist (logo '(nil "λ"))
+        (cl-loop for height from 9 to 24
+                 for page = (lispm-desktop-genera-welcome-text width height nil logo)
+                 do (should (string-search "Result 42" page))
+                 (should (<= (length (split-string page "\n")) height)))))))
+
 (ert-deftest lispm-desktop-welcome-native-edit ()
   "Keep the native cursor and preedit visible without rebuilding the page."
   (with-temp-buffer

@@ -1241,7 +1241,7 @@ LOGO, when supplied, replaces the text logo on graphical displays."
                                 (lispm-desktop-genera-welcome-actions)
                                 cols height focused (list bg fg dim chrome))))
                (space (- height (length buttons)))
-               (header (when (>= space 5)
+               (header (when (>= space 6)
                          (list (concat
                                 (make-string (max 0 (/ (- width (if (and logo (>= cols 25))
                                                                       20 14)) 2)) ?\s)
@@ -1249,13 +1249,17 @@ LOGO, when supplied, replaces the text logo on graphical displays."
                (brand (when (and (>= cols 16) (>= space 13))
                         (if logo (list logo "")
                           (mapcar center (lispm-desktop-genera--lambda-text-lines nil bg)))))
-               (label (when (and (>= cols 24) (>= space 7))
+               (label (when (and (>= cols 24) (>= space 8))
                         (list (funcall center "Dynamic Lisp Listener 1" sub) "")))
                (before (append brand header label))
                (after (append (cond ((>= space 13) '("" ""))
-                                    ((>= space 3) '(""))) buttons))
-               (room (- height (length before) (length after) 2 (if brand 2 0)))
-               (out (lispm-desktop-genera--welcome-output cols (min 8 room)))
+                                    ((>= space 4) '(""))) buttons))
+               ;; The image spans three lines.  The text logo already
+               ;; contributes its full height to BEFORE.  Always keep
+               ;; the result next to the prompt, even in a short split.
+               (extra (if (and logo brand) 2 0))
+               (room (- height (length before) (length after) 2 extra))
+               (out (lispm-desktop-genera--welcome-output cols (max 1 (min 8 room))))
                (left (make-string (max 0 (/ (- width cols) 2)) ?\s))
                (rows (append before (list (lispm-desktop-genera--welcome-input width))
                              (mapcar (lambda (s)
@@ -1266,7 +1270,7 @@ LOGO, when supplied, replaces the text logo on graphical displays."
                              after)))
     (setq lispm-desktop-genera--welcome-hits nil
           lispm-desktop-genera--welcome-cursor-xy nil)
-    (concat (make-string (max 0 (/ (- height (length rows) (if brand 2 0)) 3)) ?\n)
+    (concat (make-string (max 0 (/ (- height (length rows) extra) 3)) ?\n)
             (string-join rows "\n"))))
 
 (cl-defmethod lispm-desktop--background (width height &context (lispm-desktop-look (lispm-desktop-genera-look genera))
