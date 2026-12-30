@@ -86,7 +86,7 @@ window's title bar and bottom too."
   "Hook run when a menu dropped from the menu bar closes, chosen or not.")
 
 (defvar lispm-desktop-platinum--menu-bar-walk nil
-  "Non-nil while the menu bar is walked from the keyboard, menu to menu:
+  "Non-nil while the menu bar is walked by mouse or keyboard:
 the window that had the keyboard gets it back once the walk is over.")
 
 (defmacro lispm-desktop-platinum-with-open-menu (key &rest body)
@@ -94,7 +94,9 @@ the window that had the keyboard gets it back once the walk is over.")
   (declare (indent 1) (debug (form body)))
   `(let ((lispm-desktop-platinum--open-menu ,key))
      (lispm-desktop-platinum-redraw-menu-bar)
-     (redisplay t)
+     ;; The popup flushes the menu title and its contents together on NS.
+     (unless (and (eq (framep (selected-frame)) 'ns) (lispm-ui-popup-available-p))
+       (redisplay t))
      (unwind-protect (progn ,@body)
        (lispm-desktop-platinum-redraw-menu-bar)
        (unless lispm-desktop-platinum--menu-bar-walk
@@ -232,6 +234,7 @@ Where images cannot be shown, a plain λ stands in."
   (if (display-images-p) (lispm-ui-icon 'lambda) "λ"))
 
 (defvar lispm-ui-menu-bar-step)
+(defvar lispm-ui-menu-outside-click-function)
 
 (defvar lispm-desktop-theme)
 
@@ -261,9 +264,11 @@ See `lispm-desktop-platinum-lambda-items-function'."
 (defun lispm-desktop-platinum-lambda-menu ()
   "Pop up the λ menu, LispM's counterpart of the Apple menu."
   (interactive)
-  (lispm-desktop-platinum-with-open-menu 'lispm-desktop-lambda
-    (lispm-ui-menu (lispm-desktop-platinum-lambda-items) (lispm-desktop-px 4)
-                              (lispm-desktop-platinum--menu-y))))
+  (if lispm-desktop-platinum--menu-bar-walk
+      (lispm-desktop-platinum-with-open-menu 'lispm-desktop-lambda
+        (lispm-ui-menu (lispm-desktop-platinum-lambda-items) (lispm-desktop-px 4)
+                       (lispm-desktop-platinum--menu-y)))
+    (lispm-desktop-platinum--walk-menu-bar 'lispm-desktop-lambda)))
 
 (defvar lispm-desktop-platinum-licence-function #'describe-copying
   "Function showing GNU Emacs's licence, which About LispM's Licence
@@ -305,10 +310,14 @@ A function whose `lispm-desktop-platinum-panel' property is set drops a panel of
 its own instead, called with KEY, LEFT and the menu bar's bottom."
   (lambda ()
     (interactive)
-    (if (and (symbolp items) (get items 'lispm-desktop-platinum-panel))
-        (funcall items key left (lispm-desktop-platinum--menu-y))
+    (cond
+     ((not lispm-desktop-platinum--menu-bar-walk)
+      (lispm-desktop-platinum--walk-menu-bar key))
+     ((and (symbolp items) (get items 'lispm-desktop-platinum-panel))
+      (funcall items key left (lispm-desktop-platinum--menu-y)))
+     (t
       (lispm-desktop-platinum-with-open-menu key
-        (lispm-ui-menu (funcall items) left (lispm-desktop-platinum--menu-y))))))
+        (lispm-ui-menu (funcall items) left (lispm-desktop-platinum--menu-y)))))))
 
 (defun lispm-desktop-platinum--application-menus (menus left)
   "Return the menu bar titles of MENUS, the first starting LEFT pixels in.
@@ -338,6 +347,12 @@ application's menus, see `lispm-desktop-platinum-menus-function'."
 `lispm-desktop-platinum-applications-function', or else the workspaces, the
 current one checked."
   (interactive)
+  (if lispm-desktop-platinum--menu-bar-walk
+      (lispm-desktop-platinum--drop-workspace-menu)
+    (lispm-desktop-platinum--walk-menu-bar 'lispm-desktop-application)))
+
+(defun lispm-desktop-platinum--drop-workspace-menu ()
+  "Drop the Application menu from the right end of the menu bar."
   (let ((current (tab-bar--current-tab-index))
         (tabs (funcall tab-bar-tabs-function)))
     (lispm-desktop-platinum-with-open-menu 'lispm-desktop-application
@@ -376,14 +391,57 @@ project's folder for a project's.  Clicked, it lists every workspace."
            #'lispm-desktop-platinum-workspace-menu (lispm-desktop-tr "Workspaces")
            (eq lispm-desktop-platinum--open-menu 'lispm-desktop-application) 'right))))
 
+(defun lispm-desktop-platinum--menu-bar-titles ()
+  "Return the titles accessible to a menu bar walk in display order."
+  (append (lispm-desktop-platinum-menu-bar) (lispm-desktop-platinum-application-menu)))
+
 (defun lispm-desktop-platinum--menu-bar-menus ()
-  "Return the menus of the menu bar, left to right, as (KEY . COMMAND):
-the λ menu, the frontmost application's menus and the Application menu."
+  "Return the menus of the menu bar, left to right, as (KEY . COMMAND)."
   (mapcar (lambda (item) (cons (car item) (nth 3 item)))
-          (append (if lispm-desktop-platinum-menus-function
-                      (lispm-desktop-platinum-menu-bar)
-                    (list (car (lispm-desktop-platinum-menu-bar))))
-                  (lispm-desktop-platinum-application-menu))))
+          (lispm-desktop-platinum--menu-bar-titles)))
+
+(defun lispm-desktop-platinum--menu-index-at (position frame menus)
+  "Return the index in MENUS of the title at POSITION on FRAME's bar.
+Status items and unused space between the two ends are not menu titles."
+  (when-let* (((eq (posn-area position) 'tab-bar))
+              (owner (posn-window position))
+              ((frame-live-p frame))
+              ((or (eq owner frame)
+                   (and (window-live-p owner) (eq (window-frame owner) frame))))
+              (x (car (posn-x-y position)))
+              ((<= 0 x)) ((< x (frame-inner-width frame))))
+    (let ((edge 0))
+      (cl-loop for (item . rest) on menus
+               for index from 0
+               for width = (lispm-desktop-platinum--menu-item-width item)
+               for left = (if rest edge (max edge (- (frame-inner-width frame) width)))
+               do (setq edge (+ left width))
+               when (and (<= left x) (< x edge)) return index))))
+
+(defun lispm-desktop-platinum--walk-menu-bar (key)
+  "Open menu KEY and follow adjacent clicks and arrow keys until dismissed."
+  (let* ((frame (selected-frame))
+         (menus (lispm-desktop-platinum--menu-bar-titles))
+         (index (seq-position (mapcar #'car menus) key))
+         (switch (lambda (down up)
+                   (when-let* ((to (lispm-desktop-platinum--menu-index-at
+                                    (event-start down) frame menus))
+                               ((not (= to index)))
+                               ((eql to (lispm-desktop-platinum--menu-index-at
+                                         (event-end up) frame menus))))
+                     (throw 'lispm-ui-menu-bar-step (- to index)))))
+         step)
+    ;; Keep the original opener in charge of focus while each menu unwinds.
+    (unwind-protect
+        (let ((lispm-desktop-platinum--menu-bar-walk t)
+              (lispm-ui-menu-bar-step t)
+              (lispm-ui-menu-outside-click-function switch))
+          (while (and index
+                      (setq step (catch 'lispm-ui-menu-bar-step
+                                   (call-interactively (nth 3 (nth index menus)))
+                                   nil)))
+            (setq index (mod (+ index step) (length menus)))))
+      (run-hooks 'lispm-desktop-platinum-menu-closed-hook))))
 
 (defun lispm-desktop-platinum-menu-bar-open ()
   "Open the menu bar from the keyboard: the λ menu drops with its first
@@ -403,17 +461,7 @@ of that window."
       (setq screen (if (frame-parameter out 'lispm-desktop-hidden) (selected-frame) out)))
     (unless (eq (selected-frame) screen)
       (select-frame-set-input-focus screen)))
-  (let ((menus (lispm-desktop-platinum--menu-bar-menus))
-        (index 0)
-        step)
-    (unwind-protect
-        (let ((lispm-desktop-platinum--menu-bar-walk t))
-          (while (setq step (catch 'lispm-ui-menu-bar-step
-                              (let ((lispm-ui-menu-bar-step t))
-                                (call-interactively (cdr (nth index menus))))
-                              nil))
-            (setq index (mod (+ index step) (length menus)))))
-      (run-hooks 'lispm-desktop-platinum-menu-closed-hook))))
+  (lispm-desktop-platinum--walk-menu-bar 'lispm-desktop-lambda))
 
 (provide 'lispm-desktop-platinum-menubar)
 ;;; lispm-desktop-platinum-menubar.el ends here

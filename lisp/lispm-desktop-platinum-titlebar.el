@@ -940,41 +940,46 @@ from the keyboard, for the selected window."
                (seq-take (lispm-desktop-platinum-window-buffers window) 30)))
      x y)))
 
+(defun lispm-desktop-platinum-window-geometry-items (frame &optional disabled)
+  "Return Move and Resize items for FRAME, unavailable when DISABLED or tiled."
+  (let ((enabled (and (not disabled) (frame-live-p frame)
+                      (frame-parameter frame 'lispm-desktop-window) t)))
+    (list (list :label (lispm-desktop-tr "Move Window")
+                :enabled enabled
+                :action (lambda ()
+                          (when (frame-live-p frame)
+                            (lispm-desktop-platinum-move-window-interactively frame))))
+          (list :label (lispm-desktop-tr "Resize Window")
+                :enabled enabled
+                :action (lambda ()
+                          (when (frame-live-p frame)
+                            (lispm-desktop-platinum-resize-window-interactively frame)))))))
+
 (cl-defgeneric lispm-desktop-platinum-window-menu (window)
   "Pop up the window operations menu for WINDOW in the active look."
   (let* ((window (if (window-live-p window) window (selected-window)))
-         (frame (window-frame window))
-         (floating (and (frame-live-p frame)
-                        (frame-parameter frame 'lispm-desktop-window))))
+         (frame (window-frame window)))
     (pcase-let ((`(,close ,zoom ,collapse) (lispm-desktop-platinum-window-controls window))
                 (`(,x . ,y) (lispm-desktop-platinum--title-xy window)))
       (lispm-ui-menu
-       (list (list :label (lispm-desktop-tr "Close Window")
-                   :enabled (and close t)
-                   :action (lambda () (lispm-desktop-platinum-close-window window)))
-             (list :label "Zoom Window"
-                   :enabled (and zoom t)
-                   :action (lambda () (lispm-desktop-platinum-zoom-window window)))
-             (list :label "Collapse Window"
-                   :enabled (and collapse t)
-                   :action (lambda () (lispm-desktop-platinum-collapse-window window)))
-             'separator
-             (list :label "Move Window"
-                   :enabled (and floating t)
-                   :action (lambda ()
-                             (when (frame-live-p frame)
-                               (lispm-desktop-platinum-move-window-interactively frame))))
-             (list :label "Resize Window"
-                   :enabled (and floating t)
-                   :action (lambda ()
-                             (when (frame-live-p frame)
-                               (lispm-desktop-platinum-resize-window-interactively frame))))
-             'separator
-             (list :label "Next Floating Window"
-                   :key "C-c O"
-                   :action (lambda ()
+       (append
+        (list (list :label (lispm-desktop-tr "Close Window")
+                    :enabled (and close t)
+                    :action (lambda () (lispm-desktop-platinum-close-window window)))
+              (list :label (lispm-desktop-tr "Zoom Window")
+                    :enabled (and zoom t)
+                    :action (lambda () (lispm-desktop-platinum-zoom-window window)))
+              (list :label (lispm-desktop-tr "Collapse Window")
+                    :enabled (and collapse t)
+                    :action (lambda () (lispm-desktop-platinum-collapse-window window)))
+              'separator)
+        (lispm-desktop-platinum-window-geometry-items frame)
+        (list 'separator
+              (list :label (lispm-desktop-tr "Next Floating Window")
+                    :key "C-c O"
+                    :action (lambda ()
                               (when (functionp lispm-desktop-platinum-next-window-function)
-                                (funcall lispm-desktop-platinum-next-window-function)))))
+                                (funcall lispm-desktop-platinum-next-window-function))))))
        x y))))
 
 (defun lispm-desktop-window-menu (&optional window)

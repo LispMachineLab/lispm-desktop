@@ -128,9 +128,32 @@ the look's :box-width wide, in PALETTE, PRESSED or not.")
          (pos (if parent (frame-position frame) '(0 . 0))))
     (cons (+ (car pos) border x) (+ (cdr pos) border y))))
 
+(defvar lispm-ui-menu-outside-click-function)
+
+(defun lispm-desktop-pc--on-system-box-p (window pos)
+  "Return non-nil when POS is on WINDOW's system menu box."
+  (and (eq (posn-window pos) window)
+       (eq (posn-area pos) 'tab-line)
+       (eq (lispm-desktop-platinum--press-target pos) 'close)))
+
+(defun lispm-desktop-pc--double-click-p (window opening down up elapsed)
+  "Check OPENING and DOWN/UP on WINDOW's box, falling back to ELAPSED ms.
+Use event times when available so a slow menu draw cannot lose the click."
+  (and double-click-time (lispm-ui-modal-mouse-up-p opening)
+       (lispm-desktop-pc--on-system-box-p window (event-end opening))
+       (lispm-desktop-pc--on-system-box-p window (event-start down))
+       (lispm-desktop-pc--on-system-box-p window (event-end up))
+       (or (eq double-click-time t)
+           (let ((first (posn-timestamp (event-end opening)))
+                 (second (posn-timestamp (event-start down))))
+             (if (and first second (> first 0) (> second 0))
+                 (<= 0 (- second first) double-click-time)
+               (or (memq 'double (event-modifiers down))
+                   (<= elapsed double-click-time)))))))
+
 (defun lispm-desktop-pc-system-menu (&optional window)
   "Drop WINDOW's system menu from its system menu box, as Windows and OS/2
-did: Restore, Minimize, Maximize and Close, those WINDOW cannot do
+did: Restore, Minimize, Maximize, Move, Resize and Close, those WINDOW cannot do
 disabled, in the look's own words, its :system-menu, followed by Switch To
 items for the desktop's applications.  A second click on the system menu
 box while the menu is up closes WINDOW, as double-clicking Windows 3.2's
@@ -153,9 +176,14 @@ Control-Menu box did."
                    (+ left (lispm-desktop-look-box-margin (car margins)))
                    (+ top (window-tab-line-height window))))
                  (frame (window-frame window))
+                 (buffer (window-buffer window))
+                 (opening last-input-event)
                  (opened (float-time))
+                 (click nil)
                  (chosen
-                  (let ((lispm-ui-menu-parent (or (frame-parent frame) frame)))
+                  (let ((lispm-ui-menu-parent (or (frame-parent frame) frame))
+                        (lispm-ui-menu-outside-click-function
+                         (lambda (down up) (setq click (cons down up)))))
                     (lispm-ui-menu
                      (append
                       (list (list :label restore
@@ -167,18 +195,21 @@ Control-Menu box did."
                             (list :label minimize :enabled (and collapse (not minimized) t)
                                   :action (lambda () (lispm-desktop-platinum-collapse-window window)))
                             (list :label maximize :enabled (and zoom (not zoomed) t)
-                                  :action (lambda () (lispm-desktop-platinum-zoom-window window)))
-                            'separator
+                                  :action (lambda () (lispm-desktop-platinum-zoom-window window))))
+                      (lispm-desktop-platinum-window-geometry-items frame (or minimized zoomed))
+                      (list 'separator
                             (list :label close
                                   :action (lambda () (lispm-desktop-platinum-close-window window))))
                       (when apps (cons 'separator apps)))
                      sx sy))))
-      (when (and (null chosen)
-                 (lispm-ui-modal-mouse-down-p last-input-event)
-                 (< (- (float-time) opened) (/ (or double-click-time 500) 1000.0))
-                 (let ((pos (event-start last-input-event)))
-                   (and (eq (funcall #'posn-window pos) window)
-                        (eq (lispm-desktop-platinum--press-target pos) 'close))))
+      ;; Older UI releases only expose the final event of the drained click.
+      (when (and (not (boundp 'lispm-ui-menu-outside-click-function))
+                 (eq (car-safe last-input-event) 'double-mouse-1))
+        (setq click (cons last-input-event last-input-event)))
+      (when (and (null chosen) click (window-live-p window)
+                 (eq buffer (window-buffer window))
+                 (lispm-desktop-pc--double-click-p
+                  window opening (car click) (cdr click) (* 1000 (- (float-time) opened))))
         (lispm-desktop-platinum-close-window window))
       chosen)))
 
