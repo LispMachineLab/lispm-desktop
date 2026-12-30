@@ -209,22 +209,13 @@ checks and installs by itself, and what is installed."
    (if lispm-desktop-update-install-automatically
        (lispm-desktop-tr "else, as LispM quits")
      (lispm-desktop-tr "they wait for Restart")))
-  (lispm-desktop-settings--heading (lispm-desktop-tr "Release Channel"))
-  (insert (lispm-desktop-settings--indent))
-  (lispm-desktop-settings--radio-button
-   (lispm-desktop-tr "Stable") (eq lispm-desktop-update-channel 'stable)
+  (lispm-desktop-settings--check-box
+   (lispm-desktop-tr "Receive beta updates") (eq lispm-desktop-update-channel 'beta)
    (lambda ()
-     (lispm-desktop-settings--save 'lispm-desktop-update-channel 'stable)
-     (lispm-desktop-update-set-channel 'stable))
-   (lispm-desktop-tr "Tested releases only"))
-  (insert "   ")
-  (lispm-desktop-settings--radio-button
-   (lispm-desktop-tr "Beta") (eq lispm-desktop-update-channel 'beta)
-   (lambda ()
-     (lispm-desktop-settings--save 'lispm-desktop-update-channel 'beta)
-     (lispm-desktop-update-set-channel 'beta))
-   (lispm-desktop-tr "Pre-releases before stable"))
-  (insert "\n")
+     (let ((next (if (eq lispm-desktop-update-channel 'beta) 'stable 'beta)))
+       (lispm-desktop-settings--save 'lispm-desktop-update-channel next)
+       (lispm-desktop-update-set-channel next)))
+   (lispm-desktop-tr "pre-releases before stable"))
   (lispm-desktop-settings--applications)
   (lispm-desktop-settings--heading (lispm-desktop-tr "Installed"))
   (let ((kept (seq-filter (lambda (result) (eq (plist-get result :state) 'kept))
