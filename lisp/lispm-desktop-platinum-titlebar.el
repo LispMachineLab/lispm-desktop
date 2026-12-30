@@ -408,17 +408,12 @@ as the sidebar, or chrome, such as the browser's address window."
       (window-parameter window 'lispm-desktop-chrome)))
 
 (defun lispm-desktop-platinum--vertical-main-sibling-p (window)
-  "Return non-nil when WINDOW shares its vertical combination with another
-non-fixed window (i.e. not merely a top/bottom side window or chrome)."
-  (when (and (not (lispm-desktop-platinum--fixed-p window))
-             (window-combined-p window))
-    (let ((sibling (window-child (window-parent window)))
-          (found nil))
-      (while (and sibling (not found))
-        (unless (or (eq sibling window)
-                    (lispm-desktop-platinum--fixed-p sibling))
-          (setq found t))
-        (setq sibling (window-next-sibling sibling)))
+  "Non-nil when WINDOW shares its vertical split with another non-fixed window."
+  (when (and (not (lispm-desktop-platinum--fixed-p window)) (window-combined-p window))
+    (let ((w (window-child (window-parent window))) found)
+      (while (and w (not found))
+        (setq found (not (or (eq w window) (lispm-desktop-platinum--fixed-p w)))
+              w (window-next-sibling w)))
       found)))
 
 (defun lispm-desktop-platinum-window-controls (window)
