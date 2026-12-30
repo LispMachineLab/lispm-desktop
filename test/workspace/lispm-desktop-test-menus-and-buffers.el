@@ -153,10 +153,9 @@ routing while the old workspace is still in front."
     (should (equal (buffer-name (window-buffer)) lispm-desktop-editor-splash-buffer-name))))
 
 (ert-deftest lispm-desktop-test-workspaces-chooser-keys ()
-  "The workspaces' panel answers from the keyboard: Return or Space chooses
-the workspace ringed, Tab, C-Tab, Command-` and C-f ring the next, C-n
-the one a row down, a digit chooses at once; Escape gives up, and any
-other key closes the panel and goes on to Emacs."
+  "Tab visits all controls.  The workspace shortcuts stay on thumbnails.
+Return or Space chooses the focused control.  Escape gives up, and
+any other key closes the panel and goes on to Emacs."
   (let ((tabs (mapcar (lambda (name) `(tab (name . ,name))) '("A" "B" "C" "D" "E" "F")))
         (lispm-desktop-workspaces-columns 4))
     (cl-letf (((symbol-function 'lispm-desktop-editor-frame) #'selected-frame)
@@ -182,8 +181,17 @@ other key closes the panel and goes on to Emacs."
           (should (equal (choose '(return)) '((workspace . "A") nil)))
           (should (equal (choose '(tab return)) '((workspace . "B") nil)))
           (should (equal (choose '(?\C-f ?\C-f ?\s)) '((workspace . "C") nil)))
-          (should (equal (choose '(backtab return)) '((workspace . "F") nil)))
-          (should (equal (choose '(S-iso-lefttab return)) '((workspace . "F") nil)))
+          (should (equal (choose '(C-S-tab return)) '((workspace . "F") nil)))
+          (should (equal (choose '(left return)) '((workspace . "F") nil)))
+          (should (equal (choose '(C-tab return) 5) '((workspace . "A") nil)))
+          (should (equal (choose '(tab return) 5) '((action . project-switch-project) nil)))
+          (should (equal (choose '(tab tab ?\s) 5)
+                         '((action . tabspaces-switch-or-create-workspace) nil)))
+          (should (equal (choose '(backtab return)) '((action . tabspaces-close-workspace) nil)))
+          (should (equal (choose '(S-iso-lefttab return)) '((action . tabspaces-close-workspace) nil)))
+          (should (equal (choose '(S-tab tab return)) '((workspace . "A") nil)))
+          (should (equal (choose '(backtab ?2)) '((workspace . "B") nil)))
+          (should (equal (choose '(tab C-tab return) 5) '((workspace . "A") nil)))
           (should (equal (choose '(C-tab ?\M-` return)) '((workspace . "C") nil)))
           (should (equal (choose '(?\C-n return)) '((workspace . "E") nil)))
           (should (equal (choose '(?\C-p return)) '((workspace . "C") nil)))
@@ -191,6 +199,102 @@ other key closes the panel and goes on to Emacs."
           (should (equal (choose '(escape)) '(nil nil)))
           (should (equal (choose '(?x)) '(nil (?x))))
           (should (equal (choose '(return) 1) '((workspace . "B") nil))))))))
+
+(ert-deftest lispm-desktop-test-workspaces-button-feedback ()
+  "The focus ring follows the tab order and is independent of mouse presses."
+  (let (buttons)
+    (cl-letf (((symbol-function 'lispm-desktop-platinum-draw-title-bar) (lambda (&rest _) ""))
+              ((symbol-function 'lispm-ui-icon) #'ignore)
+              ((symbol-function 'lispm-desktop-workspaces--image) #'ignore)
+              ((symbol-function 'lispm-ui-push-button)
+               (lambda (_label &rest args)
+                 (push (list (plist-get args :focused) (plist-get args :state)) buttons)
+                 " ")))
+      (lispm-desktop-workspaces--text '("A" "B") nil "A" 3 500 'tabspaces-close-workspace)
+      (should (equal (nreverse buttons) '((nil nil) (t nil) (nil pressed))))
+      (setq buttons nil)
+      (lispm-desktop-workspaces--text '("A" "B") nil "A" 0 500)
+      (should (equal buttons '((nil nil) (nil nil) (nil nil)))))))
+
+(ert-deftest lispm-desktop-test-workspaces-require-matching-press ()
+  "Only matching presses and releases on live targets choose an action."
+  (save-window-excursion
+    (with-temp-buffer
+      (set-window-buffer nil (current-buffer))
+      (insert (propertize "A" 'lispm-desktop-workspace 0)
+              (propertize "B" 'lispm-desktop-workspace 1)
+              (propertize "X" 'lispm-desktop-workspace-action 'tabspaces-close-workspace)
+              (propertize "O" 'lispm-desktop-workspace-action 'project-switch-project)
+              (propertize "!" 'lispm-desktop-workspace-action 'unrelated)
+              (propertize "?" 'lispm-desktop-workspace 2)
+              " ")
+      (let ((popup (selected-frame))
+            (close '(action . tabspaces-close-workspace))
+            (paints nil))
+        (cl-labels
+            ((pos (index) (list (selected-window) index '(0 . 0) 0))
+             (down (index) (list 'down-mouse-1 (pos index)))
+             (up (index) (list 'mouse-1 (pos index)))
+             (move (index) (list 'mouse-movement (pos index)))
+             (read-panel (&rest events)
+               (setq paints nil)
+               (let ((unread-command-events (append events '(escape))))
+                 (lispm-desktop-workspaces--read
+                  popup '("A" "B") 0 2
+                  (lambda (index pressed) (push (list index pressed) paints))))))
+          (should (equal (read-panel (down 2) (up 2)) '(workspace . "B")))
+          (should (equal (read-panel (down 3) (up 3)) close))
+          (should (equal paints '((0 tabspaces-close-workspace))))
+          (should-not (read-panel (up 3)))
+          (should-not (read-panel (up 1)))
+          (should-not (read-panel (down 1) (up 2)))
+          (should-not (read-panel (down 1) (list 'drag-mouse-1 (pos 1) (pos 3))))
+          (should-not (read-panel (down 4) (up 3) (up 4)))
+          (should-not (read-panel (down 7) (up 3)))
+          (should-not (read-panel (down 3) (move 7) (up 7) (up 3)))
+          (should (equal paints '((0 nil) (0 tabspaces-close-workspace))))
+          (should-not (read-panel (down 3) 'lispm-ui-touch-cancel (up 3)))
+          (should-not (read-panel (down 3) '(switch-frame (other)) (up 3)))
+          (should-not (read-panel (down 3) 'escape (up 3)))
+          (should-not (read-panel (down 3) 'tab (up 3)))
+          (dolist (index '(5 6 8 999))
+            (should-not (read-panel (down index) (up index))))
+          (should (equal (read-panel (down 3) (up 4) (down 4) (up 4))
+                         '(action . project-switch-project)))
+          (should (equal (read-panel (list 'touchscreen-begin (cons 1 (pos 3)))
+                                     (list 'touchscreen-end (cons 1 (pos 3)) nil))
+                         close)))))))
+
+(ert-deftest lispm-desktop-test-workspaces-drain-outside-click ()
+  "The panel consumes the dismissing click even without a menu bar.
+A down event from an already deleted window is harmless."
+  (save-window-excursion
+    (let* ((other (split-window-below))
+           (pos (list other 1 '(0 . 0) 0))
+           (down (list 'down-mouse-1 pos))
+           (up (list 'mouse-1 pos))
+           (handed nil))
+      ;; The UI skips the drain in batch mode.  Model its single release.
+      (cl-letf (((symbol-function 'lispm-ui-menu--drain-outside-drag)
+                 (lambda () (lispm-ui-modal-read))))
+        (cl-flet ((dismiss (handler)
+                    (dlet ((unread-command-events (list down up ?X))
+                           (lispm-ui-menu-outside-click-function handler))
+                      (should-not (lispm-desktop-workspaces--read 'popup '("A") 0 1 #'ignore))
+                      (should (equal unread-command-events '(?X))))))
+          (dismiss nil)
+          (dismiss (lambda (start end) (setq handed (list start end))))
+          (should (equal handed (list down up)))
+          ;; NS can report the frame itself as the tab bar's owner.
+          (setcar pos (selected-frame))
+          (setcar (cdr pos) 'tab-bar)
+          (setq handed nil)
+          (dismiss (lambda (start end) (setq handed (list start end))))
+          (should (equal handed (list down up)))
+          (setcar pos other)
+          (delete-window other)
+          (should-not (lispm-desktop-workspaces--target up 'popup '("A")))
+          (dismiss (lambda (&rest _) (ert-fail "Forwarded a stale press"))))))))
 
 (ert-deftest lispm-desktop-test-editor-workspaces-leave-out-desktop-and-browser ()
   "The desktop's and the browser's workspaces are not the editor's."
