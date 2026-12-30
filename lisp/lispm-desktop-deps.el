@@ -235,15 +235,10 @@ or the fetch failed."
   (min 8 (max 2 (or (and (fboundp 'num-processors) (ignore-errors (num-processors))) 4)))
   "Max concurrent batch Emacs processes used to compile packages.")
 
-(defun lispm-desktop-deps--parse-latest-release-tag (output)
-  "Extract the highest vX.Y.Z tag from `git ls-remote' OUTPUT, or nil."
+(defun lispm-desktop-deps--parse-latest-release-tag (output &optional channel)
+  "Extract the highest release tag from `git ls-remote' OUTPUT for CHANNEL."
   (when (and (stringp output) (not (string-empty-p output)))
-    (car (sort (delq nil
-                     (mapcar (lambda (line)
-                               (and (string-match "refs/tags/\\(v[0-9]+\\.[0-9]+\\.[0-9]+\\)\\'" line)
-                                    (match-string 1 line)))
-                             (split-string output "\n" t)))
-               (lambda (a b) (version< (substring b 1) (substring a 1)))))))
+    (car (lispm-desktop-store--releases output channel))))
 
 (defun lispm-desktop-deps--release-tag (url)
   "Return the tag of the latest release of the repository at URL, as

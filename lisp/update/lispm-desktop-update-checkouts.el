@@ -21,8 +21,10 @@
 (defvar lispm-desktop-setup--in-progress)
 (defvar lispm-desktop-update-check-automatically)
 (defvar lispm-desktop-update-schedule)
+(defvar lispm-desktop-update-channel)
 (defvar lispm-desktop-update-projects)
 (defvar lispm-desktop-update-release-regexp)
+(defvar lispm-desktop-update-beta-regexp)
 (defvar lispm-desktop-update--checking)
 (defvar lispm-desktop-update--waiting)
 (defvar lispm-desktop-update--checked)
@@ -169,15 +171,31 @@ with them instead, git running in the background, and return nil."
               projects)
              nil))))
 
-(defun lispm-desktop-update--release-version (tag)
-  "Return the version TAG releases, as \"0.2.0\" for v0.2.0, or nil when
-TAG is no release, see `lispm-desktop-update-release-regexp'."
-  (and tag (string-match lispm-desktop-update-release-regexp tag)
-       (match-string 1 tag)))
+(defun lispm-desktop-update--release-version (tag &optional channel)
+  "Return the version TAG releases for CHANNEL, as \"0.2.0\" (or
+\"0.2.0-beta.1\" on `beta'), or nil when TAG is no release."
+  (let* ((ch (or channel
+                 (and (boundp 'lispm-desktop-update-channel)
+                      lispm-desktop-update-channel)
+                 'stable))
+         (re (if (eq ch 'beta)
+                 lispm-desktop-update-beta-regexp
+               lispm-desktop-update-release-regexp)))
+    (and tag (string-match re tag) (match-string 1 tag))))
 
 (defconst lispm-desktop-update--describe
   '("describe" "--tags" "--long" "--match" "v[0-9]*" "--exclude" "*-*")
-  "How git describes a checkout's commit by its latest release.")
+  "How git describes a checkout's commit by its latest stable release.")
+
+(defun lispm-desktop-update--describe-args (&optional channel)
+  "Return git describe arguments for CHANNEL (`stable' or `beta')."
+  (let ((ch (or channel
+                (and (boundp 'lispm-desktop-update-channel)
+                     lispm-desktop-update-channel)
+                'stable)))
+    (if (eq ch 'beta)
+        '("describe" "--tags" "--long" "--match" "v[0-9]*")
+      lispm-desktop-update--describe)))
 
 (defconst lispm-desktop-update--last-commit '("log" "-1" "--format=%h, %cs")
   "How git tells a checkout's commit and its date.")
@@ -201,17 +219,18 @@ nothing of a release."
 as \"0.2.0+3, 626d068\"; before the first release, the commit and its
 date, as \"626d068, 2026-10-20\".  With CALLBACK, call it with that
 instead, git running in the background."
-  (if (not callback)
-      (or (lispm-desktop-update--described
-           (apply #'lispm-desktop-update--git directory lispm-desktop-update--describe))
-          (apply #'lispm-desktop-update--git directory lispm-desktop-update--last-commit))
-    (lispm-desktop-update--git-async
-     directory lispm-desktop-update--describe
-     (lambda (described _errors)
-       (if-let* ((version (lispm-desktop-update--described described)))
-           (funcall callback version)
-         (lispm-desktop-update--git-async directory lispm-desktop-update--last-commit
-                                          (lambda (commit _errors) (funcall callback commit))))))))
+  (let ((describe (lispm-desktop-update--describe-args)))
+    (if (not callback)
+        (or (lispm-desktop-update--described
+             (apply #'lispm-desktop-update--git directory describe))
+            (apply #'lispm-desktop-update--git directory lispm-desktop-update--last-commit))
+      (lispm-desktop-update--git-async
+       directory describe
+       (lambda (described _errors)
+         (if-let* ((version (lispm-desktop-update--described described)))
+             (funcall callback version)
+           (lispm-desktop-update--git-async directory lispm-desktop-update--last-commit
+                                            (lambda (commit _errors) (funcall callback commit)))))))))
 
 (defun lispm-desktop-update--changes (log)
   "Return the changes LOG tells of, the newest first; LOG is what
@@ -241,6 +260,13 @@ as \"LispM Desktop 0.3.0\"."
   (string-join (delq nil (list (plist-get update :name)
                                (lispm-desktop-update--release-version (plist-get update :release))))
                " "))
+
+(defun lispm-desktop-update-set-channel (channel)
+  "Switch `lispm-desktop-update-channel' to CHANNEL (`stable' or `beta').
+Clears cached installed versions and notifies Software Update listeners."
+  (setq lispm-desktop-update-channel (if (eq channel 'beta) 'beta 'stable))
+  (lispm-desktop-update--forget-installed)
+  (run-hooks 'lispm-desktop-update-changed-hook))
 
 (defun lispm-desktop-update--forget-installed ()
   "Forget what the checkouts hold, to be worked out anew."
@@ -345,21 +371,28 @@ Such a checkout is fetched down to the release before its own, see
                      (t (stop 'kept (lispm-desktop-tr-noop "follows no branch"))))))
          (("rev-parse" "--is-shallow-repository")
           . ,(lambda (output _errors) (setq shallow (equal output "true")) t))
-         (,(lambda () (and shallow lispm-desktop-store--own-release))
+         (,(lambda () (and shallow (lispm-desktop-store--own-release-args lispm-desktop-update-channel)))
           . ,(lambda (output _errors) (setq own output) t))
          (,(lambda () (and own `("ls-remote" "--tags" "--refs" ,@(and package '("origin")))))
           . ,(lambda (output _errors)
-               (setq exclude (and output (lispm-desktop-store--shallow-exclude own output)))
+               (setq exclude (and output (lispm-desktop-store--shallow-exclude
+                                          own output lispm-desktop-update-channel)))
                t))
          ;; Tags come along with the commits they name.
          (,(lambda () `("fetch" "--quiet" ,@exclude ,@(and package '("origin"))))
           . ,(lambda (output errors)
                (or (and output t)
                    (stop 'failed (string-remove-prefix "fatal: " (car (split-string errors "\n")))))))
-         (,(lambda () (list "tag" "--list" "v*" "--sort=-v:refname" "--merged" branch))
+         (,(lambda () (list "tag" "--list" "v*" "--merged" branch))
           . ,(lambda (output _errors)
-               (setq release (seq-find #'lispm-desktop-update--release-version
-                                       (and output (split-string output "\n" t))))
+               (let* ((tags (seq-filter
+                             (lambda (tag)
+                               (lispm-desktop-update--release-version
+                                tag lispm-desktop-update-channel))
+                             (and output (split-string output "\n" t))))
+                      (sorted (sort tags (lambda (a b)
+                                           (lispm-desktop-store--version-less-p b a)))))
+                 (setq release (car sorted)))
                (when release
                  (setq result (plist-put result :release release)))
                (or (and release t) result)))

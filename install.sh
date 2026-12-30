@@ -327,11 +327,20 @@ choose_emacs() {
 }
 
 # Print the tags of the releases of the repository NAME, the latest
-# first.  A release is a tag vX.Y.Z of its main branch; Software Update
-# follows them too.
+# first.  On LISPM_CHANNEL=stable (default), a release is vX.Y.Z; on
+# LISPM_CHANNEL=beta, pre-releases vX.Y.Z-beta.N are also included, with
+# stable vX.Y.Z sorting newer than vX.Y.Z-beta.N.
 releases() {
-  git ls-remote --tags --refs --sort=-v:refname "$REPOSITORIES/$1.git" 'v*' |
-    sed -n 's|.*refs/tags/\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p'
+  case "${LISPM_CHANNEL:-stable}" in
+    beta)
+      git -c versionsort.suffix=- ls-remote --tags --refs --sort=-v:refname "$REPOSITORIES/$1.git" 'v*' |
+        sed -n -E 's|.*refs/tags/(v[0-9]+\.[0-9]+\.[0-9]+(-beta\.?[0-9]+)?)$|\1|p'
+      ;;
+    *)
+      git ls-remote --tags --refs --sort=-v:refname "$REPOSITORIES/$1.git" 'v*' |
+        sed -n 's|.*refs/tags/\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p'
+      ;;
+  esac
 }
 
 # Print the tag of the latest release of the repository NAME, as v0.2.0,
@@ -349,9 +358,15 @@ latest_release() {
 # a branch at its own commits, as Software Update does.
 fetch_branch() {
   before=
-  if [ "$(git -C "$2" rev-parse --is-shallow-repository)" = true ] &&
-    own=$(git -C "$2" describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' 2>/dev/null); then
-    before=$(releases "$1" | awk -v own="$own" 'found { print; exit } $0 == own { found = 1 }')
+  if [ "$(git -C "$2" rev-parse --is-shallow-repository)" = true ]; then
+    if [ "${LISPM_CHANNEL:-stable}" = beta ]; then
+      own=$(git -C "$2" describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
+    else
+      own=$(git -C "$2" describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' 2>/dev/null || true)
+    fi
+    if [ -n "$own" ]; then
+      before=$(releases "$1" | awk -v own="$own" 'found { print; exit } $0 == own { found = 1 }')
+    fi
   fi
   git -C "$2" fetch -q ${before:+"--shallow-exclude=$before"}
 }

@@ -111,40 +111,88 @@ inherited GIT_DIR would name, and no prompt for a password."
   (append '("GIT_DIR" "GIT_WORK_TREE" "GIT_INDEX_FILE" "GIT_TERMINAL_PROMPT=0")
           process-environment))
 
-(defun lispm-desktop-store--releases (listed)
-  "Return the tags of the releases LISTED names, what `git ls-remote --tags'
-printed, the latest first: vX.Y.Z each, as v0.2.0."
-  (sort (seq-keep (lambda (line)
-                    (and (string-match "refs/tags/\\(v[0-9]+\\.[0-9]+\\.[0-9]+\\)\\'" line)
-                         (match-string 1 line)))
-                  (split-string (or listed "") "\n" t))
-        (lambda (a b) (version< (substring b 1) (substring a 1)))))
+(defun lispm-desktop-store--release-channel (&optional channel)
+  "Return the effective release channel: `stable' or `beta'."
+  (let ((ch (or channel
+                (and (boundp 'lispm-desktop-update-channel)
+                     (symbol-value 'lispm-desktop-update-channel))
+                'stable)))
+    (if (eq ch 'beta) 'beta 'stable)))
 
-(defun lispm-desktop-store--release-tag (url)
-  "Return the tag of the latest release of the repository at URL, as
-\"v0.2.0\", or nil when it has none or cannot be reached."
+(defun lispm-desktop-store--parse-version (tag &optional channel)
+  "Parse release TAG for CHANNEL into `(MAJOR MINOR PATCH BETA)', or nil.
+BETA is nil for a stable release `vX.Y.Z' and an integer N for a beta
+pre-release `vX.Y.Z-beta.N' (accepted only when CHANNEL is `beta')."
+  (when (stringp tag)
+    (let ((beta-ok (eq (lispm-desktop-store--release-channel channel) 'beta)))
+      (cond
+       ((string-match "\\`v\\([0-9]+\\)\\.\\([0-9]+\\)\\.\\([0-9]+\\)\\'" tag)
+        (list (string-to-number (match-string 1 tag))
+              (string-to-number (match-string 2 tag))
+              (string-to-number (match-string 3 tag))
+              nil))
+       ((and beta-ok
+             (string-match "\\`v\\([0-9]+\\)\\.\\([0-9]+\\)\\.\\([0-9]+\\)-beta\\.?\\([0-9]+\\)\\'" tag))
+        (list (string-to-number (match-string 1 tag))
+              (string-to-number (match-string 2 tag))
+              (string-to-number (match-string 3 tag))
+              (string-to-number (match-string 4 tag))))))))
+
+(defun lispm-desktop-store--version-less-p (a b)
+  "Return non-nil when release tag A is older than release tag B.
+Follows SemVer precedence: `v0.10.0-beta.2' < `v0.10.0-beta.10' < `v0.10.0'."
+  (let ((pa (lispm-desktop-store--parse-version a 'beta))
+        (pb (lispm-desktop-store--parse-version b 'beta)))
+    (cond
+     ((and pa pb)
+      (let ((a-maj (nth 0 pa)) (a-min (nth 1 pa)) (a-pat (nth 2 pa)) (a-beta (nth 3 pa))
+            (b-maj (nth 0 pb)) (b-min (nth 1 pb)) (b-pat (nth 2 pb)) (b-beta (nth 3 pb)))
+        (cond
+         ((/= a-maj b-maj) (< a-maj b-maj))
+         ((/= a-min b-min) (< a-min b-min))
+         ((/= a-pat b-pat) (< a-pat b-pat))
+         ((and a-beta (null b-beta)) t)
+         ((and (null a-beta) b-beta) nil)
+         ((and a-beta b-beta) (< a-beta b-beta))
+         (t nil))))
+     (t (string< (or a "") (or b ""))))))
+
+(defun lispm-desktop-store--releases (listed &optional channel)
+  "Return the tags of the releases LISTED names, what `git ls-remote --tags'
+printed, the latest first for CHANNEL (`stable' or `beta')."
+  (let ((ch (lispm-desktop-store--release-channel channel)))
+    (sort (seq-keep (lambda (line)
+                      (when (string-match "refs/tags/\\([^ \t\r\n]+\\)\\'" line)
+                        (let ((tag (match-string 1 line)))
+                          (and (lispm-desktop-store--parse-version tag ch) tag))))
+                    (split-string (or listed "") "\n" t))
+          (lambda (a b) (lispm-desktop-store--version-less-p b a)))))
+
+(defun lispm-desktop-store--release-tag (url &optional channel)
+  "Return the tag of the latest release of the repository at URL for CHANNEL,
+as \"v0.2.0\" (or \"v0.2.0-beta.1\" on `beta'), or nil when none."
   (with-temp-buffer
     (let ((process-environment (lispm-desktop-store--git-environment)))
       (when (eql 0 (ignore-errors
                      (call-process "git" nil '(t nil) nil "ls-remote" "--tags" "--refs" url "v*")))
-        (car (lispm-desktop-store--releases (buffer-string)))))))
+        (car (lispm-desktop-store--releases (buffer-string) channel))))))
 
 (defconst lispm-desktop-store--own-release
   '("describe" "--tags" "--abbrev=0" "--match" "v[0-9]*" "--exclude" "*-*")
   "How git tells the latest release a clone's commit holds, its tag.")
 
-(defun lispm-desktop-store--shallow-exclude (own listed)
+(defun lispm-desktop-store--own-release-args (&optional channel)
+  "Return git describe arguments for finding the clone's own release on CHANNEL."
+  (if (eq (lispm-desktop-store--release-channel channel) 'beta)
+      '("describe" "--tags" "--abbrev=0" "--match" "v[0-9]*")
+    lispm-desktop-store--own-release))
+
+(defun lispm-desktop-store--shallow-exclude (own listed &optional channel)
   "Return what git fetch takes to keep a shallow clone shallow: the clone
 holds the release OWN, LISTED is what `git ls-remote --tags' printed of
-its remote.  Fetching into a shallow clone, git counts the commits
-before the clone's own as missing, so that a branch merged since that
-forked before them brings in all the history behind the fork, the old
-images and films in it too.  Leaving out what the release before OWN
-holds cuts such a branch at its own commits; the commits since that
-release are fetched, the clone's own on to the latest, which is what
-the merge base, the releases merged and the changes are read from.
-Return nil when OWN is the first release, or not one of LISTED."
-  (when-let* ((before (cadr (member own (lispm-desktop-store--releases listed)))))
+its remote on CHANNEL.  Return nil when OWN is the first release, or not
+one of LISTED."
+  (when-let* ((before (cadr (member own (lispm-desktop-store--releases listed channel)))))
     (list (concat "--shallow-exclude=" before))))
 
 (defun lispm-desktop-store--git-output (directory &rest args)
