@@ -892,8 +892,6 @@ listed an application's windows."
 (declare-function lispm-desktop-agent-lispm-new "lispm-desktop-lispm" (&optional role))
 (declare-function lispm-desktop-guide "lispm-desktop-guide" ())
 (declare-function lispm-terminal-quit "lispm-terminal" ())
-(defvar lispm-desktop-genera--welcome-hits)
-(defvar lispm-desktop-genera--welcome-cursor-xy)
 (defvar lispm-desktop-genera--listener-input)
 (defvar lispm-desktop-genera--listener-working-text)
 (defvar lispm-desktop-genera--listener-output)
@@ -913,61 +911,25 @@ listed an application's windows."
 (defvar-local lispm-desktop-editor--splash-state nil
   "Last welcome page layout and input, including IME preedit.")
 
-(defun lispm-desktop-editor--splash-run-action (key)
-  "Run the welcome page quick-action command associated with KEY."
-  (when-let* ((spec (assq key (lispm-desktop-genera-welcome-actions)))
-              (command (nth 2 spec)))
-    ;; Run `New File…' (`find-file') via the minibuffer prompt so the user
-    ;; can type a new file name cleanly; GUI modal actions (`Open Project…',
-    ;; `New Agent') use their modal dialogs.
-    (if (eq key 'file)
-        (lispm-ui-without-gui-action
-          (if (commandp command)
-              (call-interactively command)
-            (funcall command)))
-      (let ((lispm-ui-in-gui-action t))
-        (if (commandp command)
-            (call-interactively command)
-          (funcall command))))))
+(declare-function lispm-desktop-genera-run-action "lispm-desktop-genera" (key))
 
 (defun lispm-desktop-editor-splash-click (event)
-  "Activate the welcome screen quick-action button clicked by mouse EVENT."
+  "Activate the welcome screen action under mouse EVENT."
   (interactive "e")
-  (let* ((pos (event-start event))
-         (win (posn-window pos))
-         (buf (and (windowp win) (window-buffer win))))
-    (when (windowp win)
-      (select-window win))
-    (let ((key (or (when-let* ((pt (posn-point pos))
-                               ((bufferp buf)))
-                     (get-text-property pt 'lispm-desktop-welcome-action buf))
-                   (when-let* ((xy (posn-object-x-y pos))
-                               ((bufferp buf)))
-                     (let ((off (and (posn-point pos)
-                                     (get-text-property (posn-point pos)
-                                                        'lispm-desktop-slice-offset buf))))
-                       (lispm-ui-modal-hit
-                        (buffer-local-value 'lispm-desktop-genera--welcome-hits buf)
-                        (+ (car xy) (or (car-safe off) 0))
-                        (+ (cdr xy) (or (cdr-safe off) 0))))))))
-      (cond
-       ((eq key 'command)
-        (when (bufferp buf)
-          (with-current-buffer buf
-            (setq lispm-desktop-editor--splash-focused nil)
-            (lispm-desktop-editor--render-splash win t))))
-       (key
-        (when (bufferp buf)
-          (with-current-buffer buf
-            (setq lispm-desktop-editor--splash-focused key)
-            (lispm-desktop-editor--render-splash win t)))
-        (run-at-time 0 nil #'lispm-desktop-editor--splash-run-action key))
-       (t
-        (when (bufferp buf)
-          (with-current-buffer buf
-            (when lispm-desktop-editor--splash-focused
-              (setq lispm-desktop-editor--splash-focused nil)
-              (lispm-desktop-editor--render-splash win t)))))))))
+  (when-let* ((pos (event-start event))
+              (win (posn-window pos))
+              ((window-live-p win))
+              (pt (posn-point pos))
+              ((integer-or-marker-p pt)))
+    (select-window win)
+    (let* ((key (and (<= (point-min) pt (point-max))
+                     (get-text-property pt 'lispm-desktop-welcome-action)))
+           (action (unless (eq key 'command) key)))
+      (unless (eq action lispm-desktop-editor--splash-focused)
+        (setq lispm-desktop-editor--splash-focused action)
+        (lispm-desktop-editor--render-splash win))
+      (when action
+        (run-at-time 0 nil #'lispm-desktop-genera-run-action action)))))
 
 (defun lispm-desktop-editor-splash--input-active-p ()
   "Return non-nil when `Command: █' on the welcome screen holds live text."
@@ -1060,7 +1022,7 @@ listed an application's windows."
   (interactive)
   (if (and lispm-desktop-editor--splash-focused
            (not (lispm-desktop-editor-splash--input-active-p)))
-      (lispm-desktop-editor--splash-run-action lispm-desktop-editor--splash-focused)
+      (lispm-desktop-genera-run-action lispm-desktop-editor--splash-focused)
     (lispm-desktop-editor-splash-self-insert)))
 
 (defun lispm-desktop-editor-splash-ret ()
@@ -1073,7 +1035,7 @@ listed an application's windows."
     (setq lispm-desktop-editor--splash-focused nil)
     (call-interactively #'lispm-desktop-genera-listener-ret))
    (lispm-desktop-editor--splash-focused
-    (lispm-desktop-editor--splash-run-action lispm-desktop-editor--splash-focused))
+    (lispm-desktop-genera-run-action lispm-desktop-editor--splash-focused))
    ((fboundp 'lispm-desktop-genera-listener-ret)
     (call-interactively #'lispm-desktop-genera-listener-ret))
    (t

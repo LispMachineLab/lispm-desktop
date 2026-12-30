@@ -534,18 +534,6 @@ label inverted in solid black when SELECTED."
 
 ;;;; Dynamic Lisp Listener 1 (LispM-adapted root screen)
 
-(defun lispm-desktop-genera--svg-keycap (x y label &optional bg fg)
-  "Return an SVG 1-bit hexagonal LispM keycap at X, Y with LABEL."
-  (let ((w (+ 10 (* 5 (length label))))
-        (bg (or bg (plist-get lispm-ui-current-palette :content) "#FFFFFF"))
-        (fg (or fg (plist-get lispm-ui-current-palette :outline) "#000000")))
-    (concat
-     (format "<polygon points=\"%d,%d %d,%d %d,%d %d,%d %d,%d %d,%d\" fill=\"%s\" stroke=\"%s\" stroke-width=\"1\"/>"
-             x (- y 4) (+ x 4) (- y 8) (- (+ x w) 4) (- y 8)
-             (+ x w) (- y 4) (- (+ x w) 4) y (+ x 4) y bg fg)
-     (format "<text x=\"%d\" y=\"%d\" text-anchor=\"middle\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"7\" font-weight=\"bold\" fill=\"%s\">%s</text>"
-             (+ x (/ w 2)) (- y 2) fg label))))
-
 (defun lispm-desktop-genera--xml-escape (text)
   "Escape XML special characters in TEXT for inline SVG rendering."
   (let ((s (or text "")))
@@ -841,15 +829,15 @@ candidate box align with the inline `Command: █' prompt.")
     `((file ,(lispm-desktop-tr "New File…") find-file "C-x C-f")
       (project ,(lispm-desktop-tr "Open Project…") project-switch-project "C-x p p")
       ,@(when agent-cmd
-          `((agent "New Agent" ,agent-cmd
+          `((agent ,(lispm-desktop-tr "New Agent") ,agent-cmd
                    ,(if (eq agent-cmd 'lispm-desktop-agent-lispm-new)
                         "C-c a l"
                       (when-let* ((keys (where-is-internal agent-cmd nil t)))
                         (key-description keys))))))
-      (terminal "New Terminal" lispm-desktop-eat-new "C-c t")
+      (terminal ,(lispm-desktop-tr "New Terminal") lispm-desktop-eat-new "C-c t")
       ,@(when has-focus
           `((focus ,(if in-focus
-                        "Leave Focus Mode"
+                        (lispm-desktop-tr "Leave Focus Mode")
                       (lispm-desktop-tr "Focus Mode"))
                    ,(if in-focus 'lispm-terminal-quit 'lispm-desktop-apps-focus-mode)
                    ,(if in-focus "C-c C-q" "C-c T"))))
@@ -895,66 +883,9 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
     (cons (apply #'concat (nreverse parts))
           (if (> rows 0) (+ (* rows btn-h) (* (1- rows) gap-y)) 0))))
 
-(defun lispm-desktop-genera--welcome-table-svg (col-x table-y fg dim)
-  "Render the LispM subsystem components SVG table at COL-X and TABLE-Y."
-  (mapconcat
-   (pcase-lambda (`(,dy ,sys ,ver ,note))
-     (concat
-      (format "<text x=\"%d\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"9\" fill=\"%s\">%s</text>"
-              (+ col-x 8) (+ table-y dy) fg sys)
-      (format "<text x=\"%d\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"9\" fill=\"%s\">%s</text>"
-              (+ col-x 108) (+ table-y dy) dim ver)
-      (format "<text x=\"%d\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"9\" fill=\"%s\">%s</text>"
-              (+ col-x 164) (+ table-y dy) dim note)))
-   `((0  "LispM Desktop" "0.1"            "Dynamic Windows, Who-Line and workstation chrome")
-     (13 "LispM Agent"   "0.1"            "Multi-agent sessions, characters, diaries and tools")
-     (26 "LispM UI"      "0.1"            "Command menus, dialogs, forms and file chooser")
-     (39 "LispM Browser" "0.1"            "Integrated web browser and documentation viewer")
-     (52 "LispM Auth"    "0.1"            "Session lock, encrypted credentials and sandbox")
-     (65 "GNU Emacs"     ,emacs-version   "Native Elisp runtime, Zmacs buffers and Listener"))
-   ""))
-
-(defun lispm-desktop-genera--welcome-rules-svg (col-x col-r rule-y bg fg)
-  "Render the Dynamic Lisp Listener 1 keycap instructions block at RULE-Y."
-  (concat
-   (format "<line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" stroke=\"%s\" stroke-width=\"1\"/>"
-           col-x rule-y col-r rule-y fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">You are typing to <tspan font-style=\"italic\">Dynamic Lisp Listener 1.</tspan></text>"
-           col-x (+ rule-y 16) fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">Press Return to enter a command in the LispM Command Processor.</text>"
-           col-x (+ rule-y 30) fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">Press Control-</text>"
-           col-x (+ rule-y 44) fg)
-   (lispm-desktop-genera--svg-keycap (+ col-x 76) (+ rule-y 44) "HELP" bg fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">(or C-h ?) for Emacs and input editing commands.</text>"
-           (+ col-x 112) (+ rule-y 44) fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">Type &quot;Help Commands&quot; to display a list of LispM Command Processor commands.</text>"
-           col-x (+ rule-y 62) fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">Press</text>"
-           col-x (+ rule-y 76) fg)
-   (lispm-desktop-genera--svg-keycap (+ col-x 34) (+ rule-y 76) "SELECT" bg fg)
-   (lispm-desktop-genera--svg-keycap (+ col-x 82) (+ rule-y 76) "HELP" bg fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">(or C-c ?) for the LispM Desktop Guide and applications.</text>"
-           (+ col-x 118) (+ rule-y 76) fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">Press</text>"
-           col-x (+ rule-y 90) fg)
-   (lispm-desktop-genera--svg-keycap (+ col-x 34) (+ rule-y 90) "FUNCTION" bg fg)
-   (lispm-desktop-genera--svg-keycap (+ col-x 92) (+ rule-y 90) "HELP" bg fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">(or C-c T) to enter Focus Mode (full-screen Agent &amp; Lisp Listener).</text>"
-           (+ col-x 128) (+ rule-y 90) fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">Right-click (or click [Select] on the Who-Line) to open the LispM System Menu.</text>"
-           col-x (+ rule-y 104) fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">Press Symbol-</text>"
-           col-x (+ rule-y 118) fg)
-   (lispm-desktop-genera--svg-keycap (+ col-x 74) (+ rule-y 118) "HELP" bg fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">(or C-c a l) to create a LispM Agent session.</text>"
-           (+ col-x 110) (+ rule-y 118) fg)
-   (format "<line x1=\"%d\" y1=\"%d\" x2=\"%d\" y2=\"%d\" stroke=\"%s\" stroke-width=\"1\"/>"
-           col-x (+ rule-y 126) col-r (+ rule-y 126) fg)))
-
 (defun lispm-desktop-genera--welcome-prompt-svg (width height col-x col-w cur-y max-y max-chars wrapped-out fg)
   "Render the Listener output and `Command: █' prompt block at CUR-Y."
-  (let* ((line-h 13)
+  (let* ((line-h 17)
          (avail (max 1 (min 12 (/ (max 13 (- (+ max-y 20) cur-y 16)) line-h))))
          (streaming (and lispm-desktop-genera--listener-ai-active
                          (fboundp 'lispm-system-agent)
@@ -974,7 +905,7 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
                                    (max 8 (- max-chars 2)))
                                   "…"))))))
          (n-lines (max 1 (length vis-lines)))
-         (prompt-y (+ cur-y 3 (* n-lines line-h)))
+         (prompt-y (+ cur-y 8 (* n-lines line-h)))
          (in-raw (or lispm-desktop-genera--listener-input ""))
          (work-raw (or lispm-desktop-genera--listener-working-text ""))
          (in-max (max 1 (- max-chars 10)))
@@ -996,14 +927,14 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
          (idx 0)
          (out-svgs nil))
     (dolist (ol vis-lines)
-      (push (format "<text x=\"%d\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"10\" fill=\"%s\">%s</text>"
+      (push (format "<text x=\"%d\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"12\" fill=\"%s\">%s</text>"
                     col-x (+ cur-y 2 (* idx line-h)) fg
                     (lispm-desktop-genera--xml-escape ol))
             out-svgs)
       (setq idx (1+ idx)))
     (setq lispm-desktop-genera--welcome-hits
           (append lispm-desktop-genera--welcome-hits
-                  (list (list 'command col-x (- cur-y 10) col-w (+ (* n-lines line-h) 20)))))
+                  (list (list 'command col-x (- cur-y 10) col-w (+ (* n-lines line-h) 24)))))
     (let* ((char-h (or (and (fboundp 'frame-char-height)
                             (ignore-errors (frame-char-height)))
                        14))
@@ -1062,40 +993,14 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
      (format "<rect x=\"8.5\" y=\"8.5\" width=\"%d\" height=\"%d\" rx=\"4\" fill=\"none\" stroke=\"%s\" stroke-width=\"1\" stroke-opacity=\"0.35\"/>"
              (max 0 (- width 17)) (max 0 (- height 17)) dim))))
 
-(defun lispm-desktop-genera--welcome-notice-svg (col-x notice-y fg dim)
-  "Render the LispM configuration tip and status SVG block at NOTICE-Y."
+(defun lispm-desktop-genera--welcome-herald-svg (cx logo-y size top-y fg)
+  "Render the rainbow lambda at CX and LOGO-Y, SIZE pixels above the title."
   (concat
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"9.5\" font-weight=\"bold\" fill=\"%s\">Use Control Panels or Configure to customize your workstation:</text>"
-           col-x notice-y fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"9.5\" font-weight=\"bold\" fill=\"%s\">Appearance, Language, Security, AI Providers &amp; Sandboxed Tools.</text>"
-           col-x (+ notice-y 13) fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"9.5\" font-weight=\"bold\" fill=\"%s\">Right-click or double-click anywhere for the LispM System Menu,</text>"
-           col-x (+ notice-y 26) fg)
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"9.5\" font-weight=\"bold\" fill=\"%s\">%s</text>"
-           col-x (+ notice-y 39) fg
-           (if (lispm-desktop-genera-agent-ready-p)
-               "or press Return to ask LispM, run a command, or evaluate a Lisp form."
-             "or press Return to evaluate a command or Lisp form."))
-   (format "<text x=\"%d\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"9.5\" fill=\"%s\">Status: All LispM Desktop subsystems are initialized and ready (AGPL-3.0-or-later).</text>"
-           col-x (+ notice-y 55) dim)))
-
-(defun lispm-desktop-genera--welcome-herald-svg (cx logo-y logo-size top-y show-sub host root-dir fg dim)
-  "Render the LispM rainbow lambda logo and workstation herald at CX."
-  (concat
-   (lispm-desktop-genera--lambda-svg cx logo-y logo-size)
+   (lispm-desktop-genera--lambda-svg cx logo-y size)
    (format "<text x=\"%d\" y=\"%d\" text-anchor=\"middle\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"20\" font-weight=\"bold\" font-style=\"italic\" fill=\"%s\">LispM Desktop™</text>"
            cx top-y fg)
-   (format "<text x=\"%d\" y=\"%d\" text-anchor=\"middle\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"12\" fill=\"%s\">This machine is <tspan font-weight=\"bold\" font-style=\"italic\">%s</tspan>, a LispM Workstation,</text>"
-           cx (+ top-y 20) fg host)
-   (format "<text x=\"%d\" y=\"%d\" text-anchor=\"middle\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"12\" fill=\"%s\">running on <tspan font-weight=\"bold\" font-style=\"italic\">GNU Emacs %s</tspan> (%s).</text>"
-           cx (+ top-y 34) fg (lispm-desktop-genera--xml-escape emacs-version)
-           (lispm-desktop-genera--xml-escape system-configuration))
-   (when show-sub
-     (concat
-      (format "<text x=\"%d\" y=\"%d\" text-anchor=\"middle\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">LispM Desktop Environment — Loaded from %s</text>"
-              cx (+ top-y 52) dim root-dir)
-      (format "<text x=\"%d\" y=\"%d\" text-anchor=\"middle\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"11\" fill=\"%s\">Multi-agent Lisp workstation with Dynamic Windows, Focus Mode, Editor and Control Panels.</text>"
-              cx (+ top-y 66) dim)))))
+   (format "<text x=\"%d\" y=\"%d\" text-anchor=\"middle\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"13\" fill=\"%s\">Dynamic Lisp Listener 1</text>"
+           cx (+ top-y 23) fg)))
 
 (defun lispm-desktop-genera--welcome-doc-line-svg (width doc-y doc-h bg fg)
   "Render the bottom 2-line inverse-video Mouse Documentation Line."
@@ -1106,6 +1011,14 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
            (+ doc-y 14) bg)
    (format "<text x=\"10\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"11\" font-weight=\"bold\" fill=\"%s\">Press Return to run a command, C-c T for Focus Mode, or C-c ? for the LispM Guide.</text>"
            (+ doc-y 30) bg)))
+
+(defun lispm-desktop-genera--display-output (raw)
+  "Replace the initial RAW status with a localized hint."
+  (cond
+   ((not (equal raw "Ready.")) raw)
+   ((lispm-desktop-genera-agent-ready-p)
+    (lispm-desktop-tr "Type a command, a Lisp form or a question and press Return."))
+   (t (lispm-desktop-tr "Type a command or Lisp form and press Return."))))
 
 (defun lispm-desktop-genera--wrap-listener-output (out-raw max-chars)
   "Wrap or truncate listener output string OUT-RAW to MAX-CHARS columns."
@@ -1134,23 +1047,15 @@ elements including the bottom 2-line Mouse Documentation Line."
                (label-y (max 20 (- pane-b 11)))
                (col-w (min 560 (max 1 (- width (if genera-chrome 68 36)))))
                (col-x (- cx (/ col-w 2)))
-               (col-r (+ col-x col-w))
                (max-y (if standalone (- height 18) (- bar-y 40)))
                (logo-size (cond ((> pane-b 620) 42)
                                 ((> pane-b 420) 34)
                                 (t 28)))
-               (logo-y (max 18 (min 32 (/ pane-b 22))))
-               (top-y (+ logo-y logo-size 20))
-               (show-sub (and (>= col-w 360) (<= (+ top-y 68) max-y)))
+               (logo-y (if standalone 18 (max 16 (/ max-y 6))))
+               (top-y (+ logo-y logo-size 26))
                (compact (or (< col-w 300) (< max-y 210)))
-               (cur-y (if compact 24 (+ top-y (if show-sub 82 50))))
-               (host (lispm-desktop-genera--xml-escape (or (system-name) "LISPM-HOST")))
-               (root-dir (lispm-desktop-genera--xml-escape
-                          (abbreviate-file-name (or lispm-desktop-directory default-directory))))
+               (cur-y (if compact 24 (+ top-y (if standalone 46 72))))
                (buttons-svg nil)
-               (table-svg nil)
-               (rules-svg nil)
-               (notice-svg nil)
                (prompt-svg nil))
     (setq lispm-desktop-genera--welcome-hits nil
           lispm-desktop-genera--welcome-cursor-xy nil)
@@ -1163,26 +1068,14 @@ elements including the bottom 2-line Mouse Documentation Line."
             (setq buttons-svg (car res)
                   cur-y (+ cur-y (cdr res) 18))
           (setq lispm-desktop-genera--welcome-hits nil))))
-    ;; 2. LispM subsystem components table (shown when width & height permit).
-    (when (and (>= col-w 460) (<= (+ cur-y 88) max-y))
-      (setq table-svg (lispm-desktop-genera--welcome-table-svg col-x cur-y fg dim)
-            cur-y (+ cur-y 84)))
-    ;; 3. Horizontal rules and Dynamic Lisp Listener 1 keycap instructions.
-    (when (and (>= col-w 420) (<= (+ cur-y 136) max-y))
-      (setq rules-svg (lispm-desktop-genera--welcome-rules-svg col-x col-r cur-y bg fg)
-            cur-y (+ cur-y 142)))
-    ;; 4. LispM configuration tip & status block (shown when height permits).
-    (let* ((max-chars (max 2 (/ (- col-w 12) 6)))
+    ;; Reserve the Listener before optional help or additional output.
+    (let* ((max-chars (max 2 (/ (- col-w 12) 7)))
            (out-raw (or lispm-desktop-genera--listener-output "Ready."))
-           (wrapped-out (lispm-desktop-genera--wrap-listener-output out-raw max-chars))
-           (extra-h (* 13 (min 6 (max 0 (1- (length wrapped-out)))))))
-      (when (and (>= col-w 460) (<= (+ cur-y 62 extra-h) max-y))
-        (setq notice-svg (lispm-desktop-genera--welcome-notice-svg col-x cur-y fg dim)
-              cur-y (+ cur-y 70)))
-      ;; 5. Listener prompt (`Ready.' / AI reply / `Command: █'), guaranteed not to overlap.
+           (wrapped-out (lispm-desktop-genera--wrap-listener-output
+                         (lispm-desktop-genera--display-output out-raw) max-chars)))
       (setq prompt-svg
             (lispm-desktop-genera--welcome-prompt-svg
-             width height col-x col-w (max 12 (min cur-y (- max-y 20)))
+             width height col-x col-w (max 12 (min cur-y (- max-y 26)))
              max-y max-chars wrapped-out fg)))
     (let ((body
            (concat
@@ -1191,8 +1084,8 @@ elements including the bottom 2-line Mouse Documentation Line."
             ;; LispM rainbow lambda logo and workstation herald.
             (unless compact
               (lispm-desktop-genera--welcome-herald-svg
-               cx logo-y logo-size top-y show-sub host root-dir fg dim))
-            buttons-svg table-svg rules-svg notice-svg prompt-svg
+               cx logo-y logo-size top-y fg))
+            buttons-svg prompt-svg
             ;; Bottom 2-line inverse-video black Mouse Documentation Line (root Genera screen).
             (unless standalone
               (lispm-desktop-genera--welcome-doc-line-svg width doc-y doc-h bg fg)))))
@@ -1224,52 +1117,62 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
               ("  ▄█▀██▄" "#ee312f")
               (" ██▀  ██" "#00aeef")))))
 
-(defun lispm-desktop-genera--text-button (key label command shortcut focused bg fg chrome)
-  "Return an interactive text button for KEY running COMMAND."
-  (let* ((map (make-sparse-keymap))
-         (run (lambda ()
-                (interactive)
-                (if (eq key 'file)
-                    (lispm-ui-without-gui-action
-                      (if (commandp command)
-                          (call-interactively command)
-                        (funcall command)))
-                  (let ((lispm-ui-in-gui-action t))
-                    (if (commandp command)
-                        (call-interactively command)
-                      (funcall command))))))
-         (face (if focused
-                   `(:foreground ,bg :background ,fg :weight bold)
-                 `(:foreground ,fg :background ,chrome :weight bold :box (:line-width (-1 . -1) :color ,fg)))))
-    (keymap-set map "<down-mouse-1>" #'ignore)
-    (keymap-set map "<mouse-1>" run)
-    (keymap-set map "RET" run)
-    (propertize (if shortcut (format " [ %s (%s) ] " label shortcut) (format " [ %s ] " label))
-                'face face
-                'keymap map
-                'mouse-face `(:foreground ,bg :background ,fg :weight bold)
+(defun lispm-desktop-genera--action-caption (label shortcut width)
+  "Fit LABEL in WIDTH columns, showing SHORTCUT at right if it fits."
+  (let* ((pad (if (>= width 12) 2 0))
+         (inside (- width (* 2 pad)))
+         (name (truncate-string-to-width label inside nil nil "…"))
+         (room (- inside (string-width name)))
+         (hint (if (and shortcut (<= (+ 2 (string-width shortcut)) room))
+                   shortcut ""))
+         (edge (make-string pad ?\s)))
+    (concat edge name (make-string (max 0 (- room (string-width hint))) ?\s)
+            (propertize hint 'face '(:weight normal)) edge)))
+
+(defun lispm-desktop-genera-run-action (key)
+  "Run the current action for KEY, respecting file prompt preferences."
+  (when-let* ((spec (assq key (lispm-desktop-genera-welcome-actions)))
+              (command (nth 2 spec)))
+    (let ((run (lambda ()
+                 (if (commandp command) (call-interactively command)
+                   (funcall command)))))
+      (if (eq key 'file)
+          (lispm-ui-without-gui-action (funcall run))
+        (let ((lispm-ui-in-gui-action t)) (funcall run))))))
+
+(defun lispm-desktop-genera--text-button (action width focused colors)
+  "Draw ACTION in WIDTH columns with COLORS and the FOCUSED key highlighted."
+  (pcase-let* ((`(,key ,label ,_ ,shortcut) action)
+               (`(,bg ,fg ,_ ,chrome) colors)
+               (active `(:foreground ,bg :background ,fg :weight bold))
+               (normal `(:foreground ,fg :background ,chrome :weight bold
+                         :box (:line-width (-1 . -1) :color ,fg)))
+               (caption (lispm-desktop-genera--action-caption label shortcut width)))
+    (unless (derived-mode-p 'lispm-desktop-editor-splash-mode)
+      (let ((map (make-sparse-keymap))
+            (run (lambda () (interactive) (lispm-desktop-genera-run-action key))))
+        (keymap-set map "<down-mouse-1>" #'ignore)
+        (keymap-set map "<mouse-1>" run)
+        (keymap-set map "RET" run)
+        (put-text-property 0 (length caption) 'keymap map caption)))
+    (add-face-text-property 0 (length caption) (if (eq key focused) active normal) t caption)
+    (propertize caption
+                'mouse-face active 'pointer 'hand
                 'lispm-desktop-welcome-action key
                 'help-echo (if shortcut (format "%s (%s)" label shortcut) label))))
 
-(defun lispm-desktop-genera--welcome-button-rows (actions width focused bg fg chrome center)
-  "Format ACTIONS into centered text button rows of at most WIDTH columns."
-  (let ((rows nil)
-        (cur-row nil)
-        (cur-w 0))
-    (pcase-dolist (`(,key ,label ,cmd ,shortcut) actions)
-      (let* ((btn (lispm-desktop-genera--text-button
-                   key label cmd shortcut (eq key focused) bg fg chrome))
-             (bw (string-width btn)))
-        (if (and cur-row (or (>= (length cur-row) 3)
-                             (> (+ cur-w 1 bw) (- width 2))))
-            (progn
-              (push (funcall center (string-join (nreverse cur-row) " ")) rows)
-              (setq cur-row (list btn)
-                    cur-w bw))
-          (setq cur-w (+ cur-w (if cur-row 1 0) bw))
-          (push btn cur-row))))
-    (when cur-row
-      (push (funcall center (string-join (nreverse cur-row) " ")) rows))
+(defun lispm-desktop-genera--welcome-button-rows (actions width height focused colors)
+  "Arrange ACTIONS in WIDTH by HEIGHT with FOCUSED and COLORS applied."
+  (let* ((cols (if (>= width 54) 2 1))
+         (cell (/ (- width (* 2 (1- cols))) cols))
+         (groups (seq-partition actions cols))
+         (gap (>= height (+ 10 (* 2 (length groups)))))
+         rows)
+    (dolist (group groups)
+      (when (and gap rows) (push "" rows))
+      (push (mapconcat (lambda (action)
+                         (lispm-desktop-genera--text-button action cell focused colors))
+                       group "  ") rows))
     (nreverse rows)))
 
 (defun lispm-desktop-genera--welcome-logo (win)
@@ -1286,10 +1189,11 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
 (defun lispm-desktop-genera--welcome-input (width)
   "Return the visible tail of the command and IME composition for WIDTH."
   (pcase-let* ((`(,bg ,fg . ,_) (lispm-desktop-genera--welcome-colors))
-               (cols (max 1 (min 72 (- width 4))))
+               (cols (max 1 (min 62 (- width 4))))
                (left (max 0 (/ (- width cols) 2)))
-               (prefix (cond ((>= cols 18) "Command: ") ((>= cols 5) "> ") (t "")))
-               (room (- cols (length prefix) 1))
+               (prefix (cond ((>= cols 18) (lispm-desktop-tr "Command: %s" ""))
+                             ((>= cols 5) "> ") (t "")))
+               (room (max 0 (- cols (string-width prefix) 1)))
                (input (concat lispm-desktop-genera--listener-input
                               (propertize (or lispm-desktop-genera--listener-working-text "")
                                           'face 'underline)))
@@ -1309,7 +1213,8 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
 (defun lispm-desktop-genera--welcome-output (width rows)
   "Return up to ROWS of Listener output fitted to WIDTH."
   (let* ((raw (or lispm-desktop-genera--listener-output ""))
-         (lines (lispm-desktop-genera--wrap-lines raw width)))
+         (message (lispm-desktop-genera--display-output raw))
+         (lines (lispm-desktop-genera--wrap-lines message width)))
     (cond ((<= rows 0) nil)
           ((<= (length lines) rows) lines)
           (lispm-desktop-genera--listener-ai-active (last lines rows))
@@ -1321,27 +1226,33 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
   "Lay out FOCUSED actions and native Listener text in WIDTH by HEIGHT.
 LOGO, when supplied, replaces the text logo on graphical displays."
   (pcase-let* ((`(,bg ,fg ,dim ,chrome) (lispm-desktop-genera--welcome-colors))
-               (cols (max 1 (min 72 (- width 4))))
+               (cols (max 1 (min 62 (- width 4))))
                (body `(:foreground ,fg :background ,bg))
-               (title `(:foreground ,fg :background ,bg :weight bold))
+               (title `(:foreground ,fg :background ,bg :weight bold
+                        :height ,(if (and logo (>= cols 25)) 1.4 1.0)))
                (sub `(:foreground ,dim :background ,bg))
                (center (lambda (str &optional face)
                          (let ((line (truncate-string-to-width str cols)))
                            (concat (make-string (max 0 (/ (- width (string-width line)) 2)) ?\s)
                                    (if face (propertize line 'face face) line)))))
-               (buttons (lispm-desktop-genera--welcome-button-rows
-                         (lispm-desktop-genera-welcome-actions)
-                         (+ cols 2) focused bg fg chrome center))
+               (buttons
+                (mapcar center (lispm-desktop-genera--welcome-button-rows
+                                (lispm-desktop-genera-welcome-actions)
+                                cols height focused (list bg fg dim chrome))))
                (space (- height (length buttons)))
                (header (when (>= space 5)
-                         (list (funcall center "LispM Desktop™" title) "")))
+                         (list (concat
+                                (make-string (max 0 (/ (- width (if (and logo (>= cols 25))
+                                                                      20 14)) 2)) ?\s)
+                                (propertize "LispM Desktop™" 'face title)) "")))
                (brand (when (and (>= cols 16) (>= space 13))
                         (if logo (list logo "")
                           (mapcar center (lispm-desktop-genera--lambda-text-lines nil bg)))))
                (label (when (and (>= cols 24) (>= space 7))
                         (list (funcall center "Dynamic Lisp Listener 1" sub) "")))
                (before (append brand header label))
-               (after (append (when (>= space 3) '("")) buttons))
+               (after (append (cond ((>= space 13) '("" ""))
+                                    ((>= space 3) '(""))) buttons))
                (room (- height (length before) (length after) 2 (if brand 2 0)))
                (out (lispm-desktop-genera--welcome-output cols (min 8 room)))
                (left (make-string (max 0 (/ (- width cols) 2)) ?\s))
@@ -1362,7 +1273,7 @@ LOGO, when supplied, replaces the text logo on graphical displays."
   "Return SVG of LispM's `Dynamic Lisp Listener 1' screen WIDTH by HEIGHT:
 a double-rule outer frame, 1-bit diagonal-hatched scroll bars, the
 `Dynamic Lisp Listener 1' pane label, LispM's and GNU Emacs's logos,
-system herald and subsystem table, Listener keyboard/mouse instructions,
+system herald, Listener input and output,
 and the 2-line inverse-video black Mouse Documentation Line."
   (if (and (stringp picture) (not (string-empty-p picture))
            (file-regular-p picture) (file-readable-p picture))

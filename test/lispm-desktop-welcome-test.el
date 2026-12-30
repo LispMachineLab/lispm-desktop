@@ -82,5 +82,31 @@
       (should (= draws 1))
       (should-not lispm-desktop-genera--input-timer))))
 
+(ert-deftest lispm-desktop-welcome-actions-fit-and-click ()
+  "Fit actions, show the native prompt and route clicks through the dispatcher."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (lispm-desktop-editor-splash-mode)
+      (let ((inhibit-read-only t)
+            (lispm-desktop-genera--listener-input "find file 设计说明")
+            (lispm-desktop-genera--listener-working-text nil)
+            called)
+        (dolist (width '(34 80 120))
+          (let ((page (lispm-desktop-genera-welcome-text width 22)))
+            (should (string-search "find file 设计说明█" page))
+            (should (<= (length (split-string page "\n")) 22))
+            (dolist (line (split-string page "\n"))
+              (should (<= (string-width line) width)))))
+        (insert (lispm-desktop-genera-welcome-text 34 22))
+        (let* ((target (text-property-any 1 (point-max) 'lispm-desktop-welcome-action 'terminal))
+               (event (list 'mouse-1 (list (selected-window) target '(0 . 0) 0))))
+          (should target)
+          (cl-letf (((symbol-function 'run-at-time)
+                     (lambda (_delay _repeat command arg) (setq called (list command arg))))
+                    ((symbol-function 'lispm-desktop-editor--render-splash) #'ignore))
+            (lispm-desktop-editor-splash-click event)
+            (should (equal called '(lispm-desktop-genera-run-action terminal)))))))))
+
 (provide 'lispm-desktop-welcome-test)
 ;;; lispm-desktop-welcome-test.el ends here
