@@ -200,10 +200,10 @@ stands on the pane's lit edge."
          (top (if front 0 2))
          (bottom (if front (+ h 2) (1- h))))
     (lispm-ui-svg-paint svg 0 0 w (+ h 3) (plist-get palette :chrome))
-    (unless front
+    (if front
+        (lispm-ui-svg-paint svg 1 (1+ top) (- w 2) (- bottom top) pane)
       (lispm-ui-svg-paint svg 0 h w 1 light)
       (lispm-ui-svg-paint svg 0 (1+ h) w 2 pane))
-    (lispm-ui-svg-paint svg 1 (1+ top) (- w 2) (- bottom top) pane)
     (lispm-ui-svg-paint svg 2 top (- w 4) 1 light)
     (lispm-ui-svg-paint svg 1 (1+ top) 1 (- bottom top) light)
     (lispm-ui-svg-paint svg (- w 2) (1+ top) 1 (- bottom top) outline)

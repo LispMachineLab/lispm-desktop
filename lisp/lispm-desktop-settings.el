@@ -89,6 +89,7 @@
 (require 'lispm-desktop-apps)
 (require 'lispm-desktop-app-window)
 (require 'lispm-desktop-form)
+(require 'lispm-ui-window)
 (require 'lispm-desktop-popup)
 (require 'lispm-desktop-update)
 (require 'lispm-desktop-emacs)
@@ -562,6 +563,54 @@ indent of a row of settings."
 
 ;;;; Panels
 
+(defun lispm-desktop-settings--sample-window (palette width title button)
+  "Draw an appearance sample using PALETTE at WIDTH, with TITLE and BUTTON.
+Use the actual window and control renderers, without changing the desktop."
+  (let* ((svg (svg-create width 144))
+         (inside (- width 44))
+         (button-width (min (- inside 16) (max 80 (lispm-ui-push-button-width button))))
+         (ink (plist-get palette :outline)))
+    (lispm-ui-svg-paint svg 0 0 width 144 (plist-get palette :desktop))
+    (lispm-ui-svg-outline svg 0 0 width 144 ink)
+    (lispm-ui-svg-paint svg 21 12 (+ inside 2) 120 ink)
+    (lispm-ui-svg-paint svg 22 13 inside 118 (plist-get palette :chrome))
+    (lispm-ui-svg-embed svg (lispm-ui-draw-title-bar palette inside title t)
+                        22 13 inside lispm-ui-title-bar-height)
+    (lispm-ui-svg-paint svg 22 34 inside 62 (plist-get palette :content))
+    (cl-loop for name in '("notes.org" "palette.el" "readme.md")
+             for row from 0
+             for y = (+ 35 (* row 20))
+             for selected = (= row 1)
+             do (when selected
+                  (lispm-ui-svg-paint svg 22 y inside 20 (plist-get palette :highlight)))
+             (lispm-ui-svg-content svg name 32 y 20
+                                   (plist-get palette (if selected :highlight-text :text))
+                                   'lispm-ui-list))
+    (lispm-ui-svg-paint svg 22 96 inside 1 ink)
+    (lispm-ui-svg-push-button svg (- width button-width 30) 104 palette button button-width)
+    svg))
+
+(defun lispm-desktop-settings--appearance-preview ()
+  "Show a read-only sample when the visible panel has room for it."
+  (when-let* ((window (get-buffer-window (current-buffer) t))
+              ((display-images-p (window-frame window)))
+              ((image-type-available-p 'svg))
+              (width (min 440 (lispm-desktop-settings--text-width 28)))
+              ((>= width 240))
+              ((>= (- (window-body-height window t)
+                      (cdr (window-text-pixel-size window (point-min) (point-max))))
+                   194)))
+    (let ((title (or (lispm-desktop-theme-get :label) (symbol-name lispm-desktop-theme)))
+          (label (lispm-desktop-tr "Open")))
+      (lispm-desktop-settings--heading (lispm-desktop-tr "Preview"))
+      (insert (propertize " " 'display `(space :align-to (- center (,(/ width 2))))))
+      (insert-image (lispm-ui-look-sized-image
+                     (list 'appearance-preview title label width)
+                     (lambda ()
+                       (lispm-desktop-settings--sample-window
+                        lispm-ui-current-palette width title label))))
+      (insert "\n"))))
+
 (defun lispm-desktop-settings--themes ()
   "Insert the Themes panel: the appearance and colour theme, from
 `lispm-desktop-themes'."
@@ -575,7 +624,8 @@ indent of a row of settings."
        (and note (lispm-desktop-tr note)))))
   (insert "\n")
   (lispm-desktop-settings--paragraph
-   (lispm-desktop-tr "The menu bar, the title bars and the lists take their colours from the theme.")))
+   (lispm-desktop-tr "The menu bar, the title bars and the lists take their colours from the theme."))
+  (lispm-desktop-settings--appearance-preview))
 
 (defun lispm-desktop-settings--swatch (color)
   "Return a swatch of COLOR, one icon wide, or two cells of it on a text

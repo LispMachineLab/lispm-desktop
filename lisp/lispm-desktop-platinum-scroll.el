@@ -386,6 +386,8 @@ scroll all the way to their final line."
         (set-frame-parameter frame 'lispm-desktop-platinum-scroll-key key)
         ;; Keep hit testing in step with the image until the next idle sync.
         (set-frame-parameter frame 'lispm-ui-scroll-thumb (and active thumb))
+        (set-frame-parameter frame 'lispm-desktop-platinum-scroll-geometry
+                             (lispm-ui-scroll-layout height))
         (lispm-desktop-platinum-set-background frame (lispm-ui-color :chrome))
         (let ((root (frame-root-window frame)))
           (with-current-buffer (window-buffer root)
@@ -525,10 +527,15 @@ after the gesture, even on quit or a change of buffer."
     (or (and (eq origin frame) (cdr (posn-x-y end)))
         (lispm-desktop-platinum--scroll-mouse-y frame))))
 
+(defun lispm-desktop-platinum--scroll-layout (frame)
+  "Return the displayed scroll bar layout in FRAME, even during a resize."
+  (or (frame-parameter frame 'lispm-desktop-platinum-scroll-geometry)
+      (lispm-ui-scroll-layout (frame-pixel-height frame))))
+
 (defun lispm-desktop-platinum--scroll-drag (window frame grab thumb)
   "Drag WINDOW's thumb, held GRAB pixels from its top, until the button rises.
 THUMB is its (TOP . LENGTH) when the drag began; FRAME holds the bar."
-  (let* ((layout (lispm-ui-scroll-layout (frame-pixel-height frame)))
+  (let* ((layout (lispm-desktop-platinum--scroll-layout frame))
          (from (plist-get layout :track))
          (travel (max 1 (- (plist-get layout :track-length) (cdr thumb))))
          (last-top (car thumb)))
@@ -577,7 +584,7 @@ The enclosing borders have no action."
               ((window-live-p window))
               ((eq window (frame-selected-window (window-frame window))))
               (y (cdr (posn-x-y position)))
-              (layout (lispm-ui-scroll-layout (frame-pixel-height frame))))
+              (layout (lispm-desktop-platinum--scroll-layout frame)))
     (pcase (lispm-desktop-platinum--scroll-hit layout thumb y)
       ('drag (lispm-desktop-platinum--scroll-drag window frame (- y (car thumb)) thumb))
       (`(,unit . ,direction)

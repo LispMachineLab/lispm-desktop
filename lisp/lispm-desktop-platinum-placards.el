@@ -51,6 +51,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'svg)
+(require 'lispm-ui-tokens)
 (require 'lispm-desktop-look)
 (require 'lispm-desktop-platinum-controls)
 (require 'lispm-desktop-i18n)
@@ -113,6 +114,11 @@ terminal, about so for a placard of text on a graphical display."
              (plist-get (cdr image) :lispm-desktop-platinum-width))
         (* (string-width (substring-no-properties placard)) (frame-char-width)))))
 
+(defun lispm-desktop-platinum-secondary-ink (palette)
+  "Return the more legible secondary text colour on PALETTE's chrome."
+  (let ((muted (plist-get palette :muted)))
+    (lispm-ui-wcag-legible (plist-get palette :chrome) muted (or (plist-get palette :dim) muted))))
+
 (cl-defun lispm-desktop-platinum-draw-window-placard (palette content &key active menu)
   "Return an SVG of a placard of a window's bottom edge showing CONTENT, in
 PALETTE: the look's placard, see `lispm-desktop-platinum-draw-placard',
@@ -125,7 +131,7 @@ MENU adds the pop-up arrow after CONTENT."
          (arrow (if menu (+ 6 (length (car lispm-desktop-platinum--popup-arrow))) 0))
          (width (+ pad (lispm-ui-text-width content face) arrow pad))
          (height lispm-desktop-platinum-placard-height)
-         (ink (plist-get palette (if active :text :muted)))
+         (ink (if active (plist-get palette :text) (lispm-desktop-platinum-secondary-ink palette)))
          (svg (lispm-desktop-platinum-draw-placard palette width height
                                                    :state (unless active 'inactive)))
          (content (copy-sequence content)))

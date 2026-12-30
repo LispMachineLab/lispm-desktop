@@ -872,7 +872,7 @@ listed an application's windows."
 ;;;; Setup
 
 (declare-function lispm-desktop-genera--welcome-input "lispm-desktop-genera"
-                  (width &optional content-width))
+                  (width &optional content-width inactive))
 (declare-function lispm-desktop-genera--welcome-logo "lispm-desktop-genera" (win))
 (declare-function lispm-desktop-genera-welcome-text "lispm-desktop-genera"
                   (width height &optional focused logo))
@@ -906,6 +906,9 @@ listed an application's windows."
 (defvar-local lispm-desktop-editor--splash-focused nil
   "Key of the focused quick-action button on the welcome screen, or nil.")
 
+(defvar-local lispm-desktop-editor--splash-label nil
+  "Rendered label of the focused action, for use during redisplay.")
+
 (defvar-local lispm-desktop-editor--splash-background nil
   "Face remapping cookies coloring the welcome screen buffer.")
 
@@ -913,6 +916,30 @@ listed an application's windows."
   "Last welcome page layout and input, including IME preedit.")
 
 (declare-function lispm-desktop-genera-run-action "lispm-desktop-genera" (key))
+
+(defun lispm-desktop-editor--choose-action (key)
+  "Focus the command prompt or dispatch the welcome action KEY."
+  (let ((action (unless (eq key 'command) key)))
+    (unless (eq action lispm-desktop-editor--splash-focused)
+      (setq lispm-desktop-editor--splash-focused action)
+      (lispm-desktop-editor--render-splash (selected-window)))
+    (when action
+      (run-at-time 0 nil #'lispm-desktop-genera-run-action action))))
+
+(defun lispm-desktop-editor--splash-runnable-p ()
+  "Return non-nil if the Listener has text left after trimming whitespace."
+  (or (string-match-p "[^ \t\r\n]" (or (bound-and-true-p lispm-desktop-genera--listener-input) ""))
+      (string-match-p "[^ \t\r\n]" (or (bound-and-true-p lispm-desktop-genera--listener-working-text) ""))))
+
+(defun lispm-desktop-editor--splash-info ()
+  "Describe Return without discovering available actions during redisplay."
+  (concat "RET  "
+          (cond
+           ((lispm-desktop-editor--splash-runnable-p) (lispm-desktop-tr "Run command"))
+           ((and lispm-desktop-editor--splash-focused lispm-desktop-editor--splash-label))
+           ((bound-and-true-p lispm-desktop-genera--listener-ai-active)
+            (lispm-desktop-tr "Refresh"))
+           (t (lispm-desktop-tr "Show commands")))))
 
 (defun lispm-desktop-editor-splash-click (event)
   "Activate the welcome screen action under mouse EVENT."
@@ -923,14 +950,9 @@ listed an application's windows."
               (pt (posn-point pos))
               ((integer-or-marker-p pt)))
     (select-window win)
-    (let* ((key (and (<= (point-min) pt (point-max))
-                     (get-text-property pt 'lispm-desktop-welcome-action)))
-           (action (unless (eq key 'command) key)))
-      (unless (eq action lispm-desktop-editor--splash-focused)
-        (setq lispm-desktop-editor--splash-focused action)
-        (lispm-desktop-editor--render-splash win))
-      (when action
-        (run-at-time 0 nil #'lispm-desktop-genera-run-action action)))))
+    (lispm-desktop-editor--choose-action
+     (and (<= (point-min) pt (point-max))
+          (get-text-property pt 'lispm-desktop-welcome-action)))))
 
 (defun lispm-desktop-editor-splash--input-active-p ()
   "Return non-nil when `Command: █' on the welcome screen holds live text."
@@ -1030,8 +1052,7 @@ listed an application's windows."
   "Execute the live `Command: █' input, or activate the focused button."
   (interactive)
   (cond
-   ((and (or (not (string-empty-p (string-trim (or (bound-and-true-p lispm-desktop-genera--listener-input) ""))))
-             (not (string-empty-p (string-trim (or (bound-and-true-p lispm-desktop-genera--listener-working-text) "")))))
+   ((and (lispm-desktop-editor--splash-runnable-p)
          (fboundp 'lispm-desktop-genera-listener-ret))
     (setq lispm-desktop-editor--splash-focused nil)
     (call-interactively #'lispm-desktop-genera-listener-ret))
@@ -1127,7 +1148,8 @@ listed an application's windows."
         (goto-char (text-property-any (point-min) (point-max)
                                       'lispm-desktop-welcome-cursor t))
         (delete-region (line-beginning-position) (line-end-position))
-        (insert (lispm-desktop-genera--welcome-input width)))
+        (insert (lispm-desktop-genera--welcome-input
+                 width nil lispm-desktop-editor--splash-focused)))
       (setq lispm-desktop-editor--splash-state state)
       ;; In a very short split, scroll the newly focused button into view.
       (goto-char (or (and lispm-desktop-editor--splash-focused
@@ -1136,6 +1158,7 @@ listed an application's windows."
                                              lispm-desktop-editor--splash-focused))
                      (text-property-any (point-min) (point-max)
                                         'lispm-desktop-welcome-cursor t)))
+      (setq lispm-desktop-editor--splash-label (get-text-property (point) 'lispm-ui-label))
       (when (eq (window-buffer win) (current-buffer))
         (when reflow
           (set-window-start win (point-min) t)
@@ -1153,6 +1176,9 @@ listed an application's windows."
                    (selected-window))))
       (with-current-buffer buffer
         (when (derived-mode-p 'lispm-desktop-editor-splash-mode)
+          ;; Composition, completion and history can also start input.
+          (when (lispm-desktop-editor-splash--input-active-p)
+            (setq lispm-desktop-editor--splash-focused nil))
           (lispm-desktop-editor--draw-welcome
            win (list (window-body-width win) (window-body-height win)
                      lispm-desktop-editor--splash-focused
@@ -1193,6 +1219,7 @@ listed an application's windows."
               show-trailing-whitespace nil
               evil-emacs-state-cursor '(nil)
               evil-normal-state-cursor '(nil)
+              lispm-desktop-platinum-info #'lispm-desktop-editor--splash-info
               lispm-desktop-paste-function #'lispm-desktop-editor-splash-yank
               lispm-desktop-context-menu-function #'lispm-desktop-genera-system-menu
               revert-buffer-function (lambda (&rest _) (lispm-desktop-editor--refresh-splash)))

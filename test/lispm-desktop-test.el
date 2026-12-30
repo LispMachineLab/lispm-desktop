@@ -8973,16 +8973,17 @@ its transcript, and gets no Resume in its menu."
                              (search-forward "Find the failing test")
                              (line-beginning-position))))
                 (should (= (line-number-at-pos child) (1+ (line-number-at-pos parent))))
-                ;; A project's sessions stand in the project's column: the
-                ;; session's icon lines up with the project's, and a level in
-                ;; is one level's indentation further.
+                ;; Sessions stand one level in from their project, and
+                ;; sub-sessions one level in from the session they belong to.
                 (let ((parent-line (save-excursion (goto-char parent) (line-beginning-position)))
                       (group-line (save-excursion
                                     (goto-char (text-property-any (point-min) (point-max)
                                                                   'lispm-desktop-sidebar-group-part
                                                                   'open))
                                     (line-beginning-position))))
-                  (should (= (lead-width parent-line) (lead-width group-line)))
+                  (should (= (lead-width parent-line)
+                             (+ (lead-width group-line)
+                                (lispm-desktop-px lispm-desktop-sidebar-indent))))
                   (should (= (lead-width child)
                              (+ (lead-width parent-line)
                                 (lispm-desktop-px lispm-desktop-sidebar-indent)))))
@@ -9053,7 +9054,7 @@ and transcripts that cannot be resumed do not offer it."
 
 (ert-deftest lispm-desktop-test-agent-list-keeps-launch-order-while-waiting ()
   "Waiting and recent output do not move an older session above a newer
-one.  The waiting session remains bold, with its state as its label,
+one.  The waiting session has its own status mark beside the label,
 and the bottom edge counts it."
   (lispm-desktop-test--with-agents
       `((codex :name "Codex" :program "emacs" :icon (identity "◎" nil)
@@ -9087,8 +9088,9 @@ and the bottom edge counts it."
                     (let ((fix (save-excursion (goto-char (point-min)) (search-forward "Fix the build")))
                           (ship (save-excursion (goto-char (point-min)) (search-forward "Ship it"))))
                       (should (< ship fix))
-                      ;; The row's own faces are layered over the title's.
-                      (should (string-search ":weight bold" (format "%S" (get-text-property (1- fix) 'face))))
+                      ;; Bold names identify projects, marks show waiting.
+                      (should (string-search "! approval" (buffer-string)))
+                      (should-not (string-search ":weight bold" (format "%S" (get-text-property (1- fix) 'face))))
                       (should-not (string-search ":weight bold" (format "%S" (get-text-property (1- ship) 'face))))
                       (should (equal lispm-desktop-platinum-info "2 sessions, 1 waiting, 1 running"))))
                 (kill-buffer))))
@@ -17497,6 +17499,10 @@ terminal too.  One no package offers is not installed."
             (lispm-desktop-test--wait #'up)
             (should (up)))
           (lispm-service-stop 'lispm-desktop-test-echo)
+          ;; The process may already be dead while its sentinel is still
+          ;; queued.  The panel gets the exit code from that sentinel.
+          (lispm-desktop-test--wait
+           (lambda () (eq (car-safe (lispm-desktop-startup-service-status item)) 'exited)))
           (should (string-prefix-p "stopped, exit" (lispm-desktop-settings--startup-item-note item)))
           (let ((lispm-desktop-started-as 'terminal))
             (should (lispm-desktop-startup-opens-p item)))

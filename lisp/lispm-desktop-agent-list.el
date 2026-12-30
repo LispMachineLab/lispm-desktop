@@ -143,7 +143,7 @@ agent says it is doing, see `lispm-agents-buffer-status', a terminal's
 program or one of LispM's agents, else \"running\"."
   (if-let* ((record (and buffer (lispm-agents-buffer-status buffer))))
       (lispm-desktop-term-status-label record t)
-    (propertize (lispm-desktop-tr "running") 'face 'success)))
+    (propertize (lispm-desktop-tr "running") 'face 'success 'lispm-desktop-status-mark "•")))
 
 (defvar-keymap lispm-desktop-agent-list-entry-map
   :doc "Keymap on session entries: button keys plus the context menu."
@@ -185,7 +185,7 @@ a terminal cannot change its position."
   "Insert project GROUP, its running terminals and a preview of its sessions.
 NOW dates the sessions; RUNNING-IDS are the ids of sessions live terminals
 run.  The project is a row with a disclosure triangle, as a folder in a
-Finder list; its sessions are rows at the project's own indentation,
+Finder list; its sessions are indented one level below the project,
 newest first."
   (let* ((start (point))
          (folded (lispm-desktop-agent-list--folded-p group now))
@@ -233,8 +233,8 @@ newest first."
                (apply-partially #'lispm-agents-show row)
                (lispm-desktop-tr "Show this terminal")
                (list 'lispm-desktop-agent-list-buffer row
-                     'lispm-desktop-sidebar-row-key row) 0)
-            (lispm-desktop-agent-list--insert-session row 0 now running-ids chats directory)))
+                     'lispm-desktop-sidebar-row-key row) 1)
+            (lispm-desktop-agent-list--insert-session row 1 now running-ids chats directory)))
         (when (or expanded (> (length trees) (length shown)))
           (lispm-desktop-sidebar-insert-entry
            ""
@@ -246,7 +246,7 @@ newest first."
            nil
            (apply-partially #'lispm-desktop-agent-list--toggle-expanded (plist-get group :key))
            (lispm-desktop-tr "Toggle the full session list of this project")
-           (list 'lispm-desktop-sidebar-row-key (cons 'more (plist-get group :key))) 0))))))
+           (list 'lispm-desktop-sidebar-row-key (cons 'more (plist-get group :key))) 1))))))
 
 (defun lispm-desktop-agent-list--session-help (session resumable location archived)
   "Return what the row of SESSION says of itself: that it is resumed, or
@@ -292,7 +292,6 @@ DIRECTORY is its directory."
                (opened (and subtrees (lispm-desktop-agent-list--opened-p session) t))
                ;; A terminal can exit between the snapshot and a refit.
                (buffer (and (member id running-ids) (lispm-agents-session-buffer id)))
-               (waiting (and buffer (lispm-agents-buffer-waiting-p buffer)))
                (resumable (lispm-agents-session-resumable-p session))
                (location (lispm-agents-location-label
                           (plist-get session :cwd)
@@ -300,12 +299,9 @@ DIRECTORY is its directory."
                (icon (lispm-agents-icon (plist-get session :agent))))
     (lispm-desktop-sidebar-insert-entry
      icon
-     ;; A session waiting for the user stands out, as a mailbox's unread do.
-     (cond (archived
-            (propertize (plist-get session :title) 'face '(:inherit (shadow lispm-ui-list))))
-           (waiting
-            (propertize (plist-get session :title) 'face '(:inherit lispm-ui-list :weight bold)))
-           (t (plist-get session :title)))
+     (if archived
+         (propertize (plist-get session :title) 'face '(:inherit (shadow lispm-ui-list)))
+       (plist-get session :title))
      (if buffer
          (lispm-desktop-agent-list--running-label buffer)
        (lispm-agents-age (plist-get session :time) now))
@@ -574,6 +570,15 @@ Use a text link in narrow windows and on character terminals."
       (lispm-desktop-agent-list--empty-button
        'settings (lispm-desktop-tr "Control Panels") #'lispm-desktop-settings-open-folder width))))
 
+(defun lispm-desktop-agent-list--status-samples ()
+  "Return the localized status labels that must fit in a session row."
+  (when (fboundp 'lispm-desktop-term-status-label)
+    (mapcar (lambda (record)
+              (lispm-desktop-platinum-status-text
+               (lispm-desktop-term-status-label record t) t))
+            '((:state blocked :kind permission) (:state blocked :kind question)
+              (:state blocked :kind auth) (:state error)))))
+
 (defun lispm-desktop-agent-list--refit ()
   "Fit the current snapshot to the sidebar without consulting readers."
   (when-let* ((model lispm-desktop-agent-list--model))
@@ -582,8 +587,9 @@ Use a text link in narrow windows and on character terminals."
       (erase-buffer)
       (if-let* ((groups (lispm-desktop-agent-list--model-groups model)))
           (progn
-            (lispm-desktop-sidebar-insert-columns (lispm-desktop-tr "Name")
-                                                 (lispm-desktop-tr "Modified"))
+            (lispm-desktop-sidebar-insert-columns
+             (lispm-desktop-tr "Name") (lispm-desktop-tr "Modified")
+             (lispm-desktop-agent-list--status-samples))
             (dolist (group groups)
               (lispm-desktop-agent-list--draw-group group now)))
         (lispm-desktop-agent-list--empty model))

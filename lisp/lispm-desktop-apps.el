@@ -284,12 +284,19 @@ nil."
 (defun lispm-desktop-apps-desktop-edges (screen)
   "Return where SCREEN's desktop lies, (LEFT TOP RIGHT BOTTOM) in pixels,
 counted from the screen's inside as a child frame's position is: under
-the menu bar, across the screen, down to the echo area."
+the menu bar, across the screen, down to the echo area.
+A look's :desktop-footer function may reserve the mode line and a
+number of pixels above it on a single graphical desktop window."
   ;; The root window of a screen split in windows is not live, and only a
   ;; live window has a divider: the bottom windows' is the one.
-  (pcase-let ((`(,left ,top ,right ,bottom) (window-pixel-edges (frame-root-window screen))))
+  (pcase-let* ((root (frame-root-window screen))
+               (`(,left ,top ,right ,bottom) (window-pixel-edges root))
+               (footer-height (lispm-desktop-look-property :desktop-footer)))
     (list left top right
-          (- bottom (window-bottom-divider-width (car (window-at-side-list screen 'bottom)))))))
+          (if-let* ((footer (and footer-height (window-live-p root) (display-images-p screen)
+                                 (funcall footer-height root))))
+              (max top (- (nth 3 (window-inside-pixel-edges root)) footer))
+            (- bottom (window-bottom-divider-width (car (window-at-side-list screen 'bottom))))))))
 
 (defun lispm-desktop-apps--put (frame place)
   "Put floating FRAME at PLACE, kept whole on its screen's desktop with the

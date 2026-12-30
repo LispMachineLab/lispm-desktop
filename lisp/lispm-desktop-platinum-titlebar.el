@@ -301,11 +301,27 @@ press does nothing and the release selects the window."
 behaved: a click brings the window forward, a double click rolls it up,
 a drag moves the window, and a Command click (Meta) pops up its buffers.")
 
-(defun lispm-desktop-platinum-title-help ()
-  "Return the help shown over a title bar, in the language LispM speaks."
-  (lispm-desktop-tr "Drag onto another window to swap them; double-click to roll up; %s-click, or \
+(defun lispm-desktop-platinum-status-text (status &optional compact)
+  "Render STATUS with a coloured mark and optional COMPACT wording."
+  (if-let* ((status) (mark (get-text-property 0 'lispm-desktop-status-mark status)))
+      (concat (propertize mark 'face (get-text-property 0 'face status)) " "
+              (or (and compact (get-text-property 0 'lispm-desktop-status-short status))
+                  (substring-no-properties status)))
+    status))
+
+(defun lispm-desktop-platinum-status-help (help status)
+  "Add the full STATUS and any detail to HELP."
+  (if (not status) help
+    (string-join (seq-filter #'stringp (list (substring-no-properties status)
+                                             (get-text-property 0 'help-echo status) help)) "\n")))
+
+(defun lispm-desktop-platinum-title-help (&optional status)
+  "Return title bar help including the full program STATUS."
+  (lispm-desktop-platinum-status-help
+   (lispm-desktop-tr "Drag onto another window to swap them; double-click to roll up; %s-click, or \
 C-c u, for the window's buffers"
-                    (if (eq system-type 'darwin) "⌘" "M")))
+                     (if (eq system-type 'darwin) "⌘" "M"))
+   status))
 
 (defun lispm-desktop-platinum-drag-window (event)
   "Move the window whose title bar EVENT dragged to where it was dropped.
@@ -329,16 +345,14 @@ window that is not a session."
 The ellipsis takes the face of the text it follows."
   (if (<= (string-pixel-width string) width)
       string
-    (let ((n (length string))
-          (ellipsis (propertize "…" 'face (get-text-property (max 0 (1- (length string)))
-                                                              'face string))))
-      (while (and (> n 1)
+    (let* ((n (length string))
+           (ellipsis (propertize "…" 'face (get-text-property (max 0 (1- n)) 'face string))))
+      (while (and (> n 0)
                   (> (string-pixel-width (concat (substring string 0 n) ellipsis)) width))
-        (setq n (max 1 (min (1- n)
-                            (floor (* n (/ (float width)
-                                           (max 1 (string-pixel-width
-                                                   (substring string 0 n))))))))))
-      (concat (substring string 0 n) ellipsis))))
+        (let ((span (max 1 (string-pixel-width (substring string 0 n)))))
+          (setq n (max 0 (min (1- n) (floor (* n width) span))))))
+      (if (and (zerop n) (> (string-pixel-width ellipsis) width)) ""
+        (concat (substring string 0 n) ellipsis)))))
 
 (defconst lispm-desktop-platinum-resize-corners
   '((left top . 12) (right top . 12) (left bottom . 12) (right bottom . 15))
@@ -457,7 +471,7 @@ collapses; a window collapses only when another shares its column."
                       t))
          (rolled (lispm-desktop-platinum-rolled-up-height frame))
          (key (list lispm-ui-palette-generation width active icon title modified controls
-                    pressed status edges margins tty zoomed rolled))
+                    pressed (and status (lispm-ui-content-key status)) edges margins tty zoomed rolled))
          (cached (window-parameter window 'lispm-desktop-platinum-title-bar)))
     (if (equal (car cached) key)
         (cdr cached)
@@ -470,11 +484,32 @@ collapses; a window collapses only when another shares its column."
         (set-window-parameter window 'lispm-desktop-platinum-title-bar (cons key bar))
         bar))))
 
+(defun lispm-desktop-platinum-title-label (title mark status room &optional face)
+  "Fit TITLE to ROOM, reserving MARK and STATUS before shortening the name.
+Measure in pixels in FACE, or terminal cells when FACE is nil."
+  (cl-flet ((label (name compact)
+              (let ((text (concat name mark (and status "  ")
+                                  (lispm-desktop-platinum-status-text status compact))))
+                (when face (add-face-text-property 0 (length text) face t text))
+                text)))
+    (let ((measure (if face #'string-pixel-width #'string-width))
+          (full (label title nil)))
+      (cond ((<= room 0) "")
+            ((<= (funcall measure full) room) full)
+            (t
+             (let* ((suffix (label nil t))
+                    (left (- room (funcall measure suffix)))
+                    (text (if (> left 0) (substring full 0 (length title)) (string-trim-left suffix)))
+                    (size (if (> left 0) left room)))
+               (concat (if face (lispm-desktop-platinum-fit text size)
+                         (truncate-string-to-width text size nil nil "…"))
+                       (and (> left 0) suffix))))))))
+
 (cl-defgeneric lispm-desktop-platinum-draw-title-bar (width active icon title modified controls
                                                      &optional pressed status edges margins)
   "Return a title bar WIDTH pixels wide for ICON and TITLE.
 ACTIVE draws the ridges and boxes; an inactive bar lies flat, its title
-greyed.  MODIFIED marks the close box; CONTROLS is a value of
+greyed.  MODIFIED marks the box or inactive title; CONTROLS is a value of
 `lispm-desktop-platinum-window-controls'; PRESSED names the box held
 down, if any; STATUS, a coloured label, follows the title.  EDGES,
 \(LEAD . TRAIL), says whether the bar lights its left end and shades its
@@ -482,21 +517,19 @@ right, by default both.  MARGINS stands the boxes in from the bar's
 ends, see `lispm-ui-title-layout'.  The bar is drawn as
 images, a stretch each between its boxes, so its lines run under the
 title too."
-  (pcase-let* ((label (concat (when icon (concat icon " ")) title
-                              (when status (concat "  " status))))
-               (face (if active 'lispm-ui-title 'lispm-ui-title-inactive))
+  (pcase-let* ((face (if active 'lispm-ui-title 'lispm-ui-title-inactive))
                (`(,close ,zoom ,collapse) controls)
-               (layout (lispm-ui-title-layout
-                        width (lispm-ui-text-width label face) controls margins))
+               (room (plist-get (lispm-ui-title-layout width width controls margins) :title))
+               (label (lispm-desktop-platinum-title-label
+                       (concat (when icon (concat icon " ")) title)
+                       (and modified (not (and active close)) " •") status room face))
+               (layout (lispm-ui-title-layout width (string-pixel-width label) controls margins))
                (`(,lead-margin . ,trail-margin) (plist-get layout :margins))
-               (label (let ((label (copy-sequence label)))
-                        (add-face-text-property 0 (length label) face t label)
-                        (lispm-desktop-platinum-fit label (plist-get layout :title))))
                (start (plist-get layout :start))
                (end (plist-get layout :end))
                (lead (if edges (car edges) t))
                (trail (if edges (cdr edges) t))
-               (title-help (lispm-desktop-platinum-title-help))
+               (title-help (lispm-desktop-platinum-title-help status))
                (title-part
                 (lambda (from to &rest options)
                   (propertize (apply #'lispm-desktop-platinum--title-part (- to from) :active active
@@ -505,7 +538,11 @@ title too."
                               'keymap lispm-desktop-platinum-title-map
                               'help-echo title-help))))
     (if (not active)
-        (funcall title-part 0 width)
+        (progn
+          (add-face-text-property 0 (length label)
+                                  `(:foreground ,(lispm-desktop-platinum-secondary-ink lispm-ui-current-palette))
+                                  t label)
+          (funcall title-part 0 width))
       (cl-flet ((box (kind command help)
                   (lispm-desktop-platinum-box-button
                    (propertize " " 'display (lispm-desktop-platinum--box kind (and (eq kind 'close) modified)
@@ -543,7 +580,7 @@ with a dot, and PRESSED shows its box held down."
                (palette lispm-ui-current-palette)
                (rule `(:foreground ,(plist-get palette (if active :text :muted))))
                (face (if active 'lispm-ui-title 'lispm-ui-title-inactive))
-               (title-help (lispm-desktop-platinum-title-help))
+               (title-help (lispm-desktop-platinum-title-help status))
                (rules (lambda (n)
                         (propertize (make-string (max 0 n) (if active ?═ ?─))
                                     'face rule 'keymap lispm-desktop-platinum-title-map
@@ -574,8 +611,9 @@ with a dot, and PRESSED shows its box held down."
                         ""))
                ;; At least two rules either side of the title.
                (room (- width (string-width lead) (string-width trail) 6))
-               (label (concat (when icon (concat icon " ")) title (when status (concat "  " status))))
-               (label (let ((label (truncate-string-to-width label (max 0 room) nil nil "…")))
+               (label (let ((label (lispm-desktop-platinum-title-label
+                                    (concat (when icon (concat icon " ")) title)
+                                    (and modified (not (and active close)) " •") status room)))
                         (add-face-text-property 0 (length label) face t label)
                         (propertize (concat " " label " ")
                                     'keymap lispm-desktop-platinum-title-map 'help-echo title-help)))

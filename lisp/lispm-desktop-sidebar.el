@@ -480,8 +480,11 @@ another project still opens in that project's workspace."
     (select-window (display-buffer buffer '(lispm-desktop-main-area-display-file)))
     buffer))
 
-(defconst lispm-desktop-sidebar-indent 22
-  "Pixels each level of a list is indented by, the width of a triangle and gap.")
+(defconst lispm-desktop-sidebar-indent 10
+  "Additional pixels each level of the session tree is indented by.")
+
+(defconst lispm-desktop-sidebar--slot-width 19
+  "Pixels reserved independently for a disclosure triangle and an icon.")
 
 (defconst lispm-desktop-sidebar-triangle-width 18
   "Pixels a disclosure triangle target takes, see `lispm-ui-triangle'.")
@@ -489,20 +492,30 @@ another project still opens in that project's workspace."
 (defvar-local lispm-desktop-sidebar--columns-width nil
   "The width in pixels the list's rows were drawn for.")
 
+(defvar-local lispm-desktop-sidebar--meta-width nil
+  "Measured right column width shared by the heading and every row.")
+
 (defun lispm-desktop-sidebar-track-width ()
   "Track refits of this list and return the width available for rows."
   (add-hook 'window-size-change-functions #'lispm-desktop-sidebar--refit-columns nil t)
   (setq lispm-desktop-sidebar--columns-width (lispm-desktop-sidebar--row-width)))
 
-(defun lispm-desktop-sidebar-insert-columns (name meta)
+(defun lispm-desktop-sidebar-insert-columns (name meta &optional samples)
   "Insert the column headings NAME and META, the list being sorted by META.
+SAMPLES are short status labels to fit alongside dates in that column.
 NAME stands over the rows' names, past their indentation and icon.  The
 headings are drawn as wide as the list; the list is drawn again when its
 window's width changes, as when its scroll bar comes."
   (lispm-desktop-sidebar-track-width)
+  (setq lispm-desktop-sidebar--meta-width
+        (when samples
+          (max (+ (lispm-ui-text-width meta 'lispm-ui-list) (lispm-desktop-px 22))
+               (+ (max 2 (lispm-desktop-px 6))
+                  (apply #'max (mapcar (lambda (s) (lispm-ui-text-width s 'lispm-ui-list))
+                                        (cons "00/00/00" samples)))))))
   (insert (lispm-desktop-platinum-columns name meta lispm-desktop-sidebar--columns-width
                                           (lispm-desktop-sidebar--column-pixels)
-                                          (+ 8 lispm-desktop-sidebar-indent))))
+                                          (+ 4 (* 2 lispm-desktop-sidebar--slot-width)))))
 
 (defun lispm-desktop-sidebar--refit-columns (window)
   "Draw WINDOW's list again when it is no longer as wide as its headings.
@@ -542,36 +555,29 @@ take the `button' face of the row, underline and all."
           copy)
       triangle)))
 
-(defun lispm-desktop-sidebar--triangle-lead (triangle)
-  "Return TRIANGLE and the gap after it, as wide as one level of indentation.
-TRIANGLE keeps its text properties; the gap takes what is left of
-`lispm-desktop-sidebar-indent' after the triangle's width, so that what
-follows stands in the column a level's icon stands in."
-  (concat (lispm-desktop-sidebar--pad-triangle triangle)
-          (lispm-desktop-sidebar--blank
-           `(space :width (,(lispm-desktop-px
-                             (- lispm-desktop-sidebar-indent
-                                lispm-desktop-sidebar-triangle-width)))))))
+(defun lispm-desktop-sidebar--slot (content &optional triangle)
+  "Pad CONTENT to one icon slot, allowing for a graphical TRIANGLE."
+  (let* ((tty (lispm-desktop-tty-p))
+         (slot (if tty 2 lispm-desktop-sidebar--slot-width))
+         (width (cond ((null content) 0)
+                      ((and triangle (not tty)) lispm-desktop-sidebar-triangle-width)
+                      (t (lispm-ui-text-width content 'lispm-ui-list)))))
+    (concat (if (and content triangle) (lispm-desktop-sidebar--pad-triangle content) content)
+            (lispm-desktop-sidebar--blank `(space :width (,(max 1 (- slot width))))))))
 
 (defun lispm-desktop-sidebar--column-pixels ()
-  "Return the width in pixels of a list's right-hand column."
-  (* lispm-desktop-platinum-column-width (frame-char-width)))
+  "Return the measured width, or the standard width for a plain list."
+  (or lispm-desktop-sidebar--meta-width
+      (* lispm-desktop-platinum-column-width (frame-char-width))))
 
 (defun lispm-desktop-sidebar--sorted-column (meta)
-  "Return the right-hand column of a row holding META, flush right.
-The column is shaded down its whole length, as Finder shaded the column
-a list was sorted by."
-  (let* ((meta (lispm-desktop-platinum-fit (propertize (or meta "") 'face
-                                                        (or (get-text-property 0 'face (or meta ""))
-                                                            'lispm-ui-list))
-                                            (- (lispm-desktop-sidebar--column-pixels)
-                                               (lispm-desktop-px 16))))
-         (meta-width (string-pixel-width meta)))
+  "Align fitted META in the shaded column, with a small trailing inset."
+  (let* ((meta (copy-sequence (or meta "")))
+         (inset (+ (string-pixel-width meta) (max 1 (lispm-desktop-px 3)))))
     (add-face-text-property 0 (length meta) 'lispm-desktop-platinum-sorted t meta)
     (concat (lispm-desktop-sidebar--blank
              `(space :align-to ,(lispm-desktop-align-right (lispm-desktop-sidebar--column-pixels))))
-            (propertize " " 'display `(space :align-to ,(lispm-desktop-align-right
-                                                         (+ meta-width (lispm-desktop-px 10))))
+            (propertize " " 'display `(space :align-to ,(lispm-desktop-align-right inset))
                         'face 'lispm-desktop-platinum-sorted)
             meta
             (propertize " " 'display `(space :align-to ,(lispm-desktop-align-right))
@@ -587,18 +593,12 @@ a list was sorted by."
 LEAD (indentation, a triangle or an icon) keeps its size; META sits in
 the right-hand column, see `lispm-desktop-sidebar--sorted-column'; NAME is
 shortened to fit between them."
-  (let* ((lead-width (string-pixel-width (propertize lead 'face 'lispm-ui-list)))
-         (right-width (if (lispm-desktop-sidebar--sorted-shaded-p)
-                          (+ (lispm-desktop-sidebar--column-pixels) (lispm-desktop-px 12))
-                        (+ (string-pixel-width
-                            (lispm-desktop-platinum-fit
-                             (propertize (or meta "") 'face
-                                         (or (get-text-property 0 'face (or meta ""))
-                                             'lispm-ui-list))
-                             (- (lispm-desktop-sidebar--column-pixels)
-                                (lispm-desktop-px 16))))
-                           (lispm-desktop-px 18))))
-         (room (- width lead-width right-width)))
+  (let* ((column (lispm-desktop-sidebar--column-pixels))
+         (gap (max 1 (lispm-desktop-px 3)))
+         (meta (lispm-desktop-platinum-fit (or meta "") (- column (* 2 gap))))
+         (right (if (lispm-desktop-sidebar--sorted-shaded-p) column
+                  (+ (string-pixel-width meta) (* 2 gap))))
+         (room (- width (lispm-ui-text-width lead 'lispm-ui-list) right gap)))
     (concat lead
             (lispm-desktop-platinum-fit (propertize name 'face (or (get-text-property 0 'face name)
                                                                     'lispm-ui-list))
@@ -616,31 +616,27 @@ still stands in its level's column; TRIANGLE-PROPERTIES, a property list,
 is added to it after the row's button, so the triangle can call an ACTION
 of its own."
   (let* ((beg (point))
-         (meta (copy-sequence (or meta "")))
+         (status (and meta (get-text-property 0 'lispm-desktop-status-mark meta) meta))
+         (meta (if status (lispm-desktop-platinum-status-text status t)
+                 (copy-sequence (or meta ""))))
          (base (lispm-desktop-sidebar--blank
-                `(space :width (,(lispm-desktop-px
-                                  (+ 8 (* lispm-desktop-sidebar-indent
-                                          (or depth 0))))))))
+                `(space :width (,(+ (lispm-desktop-px 4)
+                                    (* (lispm-desktop-px lispm-desktop-sidebar-indent)
+                                       (or depth 0)))))))
          (triangle-pos (and triangle (+ beg (length base)))))
-    ;; The dimming is layered, so coloured marks such as "running" survive;
-    ;; the button below sets no face, which would replace the icon's Nerd
-    ;; Font family.
-    (add-face-text-property 0 (length meta) 'shadow t meta)
-    (let ((tri-lead (and triangle (lispm-desktop-sidebar--triangle-lead triangle))))
+    ;; Only the status mark carries the state colour.
+    (add-face-text-property 0 (length meta) '(:inherit (shadow lispm-ui-list)) t meta)
+    (let ((lead (concat base (lispm-desktop-sidebar--slot triangle t)
+                        (lispm-desktop-sidebar--slot icon))))
       (insert (lispm-desktop-sidebar--row
-               (concat base
-                       (or tri-lead
-                           (lispm-desktop-sidebar--blank
-                            `(space :width (,(lispm-desktop-px
-                                              lispm-desktop-sidebar-indent)))))
-                       icon (propertize " " 'face 'lispm-ui-list))
+               lead
                (lispm-desktop-sidebar-one-line title 200)
                meta
                (lispm-desktop-sidebar--row-width)))
       (make-text-button beg (point)
                         'action (lambda (_) (funcall action))
                         'follow-link t
-                        'help-echo help
+                        'help-echo (lispm-desktop-platinum-status-help help status)
                         'mouse-face 'highlight)
       (lispm-desktop-sidebar--mark-row beg (point))
       (when properties
@@ -688,13 +684,13 @@ The folder, name and metadata call optional OPEN-ACTION, described by
 OPEN-HELP.  Without OPEN-ACTION that part of the row is not a button."
   (let ((beg (point)))
     (insert (lispm-desktop-sidebar--row
-             (concat (lispm-desktop-sidebar--blank `(space :width (,(lispm-desktop-px 8))))
-                     (lispm-desktop-sidebar--triangle-lead
+             (concat (lispm-desktop-sidebar--blank `(space :width (,(lispm-desktop-px 4))))
+                     (lispm-desktop-sidebar--slot
                       (propertize (lispm-ui-triangle open) 'face 'lispm-ui-list
-                                  'lispm-desktop-sidebar-group-part 'triangle))
-                     (propertize (lispm-desktop-platinum-folder-icon directory)
-                                 'lispm-desktop-sidebar-group-part 'open)
-                     (lispm-desktop-sidebar--blank `(space :width (,(lispm-desktop-px 6)))))
+                                  'lispm-desktop-sidebar-group-part 'triangle) t)
+                     (lispm-desktop-sidebar--slot
+                      (propertize (lispm-desktop-platinum-folder-icon directory)
+                                  'lispm-desktop-sidebar-group-part 'open)))
              (propertize (lispm-desktop-sidebar-one-line name 200)
                          'face '(:inherit lispm-ui-list :weight bold))
              (propertize (or meta "") 'face 'shadow)
@@ -710,6 +706,7 @@ OPEN-HELP.  Without OPEN-ACTION that part of the row is not a button."
         (make-text-button folder end
                           'action (lambda (_) (funcall open-action))
                           'follow-link t 'help-echo open-help 'mouse-face 'highlight)))
+    (add-face-text-property beg (point) 'lispm-desktop-platinum-row-group)
     (lispm-desktop-sidebar--mark-row beg (point))
     (insert "\n")))
 

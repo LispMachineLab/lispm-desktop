@@ -80,6 +80,7 @@
   (require 'lispm-desktop-deps)
   (lispm-desktop-deps-ensure 'lispm-ui))
 (require 'lispm-ui-modal)
+(require 'lispm-ui-tokens)
 
 (declare-function lispm-desktop-term-module-init-channel "lispm-desktop-term-module" (process))
 (declare-function lispm-desktop-term-module-close-channel "lispm-desktop-term-module" ())
@@ -627,7 +628,8 @@ idle, see `lispm-desktop-term-status-records'; nil when none was reported."
 (defun lispm-desktop-term-status-label (record &optional brief)
   "Return a short label of program status RECORD, coloured by its state.
 BRIEF leaves the progress out, so the label changes only with the state.
-The record's message, if any, is the label's `help-echo'."
+The record's message, if any, is the label's `help-echo'.  Narrow
+views can use its status mark and compact wording instead."
   (let ((state (plist-get record :state))
         (progress (plist-get record :progress)))
     (propertize
@@ -650,6 +652,18 @@ The record's message, if any, is the label's `help-echo'."
              ('done '(:inherit success :weight bold))
              ('working 'success)
              (_ 'shadow))
+     'lispm-desktop-status-mark (pcase state
+                                  ('blocked "!")
+                                  ('error "×")
+                                  ((or 'working 'done) "•"))
+     'lispm-desktop-status-short
+     (pcase state
+       ('blocked (pcase (plist-get record :kind)
+                   ('permission (lispm-desktop-tr "approval"))
+                   ('question (lispm-desktop-tr "question"))
+                   ('auth (lispm-desktop-tr "sign-in"))))
+       ('error (when (> (string-width (lispm-desktop-tr "failed")) 8)
+                 (lispm-desktop-tr "Error"))))
      'help-echo (plist-get record :msg))))
 
 ;; Lists of the agents' sessions ask what a terminal's program does.
@@ -720,15 +734,34 @@ blocked on an answer, then failed, then done.  Terminals of a state are in
          key
          (let* ((foreground (lispm-desktop-term--color fg))
                 (background (lispm-desktop-term--color bg))
-                (inverse (/= 0 (logand flags 8))))
+                (inverse (/= 0 (logand flags 8)))
+                ;; Only the theme's ANSI slots collapse to monochrome.
+                ;; Keep application-specified indexed and RGB pairs intact.
+                (genera (and (< fg 16) (< bg 16) (or foreground background)
+                             (eq (or (car custom-enabled-themes)
+                                     (lispm-desktop-theme-emacs-theme))
+                                 'genera))))
            (when inverse
              (setq foreground (prog1 (or background (face-background 'default nil t))
                                 (setq background (or foreground (face-foreground 'default nil t))))))
+           (when genera
+             (let ((ink (or foreground (face-foreground
+                                        (if (/= 0 (logand flags 16)) 'shadow 'default) nil t)))
+                   (paper (or background (face-background 'default nil t))))
+               ;; Repair the original ink, now the ground in inverse video.
+               ;; The two states must remain visibly different.
+               (when (< (lispm-ui-contrast-ratio ink paper) 4.5)
+                 (if inverse
+                     (setq background (lispm-ui-wcag-legible ink "#000000" "#ffffff"))
+                   (setq foreground (lispm-ui-wcag-legible paper "#000000" "#ffffff"))))))
            `(,@(when foreground (list :foreground foreground))
              ,@(when background (list :background background))
-             ,@(when (/= 0 (logand flags 1)) '(:weight bold))
+             ,@(when (or (/= 0 (logand flags 1)) (and genera (or (= fg 1) (>= fg 8))))
+                 '(:weight bold))
              ,@(when (/= 0 (logand flags 2)) '(:slant italic))
-             ,@(when (/= 0 (logand flags 4)) '(:underline t))
+             ,@(when (or (/= 0 (logand flags 4))
+                         (and genera (memq fg '(3 11)) (zerop (logand flags 64))))
+                 '(:underline t))
              ,@(when (/= 0 (logand flags 64)) '(:underline (:style wave)))
              ,@(when (/= 0 (logand flags 32)) '(:strike-through t))
              ,@(when (and (/= 0 (logand flags 16)) (not foreground)) '(:inherit shadow))))

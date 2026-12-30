@@ -194,18 +194,15 @@ The system menu box drops the window's menu, showing ICON where the look
 does, minimize collapses it and maximize zooms it; inactive windows keep
 their buttons, as Windows' and OS/2's did.  MODIFIED marks the title with
 a star; STATUS follows it."
-  (pcase-let* ((label (concat title (when modified " *") (when status (concat "  " status))))
-               (face (if active 'lispm-ui-title 'lispm-ui-title-inactive))
+  (pcase-let* ((face (if active 'lispm-ui-title 'lispm-ui-title-inactive))
                (`(,close ,zoom ,collapse) controls)
-               (layout (lispm-ui-title-layout
-                        width (lispm-ui-text-width label face) controls margins))
+               (room (plist-get (lispm-ui-title-layout width width controls margins) :title))
+               (label (lispm-desktop-platinum-title-label title (and modified " *") status room face))
+               (layout (lispm-ui-title-layout width (string-pixel-width label) controls margins))
                (`(,lead . ,trail) (plist-get layout :margins))
                (start (plist-get layout :start))
                (end (plist-get layout :end))
-               (label (let ((label (copy-sequence label)))
-                        (add-face-text-property 0 (length label) face t label)
-                        (lispm-desktop-platinum-fit label (plist-get layout :title))))
-               (title-help (lispm-desktop-platinum-title-help))
+               (title-help (lispm-desktop-platinum-title-help status))
                (palette lispm-ui-current-palette)
                (icon (and (lispm-ui-look-metric :system-icon) icon))
                (zoomed (lispm-desktop-pc-window-zoomed-p (selected-window)))
@@ -458,6 +455,9 @@ the look's :child-frame-border and :dividers."
         (shadow (lispm-desktop-pc-shadow palette)))
     (set-face-attribute 'lispm-desktop-platinum-list-body nil :background pane)
     (set-face-attribute 'lispm-desktop-platinum-sorted nil :background pane)
+    (set-face-attribute 'lispm-desktop-platinum-row-group nil
+                        :background (or (lispm-ui-blend pane (plist-get palette :chrome) 0.25)
+                                        'unspecified))
     (set-face-attribute 'lispm-desktop-platinum-row nil :overline 'unspecified)
     (dolist (face '(lispm-desktop-platinum-placard lispm-desktop-platinum-placard-inactive))
       (set-face-attribute face nil :background (plist-get palette :chrome)

@@ -126,6 +126,10 @@ Mac OS 9's Finder listed files in Geneva."
 
 ;;;; Lists
 
+(defface lispm-desktop-platinum-row-group '((t :inherit lispm-desktop-platinum-sorted))
+  "Background for a project's heading across both list columns."
+  :group 'lispm-desktop-platinum)
+
 (defconst lispm-desktop-platinum-column-width 11
   "Width in columns of a list's right-hand column, the one it is sorted by.")
 
@@ -430,9 +434,11 @@ text colours; the underline still identifies the selected row."
                       :inherit 'unspecified :background chrome :foreground text
                       :box nil :overline 'unspecified :underline 'unspecified
                       :height 'unspecified)
+  (set-face-attribute 'lispm-ui-title-inactive nil
+                      :foreground (lispm-desktop-platinum-secondary-ink lispm-ui-current-palette))
   (set-face-attribute 'mode-line-inactive nil
                       :inherit 'unspecified :background chrome
-                      :foreground (lispm-ui-color :muted)
+                      :foreground (lispm-desktop-platinum-secondary-ink lispm-ui-current-palette)
                       :box nil :overline 'unspecified :underline 'unspecified
                       :height 'unspecified)
   ;; Lists as Finder's list view drew them: rows lighter than the
@@ -441,6 +447,7 @@ text colours; the underline still identifies the selected row."
   (set-face-attribute 'lispm-desktop-platinum-sorted nil
                       :background (lispm-ui-grey lispm-ui-current-palette #xDD)
                       :extend t)
+  (set-face-attribute 'lispm-desktop-platinum-row-group nil :background 'unspecified)
   (set-face-attribute 'lispm-desktop-platinum-list-body nil
                       :inherit 'lispm-ui-list
                       :background (lispm-ui-grey lispm-ui-current-palette #xEE))
@@ -461,7 +468,8 @@ text colours; the underline still identifies the selected row."
                       :box `(:line-width (1 . 1) :color ,(lispm-ui-color :outline)))
   (set-face-attribute 'lispm-desktop-platinum-placard-inactive nil
                       :inherit 'lispm-ui-list :background chrome
-                      :foreground (lispm-ui-color :muted) :height 0.95
+                      :foreground (lispm-desktop-platinum-secondary-ink lispm-ui-current-palette)
+                      :height 0.95
                       :box `(:line-width (1 . 1)
                              :color ,(lispm-ui-grey lispm-ui-current-palette #x99))))
 

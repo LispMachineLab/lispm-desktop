@@ -1,0 +1,129 @@
+;; -*- lexical-binding: t; -*-
+;;; lispm-desktop-visual-genera-test.el --- Genera screen and terminal regressions
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+;;; Commentary:
+;; Loaded after lispm-desktop-test.el.  Use synthetic pixels in batch Emacs.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'ert)
+(require 'xml)
+(require 'lispm-desktop-genera)
+(require 'lispm-desktop-term)
+(require 'lispm-ui-tokens)
+
+(ert-deftest lispm-desktop-visual-genera-terminal-contrast ()
+  "Keep ANSI ink readable on paper, black and inverse video."
+  (let ((custom-enabled-themes '(genera))
+        (lispm-desktop-term--faces (make-hash-table :test #'equal))
+        (lispm-desktop-term--palette
+         ["#000000" "#8b0000" "#005500" "#6b4c00" "#000000" "#1a1a1a" "#333333" "#f5f5f5"
+          "#555555" "#8b0000" "#005500" "#6b4c00" "#000000" "#1a1a1a" "#333333" "#ffffff"]))
+    (cl-letf (((symbol-function 'face-foreground) (lambda (&rest _) "#000000"))
+              ((symbol-function 'face-background) (lambda (&rest _) "#ffffff")))
+      (dolist (fg (number-sequence -1 15))
+        (dolist (bg (number-sequence -1 15))
+          (dolist (flags '(0 8))
+            (let* ((face (lispm-desktop-term--face fg bg flags))
+                   (ink (or (plist-get face :foreground) "#000000"))
+                   (paper (or (plist-get face :background) "#ffffff")))
+              (should (>= (lispm-ui-contrast-ratio ink paper) 4.5))))))
+      (should-not (lispm-desktop-term--face -1 -1 0))
+      (should (equal (plist-get (lispm-desktop-term--face 15 -1 8) :background)
+                     (plist-get (lispm-desktop-term--face 15 -1 0) :foreground)))
+      (dolist (fg '(1 15))
+        (should (eq (plist-get (lispm-desktop-term--face fg -1 0) :weight) 'bold)))
+      (should (plist-get (lispm-desktop-term--face 3 -1 0) :underline))
+      (should (equal (lispm-desktop-term--face 231 -1 0) '(:foreground "#ffffff")))
+      (let ((custom-enabled-themes '(platinum))
+            (lispm-desktop-term--faces (make-hash-table :test #'equal)))
+        (should (equal (lispm-desktop-term--face 15 -1 0) '(:foreground "#ffffff")))))))
+
+(ert-deftest lispm-desktop-visual-genera-resize-command ()
+  "Opening or closing decorations moves the command at most one line."
+  (with-temp-buffer
+    (let ((lispm-desktop-genera--listener-input "help")
+          (lispm-desktop-genera--listener-output "请键入命令。"))
+      (dolist (sweep '((640 300 0 1) (360 720 1 0)))
+        (pcase-let ((`(,width ,height ,dx ,dy) sweep)
+                    (previous nil))
+          (dotimes (_ 21)
+            (let* ((svg (lispm-desktop-genera-welcome-svg width height))
+                   (y (cdr lispm-desktop-genera--welcome-cursor-xy)))
+              (should (string-search "请键入命令。" svg))
+              (should (string-search "help█" svg))
+              (when previous (should (<= (abs (- y previous)) 17)))
+              (setq previous y))
+            (cl-incf width dx)
+            (cl-incf height dy)))))))
+
+(ert-deftest lispm-desktop-visual-genera-tall-native-prompt ()
+  "Extra lines of output never displace the native command or the footer."
+  (cl-letf (((symbol-function 'frame-char-height) (lambda (&optional _) 40)))
+    (let ((lispm-desktop-genera--listener-output (apply #'concat (make-list 15 "result\n"))))
+      (cl-loop for height from 300 to 340 do
+               (with-temp-buffer
+                 (let* ((svg (lispm-desktop-genera-welcome-svg 640 height))
+                        (img (list 'image :type 'svg :data svg)))
+                   (lispm-desktop-genera-insert-canvas
+                    img 640 height lispm-desktop-genera--welcome-cursor-xy t)
+                   (should (get-text-property 1 'lispm-desktop-listener-columns))))))))
+
+(ert-deftest lispm-desktop-visual-genera-documentation ()
+  "Give the pane one name and show complete localized action hints."
+  (with-temp-buffer
+    (dolist (language '(en zh-Hans))
+      (let ((lispm-desktop-language language))
+        (dolist (width '(480 640 800 1200))
+          (let* ((svg (lispm-desktop-genera-welcome-svg width 720))
+                 (footer (lispm-desktop-genera--welcome-doc-line-svg width 0 36 "white" "black")))
+            (should (= 2 (length (split-string svg "Dynamic Lisp Listener 1"))))
+            (should (string-search (lispm-desktop-tr "LispM System Menu") footer))
+            (should (string-search (lispm-desktop-tr "Run command") footer))
+            (insert "<svg>" footer "</svg>")
+            (let ((texts (dom-by-tag (car (xml-parse-region (point-min) (point-max))) 'text)))
+              (should (= 2 (length texts)))
+              (dolist (line texts)
+                (let ((text (car (dom-children line))))
+                  (should (<= (+ 20 (* 8 (string-width text))) width)))))
+            (erase-buffer)))))))
+
+(ert-deftest lispm-desktop-visual-genera-who-line ()
+  "Keep the Select entry and state ahead of date, user and host."
+  (dolist (width '(480 640 800 1200))
+    (cl-letf (((symbol-function 'window-body-width) (lambda (&rest _) width))
+              ((symbol-function 'lispm-ui-text-width) (lambda (text &rest _) (* 10 (string-width text))))
+              ((symbol-function 'user-login-name) (lambda () "tester"))
+              ((symbol-function 'system-name) (lambda () "long-hostname.example.test"))
+              ((symbol-function 'lispm-system-agent) #'ignore)
+              ((symbol-function 'lispm-agent-working-p) (lambda (_) t)))
+      (dolist (busy '(nil t))
+        (let* ((lispm-desktop-genera--listener-ai-active busy)
+               (line (lispm-desktop-genera-who-line)))
+          (should (string-search "[Select]" line))
+          (should (string-search (if busy "Agent Run" "User Input") line))
+          (should (<= (* 10 (string-width line)) width))
+          (when (= width 1200)
+            (should (string-search "long-hostname.example.test" line))))))))
+
+(ert-deftest lispm-desktop-visual-genera-floating-window-edges ()
+  "Keep the desktop footer below floating windows only on the Listener."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((lispm-desktop-look 'genera)
+            (lispm-desktop-buffer-name (buffer-name)))
+        (setq-local lispm-desktop-genera--welcome-cursor-xy '(110 . 200))
+        (dolist (width '(480 640 800 1200))
+          (cl-letf (((symbol-function 'window-pixel-edges) (lambda (&rest _) (list 0 10 width 620)))
+                    ((symbol-function 'window-inside-pixel-edges) (lambda (&rest _) (list 0 10 width 600)))
+                    ((symbol-function 'window-bottom-divider-width) (lambda (_) 0))
+                    ((symbol-function 'display-images-p) (lambda (&rest _) t)))
+            (should (<= (nth 3 (lispm-desktop-apps-desktop-edges (selected-frame))) (- 600 37)))
+            (let ((lispm-desktop-look 'platinum))
+              (should (= (nth 3 (lispm-desktop-apps-desktop-edges (selected-frame))) 620)))))))))
+
+(provide 'lispm-desktop-visual-genera-test)
+;;; lispm-desktop-visual-genera-test.el ends here

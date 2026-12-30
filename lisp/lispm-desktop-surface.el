@@ -487,7 +487,7 @@ its content needs (its view box, namespaces, rendering) and the content."
                   (text (if selected (lispm-desktop--darken text) text))
                   (start (string-match "<svg\\b[^>]*>" text))
                   (root (match-string 0 text))
-                  (end (string-match "</svg>[[:space:]]*\\'" text))
+                  (end (string-match "</svg>[ \t\r\n]*\\'" text))
                   (box (if (string-match "viewBox=\"\\([^\"]*\\)\"" root)
                            (match-string 1 root)
                          (format "0 0 %s %s"
@@ -755,15 +755,46 @@ icons (as on Symbolics Open Genera).
 Configured by `:icon-side' in `lispm-ui-look-define' (by default `:right')."
   (lispm-desktop-look-property :icon-side :right))
 
-(defun lispm-desktop--column-place (index bottom &optional rows)
+(defun lispm-desktop--label-text (item)
+  "Return the translated name of ITEM in its measuring face."
+  (propertize (lispm-desktop--item-label (cdr item)) 'face 'lispm-ui-list))
+
+(defun lispm-desktop--column-pitch (width height items)
+  "Space ITEMS by their translated names within WIDTH by HEIGHT.
+Keep saved anchors and expand only if all columns will fit."
+  (let* ((columns (ceiling (length items) (lispm-desktop--rows height)))
+         (room (- width (* 2 lispm-desktop-margin) lispm-desktop-column)))
+    (if (<= columns 1)
+        lispm-desktop-column
+      (max lispm-desktop-column
+           (min (/ room (1- columns))
+                ;; Eight pixels of label padding and four between names.
+                (+ 12 (cl-loop for item in items maximize
+                               (string-pixel-width (lispm-desktop--label-text item)))))))))
+
+(defun lispm-desktop--label-space (x y layout width height)
+  "Return horizontal limits for the label at X Y in LAYOUT.
+Split space with neighbours on overlapping rows, including icons
+placed by hand before a language change.  WIDTH bounds the desktop
+and HEIGHT is the full height of a cell."
+  (let ((left 2) (right (- width 2)))
+    (pcase-dolist (`(,_ ,other-x ,other-y) layout)
+      (when (< (abs (- other-y y)) height)
+        (let ((mid (/ (+ x other-x lispm-desktop-column) 2)))
+          (cond ((< x other-x) (setq right (min right (- mid 2))))
+                ((> x other-x) (setq left (max left (+ mid 2))))))))
+    (cons left right)))
+
+(defun lispm-desktop--column-place (index bottom &optional rows pitch)
   "Return the place of the INDEXth cell of the column, counted up from the
 bottom corner when BOTTOM, else down from the top.  Past ROWS cells, as
 many as the desktop's height holds, see `lispm-desktop--rows', the cells
-go on in the next column inward from `lispm-desktop-icon-side'."
+go on in the next column inward from `lispm-desktop-icon-side'.
+PITCH is the distance in pixels between columns."
   (pcase-let ((`(,_ . ,cell-height) (lispm-desktop--cell-size))
               (rows (or rows most-positive-fixnum)))
     (list (lispm-desktop-icon-side)
-          (+ lispm-desktop-margin (* (/ index rows) lispm-desktop-column))
+          (+ lispm-desktop-margin (* (/ index rows) (or pitch lispm-desktop-column)))
           (if bottom :bottom :top)
           (+ lispm-desktop-margin (* (% index rows) (+ cell-height lispm-desktop-gap))))))
 
@@ -777,43 +808,76 @@ one above or below it."
                        (>= (abs (- y (cdr xy))) (+ cell-height (or gap 0)))))
                  taken)))
 
-(defun lispm-desktop--layout (width height)
-  "Return where each icon stands on a desktop WIDTH by HEIGHT:
-\((ITEM X Y) ...), X and Y its cell's top left corner.  An icon put
-somewhere stands there, see `lispm-desktop-icon-places'; the others take the
-first cells of the column no icon covers or crowds, those of the bottom
-corner first, so that a column running down to them goes on to the
-left rather than closer to them than the column's own gap.
-When `lispm-desktop-icon-side' is nil (as on Open Genera), return nil."
+(defun lispm-desktop--fill-grid (width height items pitch)
+  "Arrange ITEMS at PITCH on a desktop WIDTH by HEIGHT, or nil if full."
+  (let* ((rows (lispm-desktop--rows height))
+         (room (- width (* 2 lispm-desktop-margin) lispm-desktop-column))
+         (limit (* rows (max 1 (1+ (/ room pitch)))))
+         (indices (list 0 0))
+         (top (seq-remove (lambda (item) (plist-get (cdr item) :bottom)) items))
+         (bottom (reverse (seq-filter (lambda (item) (plist-get (cdr item) :bottom)) items)))
+         (taken nil) (placed nil) (spots nil))
+    ;; A resize may push one saved position onto another.
+    (dolist (item items)
+      (when-let* ((place (alist-get (car item) lispm-desktop-icon-places))
+                  (xy (lispm-desktop--place-xy place width height))
+                  ((lispm-desktop--cell-free-p xy taken)))
+        (push (list (car xy) (cdr xy)) taken)
+        (push (cons item (car taken)) placed)))
+    ;; Fill the bottom corner first.  Stop at the real last column:
+    ;; clamping later columns to the edge can cover a previous icon.
+    (catch 'full
+      (dolist (item (append bottom top))
+        (unless (assq item placed)
+          (let* ((bottom (plist-get (cdr item) :bottom))
+                 (slot (if bottom 1 0))
+                 (xy nil))
+            (while (not xy)
+              (when (>= (nth slot indices) limit) (throw 'full nil))
+              (let* ((place (lispm-desktop--column-place (nth slot indices) bottom rows pitch))
+                     (cell (lispm-desktop--place-xy place width height)))
+                (cl-incf (nth slot indices))
+                (when (lispm-desktop--cell-free-p cell taken lispm-desktop-gap)
+                  (setq xy cell))))
+            (push (list (car xy) (cdr xy)) taken)
+            (push (cons item (car taken)) spots))))
+      (append (nreverse placed) (seq-keep (lambda (item) (assq item spots)) items)))))
+
+(defun lispm-desktop--grid (width height)
+  "Return the actual column spacing and layout for WIDTH by HEIGHT.
+If the translated names and saved positions cannot all fit, narrow
+the columns.  Never rewrite saved positions for a temporary resize."
   (when (lispm-desktop-icon-side)
     (let* ((items (lispm-desktop--items))
-           (placed (seq-keep (lambda (item)
-                               (when-let* ((place (alist-get (car item) lispm-desktop-icon-places)))
-                                 (let ((xy (lispm-desktop--place-xy place width height)))
-                                   (list item (car xy) (cdr xy)))))
-                             items))
-           (taken (mapcar #'cdr placed))
-           (rows (lispm-desktop--rows height))
-           (indices (list 0 0))
-           (top (seq-remove (lambda (item) (plist-get (cdr item) :bottom)) items))
-           ;; The bottom corner fills from the last icon up.
-           (bottom (reverse (seq-filter (lambda (item) (plist-get (cdr item) :bottom)) items)))
-           (spots nil))
-      (cl-flet ((free-p (xy) (lispm-desktop--cell-free-p xy taken lispm-desktop-gap)))
-        (dolist (item (append bottom top))
-          (unless (assq item placed)
-            (let* ((at-bottom (plist-get (cdr item) :bottom))
-                   (slot (if at-bottom 1 0))
-                   (xy nil))
-              (while (progn
-                       (setq xy (lispm-desktop--place-xy
-                                 (lispm-desktop--column-place (nth slot indices) at-bottom rows)
-                                 width height))
-                       (cl-incf (nth slot indices))
-                       (and (not (free-p xy)) (< (nth slot indices) 64))))
-              (push (list (car xy) (cdr xy)) taken)
-              (push (list item (car xy) (cdr xy)) spots))))
-        (append placed (seq-keep (lambda (item) (assq item spots)) (append top bottom)))))))
+           (pitch (lispm-desktop--column-pitch width height items))
+           (layout (lispm-desktop--fill-grid width height items pitch)))
+      (when (and (not layout) (> pitch lispm-desktop-column))
+        (setq pitch lispm-desktop-column
+              layout (lispm-desktop--fill-grid width height items pitch)))
+      (unless layout
+        ;; Saved anchors can fragment a very small desktop.  Distribute
+        ;; columns over the available space for this render only.
+        (let* ((cell (cdr (lispm-desktop--cell-size)))
+               (rows (max 1 (/ height cell)))
+               (columns (ceiling (length items) rows))
+               (step (min (+ cell lispm-desktop-gap) (/ height rows)))
+               (top (min lispm-desktop-margin (max 0 (/ (- height cell (* step (1- rows))) 2))))
+               (room (- width lispm-desktop-column))
+               (margin (min lispm-desktop-margin (max 0 (/ (- width (* columns pitch)) 2)))))
+          (setq pitch (max 1 (min pitch (/ (- room margin margin) (max 1 (1- columns)))))
+                layout (cl-loop for item in items for index from 0
+                                for offset = (+ margin (* pitch (/ index rows)))
+                                for place = (list (lispm-desktop-icon-side) offset
+                                                  :top (+ top (* step (% index rows))))
+                                for xy = (lispm-desktop--place-xy place width height)
+                                collect (list item (car xy) (cdr xy))))))
+      (cons pitch layout))))
+
+(defun lispm-desktop--layout (width height)
+  "Return the list of (ITEM X Y) cells on a desktop WIDTH by HEIGHT.
+X and Y are the cell's top left corner.  With no desktop icons, as
+on Open Genera, return nil."
+  (cdr (lispm-desktop--grid width height)))
 
 (defun lispm-desktop--label-center (spec x)
   "Return where the name of the icon SPEC, its cell's left at X, is
@@ -894,23 +958,26 @@ over it, by default `lispm-desktop-picture'.  Icons stand where
 `lispm-desktop--coach-mark', the desktop's top left at ORIGIN, by
 default 0, 0."
   (pcase-let* ((`(,family ,size ,ascent) (lispm-desktop--font))
+               (layout (lispm-desktop--layout width height))
+               (cell-height (+ lispm-desktop-icon-size 4 size 4))
                (parts nil))
     (setq lispm-desktop--hits nil)
-    (pcase-dolist (`((,key . ,spec) ,x ,y) (lispm-desktop--layout width height))
-      (let* ((label (lispm-desktop--item-label spec))
-             (label-width (+ 8 (string-pixel-width
-                                (propertize label 'face 'lispm-ui-list))))
-             (center (+ x (/ lispm-desktop-column 2)))
-             ;; A name wider than its column, as in a longer language,
-             ;; is kept whole on the desktop.
-             (label-center (max (+ 2 (/ label-width 2))
-                                (min (- width 2 (/ label-width 2)) center)))
-             (spec (plist-put (plist-put (copy-sequence spec) :label label) :label-center label-center)))
+    (pcase-dolist (`(,item ,x ,y) layout)
+      (pcase-let* ((`(,key . ,spec) item)
+                   (`(,left . ,right) (lispm-desktop--label-space x y layout width cell-height))
+                   (label (lispm-desktop-platinum-fit
+                           (lispm-desktop--label-text item) (max 0 (- right left 8))))
+                   (label-width (+ 8 (string-pixel-width label)))
+                   (center (+ x (/ lispm-desktop-column 2)))
+                   (label-center (max (+ left (/ label-width 2))
+                                      (min (- right (ceiling label-width 2)) center)))
+                   (spec (plist-put (plist-put (copy-sequence spec) :label label)
+                                    :label-center label-center)))
         (push (list key
                     (min (- center (/ lispm-desktop-icon-size 2)) (- label-center (/ label-width 2)))
                     y
-                    (max (+ center (/ lispm-desktop-icon-size 2)) (+ label-center (/ label-width 2)))
-                    (+ y lispm-desktop-icon-size 4 size 4))
+                    (max (+ center (/ lispm-desktop-icon-size 2)) (+ label-center (ceiling label-width 2)))
+                    (+ y cell-height))
               lispm-desktop--hits)
         (push (lispm-desktop--draw-icon spec x y (eq key lispm-desktop--selected)
                                         label-width family size ascent)
@@ -1256,28 +1323,36 @@ askew in full screen."
     (cdr (seq-find (lambda (entry) (eq (car (car entry)) key))
                    (lispm-desktop--layout width height)))))
 
-(defun lispm-desktop--snap (x y width height taken)
+(defun lispm-desktop--snap (x y width height taken &optional stride here)
   "Return the place on the grid nearest a cell dropped at X, Y of a desktop
 WIDTH by HEIGHT, among those no cell at TAKEN, a list of (X Y), covers.
-The grid is the column's: cells a column wide and a row apart, counted
+HERE, the original (X Y), remains a candidate after a language change.
+STRIDE is the horizontal spacing of the grid.  Its cells are counted
 from the edges nearest the drop, as the column counts from the right edge
 and the Trash from the bottom, so a dropped icon lines up with them."
   (pcase-let* ((`(,cell-width . ,cell-height) (lispm-desktop--cell-size))
                (pitch (+ cell-height lispm-desktop-gap))
                (horizontal (if (> (+ x (/ cell-width 2)) (/ width 2)) :right :left))
                (vertical (if (> (+ y (/ cell-height 2)) (/ height 2)) :bottom :top))
-               (columns (max 1 (/ (- width (* 2 lispm-desktop-margin)) cell-width)))
+               (stride (or stride cell-width))
+               (room (- width (* 2 lispm-desktop-margin) cell-width))
+               (columns (max 1 (1+ (/ room stride))))
                (rows (lispm-desktop--rows height))
                (cells nil))
     (dotimes (column columns)
       (dotimes (row rows)
-        (let* ((place (list horizontal (+ lispm-desktop-margin (* column cell-width))
+        (let* ((place (list horizontal (+ lispm-desktop-margin (* column stride))
                             vertical (+ lispm-desktop-margin (* row pitch))))
                (xy (lispm-desktop--place-xy place width height)))
           (push (list (+ (expt (- (car xy) x) 2) (expt (- (cdr xy) y) 2)) place xy) cells))))
     (setq cells (sort cells (lambda (a b) (< (car a) (car b)))))
-    (nth 1 (or (seq-find (lambda (cell) (lispm-desktop--cell-free-p (nth 2 cell) taken)) cells)
-               (car cells)))))
+    (let ((nearest (seq-find (lambda (cell) (lispm-desktop--cell-free-p (nth 2 cell) taken))
+                             cells)))
+      (if (and here (or (null nearest)
+                        (<= (+ (expt (- (car here) x) 2) (expt (- (cadr here) y) 2))
+                            (car nearest))))
+          (lispm-desktop--xy-place (car here) (cadr here) width height)
+        (nth 1 nearest)))))
 
 (defun lispm-desktop--drop (key x y window)
   "Leave icon KEY dropped with its cell's top left at X, Y of the desktop in
@@ -1286,10 +1361,11 @@ Every other icon is kept where it stands now, so that only KEY moves,
 and the places are saved for the next start."
   (let* ((width (window-body-width window t))
          (height (1- (window-body-height window t)))
-         (layout (lispm-desktop--layout width height))
+         (grid (lispm-desktop--grid width height))
+         (layout (cdr grid))
          (others (seq-remove (lambda (entry) (eq (car (car entry)) key)) layout))
          (here (cdr (seq-find (lambda (entry) (eq (car (car entry)) key)) layout)))
-         (place (lispm-desktop--snap x y width height (mapcar #'cdr others)))
+         (place (lispm-desktop--snap x y width height (mapcar #'cdr others) (car grid) here))
          (places (mapcar (pcase-lambda (`((,item . ,_) ,item-x ,item-y))
                            (cons item
                                  (if (eq item key)
@@ -1297,8 +1373,9 @@ and the places are saved for the next start."
                                    (lispm-desktop--xy-place item-x item-y width height))))
                          layout)))
     ;; Dropped back on its own cell, nothing moved: nothing is saved.
-    (unless (equal (lispm-desktop--place-xy place width height)
-                   (cons (car here) (cadr here)))
+    (when (and here place
+               (not (equal (lispm-desktop--place-xy place width height)
+                           (cons (car here) (cadr here)))))
       (customize-save-variable 'lispm-desktop-icon-places places))))
 
 (defun lispm-desktop--move-selected (columns rows)
@@ -1311,12 +1388,14 @@ would land back on the icon's own cell."
                   (user-error (lispm-desktop-tr "No icon is selected"))))
          (window (or (get-buffer-window buffer) (user-error (lispm-desktop-tr "The desktop is not shown"))))
          (here (lispm-desktop--cell-at key window)))
-    (pcase-let ((`(,cell-width . ,cell-height) (lispm-desktop--cell-size)))
+    (pcase-let ((`(,_ . ,cell-height) (lispm-desktop--cell-size)))
       (let ((pitch (+ cell-height lispm-desktop-gap))
+            (stride (car (lispm-desktop--grid
+                          (window-body-width window t) (1- (window-body-height window t)))))
             (step 1))
         (while (and (<= step 8) (equal (lispm-desktop--cell-at key window) here))
           (lispm-desktop--drop key
-                               (+ (car here) (* step columns cell-width))
+                               (+ (car here) (* step columns stride))
                                (+ (cadr here) (* step rows pitch))
                                window)
           (setq step (1+ step)))))

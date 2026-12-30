@@ -819,13 +819,14 @@ button is text, the icon a character in it."
                     (palette lispm-ui-current-palette)
                     (pad 3)
                     (svg (svg-create (+ w (* 2 pad)) (+ h (* 2 pad)))))
-         (when focused
-           (lispm-ui-svg-focus-ring svg pad pad w h 1 palette))
          (lispm-ui-svg-embed
           svg (lispm-ui-draw-bevel-button palette w h :state state) pad pad w h)
          (lispm-ui-svg-emacs-image
           svg (create-image (lispm-ui-icon-file icon))
           (+ pad (/ (- w 32) 2)) (+ pad (/ (- h 32) 2)) 32 32)
+         ;; PC and Genera draw the ring inside the opaque bevel.
+         (when focused
+           (lispm-ui-svg-focus-ring svg pad pad w h 1 palette))
          svg)))))
 
 (provide 'lispm-desktop-platinum-controls)

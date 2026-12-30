@@ -48,6 +48,7 @@
        (frame "#555555")
        (gray "#777777")
        (muted "#999999")
+       (secondary "#555555")
        ;; Highlight colours.
        (purple "#CECEFF")
        (yellow "#FFFF9C")
@@ -75,8 +76,8 @@
    `(secondary-selection ((t :background ,yellow :extend t)))
    `(highlight ((t :background ,purple)))
    `(hl-line ((t :background "#F4F4FA" :extend t)))
-   `(shadow ((t :foreground ,gray)))
-   `(line-number ((t :foreground ,muted :background ,white)))
+   `(shadow ((t :foreground ,secondary)))
+   `(line-number ((t :foreground ,secondary :background ,white)))
    `(line-number-current-line ((t :foreground ,black :background ,white)))
    `(minibuffer-prompt ((t :foreground ,black :weight bold)))
    `(link ((t :foreground ,sapphire :underline t)))
@@ -111,7 +112,7 @@
    `(font-lock-warning-face ((t :foreground ,poppy :weight bold)))
    ;; Chrome: lispm-desktop derives the rest from `lispm-desktop-platinum-colors'.
    `(mode-line ((t :background ,platinum :foreground ,black)))
-   `(mode-line-inactive ((t :background ,platinum :foreground ,muted)))
+   `(mode-line-inactive ((t :background ,platinum :foreground ,secondary)))
    `(header-line ((t :background ,platinum-light :foreground ,black)))
    `(tab-bar ((t :background ,platinum :foreground ,black)))
    `(tab-line ((t :background ,platinum :foreground ,black)))
@@ -180,7 +181,7 @@
    'platinum
    `(lispm-desktop-platinum-colors '(:chrome ,platinum :header ,platinum-light
                                      :light ,white :shade ,shadow :frame ,frame
-                                     :muted ,muted :accent ,lavender :outline ,black
+                                     :dim ,secondary :muted ,muted :accent ,lavender :outline ,black
                                      ;; Lavender, the variation colour, as a ramp:
                                      ;; menus highlighted, scroll thumbs, the focus.
                                      :highlight "#333399" :highlight-dark "#000088"

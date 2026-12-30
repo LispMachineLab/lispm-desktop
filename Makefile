@@ -51,6 +51,10 @@ test:
 	  -l test/lispm-desktop-bundles-test.el \
 	  -l test/lispm-desktop-split-compat-test.el \
 	  -l test/lispm-desktop-welcome-test.el \
+	  -l test/lispm-desktop-visual-controls-test.el \
+	  -l test/lispm-desktop-visual-genera-test.el \
+	  -l test/lispm-desktop-visual-sidebar-test.el \
+	  -l test/lispm-desktop-visual-surface-test.el \
 	  -l test/lispm-desktop-pointer-interaction-test.el \
 	  -l test/lispm-desktop-sidebar-interaction-test.el \
 	  -l test/lispm-desktop-early-test.el \

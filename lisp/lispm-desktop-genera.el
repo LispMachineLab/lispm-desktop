@@ -51,6 +51,7 @@
 (require 'subr-x)
 (require 'svg)
 (require 'lispm-ui-base)
+(require 'lispm-ui-text)
 (require 'lispm-ui-look-genera)
 (require 'lispm-desktop-look)
 (require 'lispm-desktop-platinum)
@@ -58,6 +59,7 @@
 (require 'lispm-desktop-apps)
 (require 'lispm-desktop-surface)
 (require 'lispm-desktop-i18n)
+(require 'lispm-desktop-welcome)
 
 (defconst lispm-desktop-genera-button-width 18
   "Width in pixels of a Genera pane label bar's 1-bit control boxes.")
@@ -79,10 +81,17 @@
   '((:eval (lispm-desktop-genera-who-line)))
   "LispM's Who-Line on the root screen in the `genera' look.")
 
+(defconst lispm-desktop-genera--doc-height 36
+  "Pixel height of the two-line Mouse Documentation Line.")
+
+(defconst lispm-desktop-genera--footer-height (+ lispm-desktop-genera--doc-height 28)
+  "Pixels reserved for the pane label, scroll bar and documentation.")
+
 (lispm-ui-look-extend
  'genera
  :description (lispm-desktop-tr-noop "Symbolics Genera's monochrome Dynamic Windows: inverse-video labels, Who-Line and Command Menus")
  :theme 'genera
+ :icons '("genera")
  :menu-bar nil
  :control-strip nil
  :icon-side nil
@@ -90,6 +99,7 @@
  :title-double-click 'zoom
  :placards #'lispm-desktop-genera-placards
  :mode-line lispm-desktop-genera-who-line-format
+ :desktop-footer #'lispm-desktop-genera--desktop-footer
  :background-menu #'lispm-desktop-genera-system-menu
  :background-double-click #'lispm-desktop-genera-mouse-system-menu
  :background-open #'lispm-desktop-genera-listener-ret)
@@ -385,14 +395,11 @@ the Pane Command Menu (`Bury', `Kill', `Move', `Reshape', `Expand',
   "Return a Genera Dynamic Windows pane header WIDTH pixels wide reading TITLE:
 a pure paper-white label bar with bold-italic black text and a 1px bottom
 rule, without PC or Mac button boxes."
-  (pcase-let* ((label (concat title (when modified " *") (when status (concat "  " status))))
-               (face (if active 'lispm-ui-title 'lispm-ui-title-inactive))
-               (layout (lispm-ui-title-layout
-                        width (lispm-ui-text-width label face) controls margins))
+  (pcase-let* ((face (if active 'lispm-ui-title 'lispm-ui-title-inactive))
+               (layout (lispm-ui-title-layout width width controls margins))
                (label-x (plist-get layout :label-x))
-               (label (let ((label (copy-sequence label)))
-                        (add-face-text-property 0 (length label) face t label)
-                        (lispm-desktop-platinum-fit label (plist-get layout :title))))
+               (label (lispm-desktop-platinum-title-label
+                       title (and modified " *") status (plist-get layout :title) face))
                (palette lispm-ui-current-palette))
     (propertize " " 'display
                 (lispm-ui-look-image
@@ -403,7 +410,9 @@ rule, without PC or Mac button boxes."
                    (lispm-desktop-genera-draw-caption
                     palette width active label label-x)))
                 'keymap lispm-desktop-genera-title-map
-                'help-echo "Mouse-L: Drag to Move;  Mouse-R: Window Operations (Bury, Kill, Reshape, Expand, Select, Create)")))
+                'help-echo (lispm-desktop-platinum-status-help
+                            "Mouse-L: Drag to Move;  Mouse-R: Window Operations (Bury, Kill, Reshape, Expand, Select, Create)"
+                            status))))
 
 ;;;; 1-bit Dynamic Windows double-rule pane frames and grow box
 
@@ -1044,24 +1053,52 @@ Also populates buffer-local `lispm-desktop-genera--welcome-hits'."
      (format "<rect x=\"8.5\" y=\"8.5\" width=\"%d\" height=\"%d\" rx=\"4\" fill=\"none\" stroke=\"%s\" stroke-width=\"1\" stroke-opacity=\"0.35\"/>"
              (max 0 (- width 17)) (max 0 (- height 17)) dim))))
 
-(defun lispm-desktop-genera--welcome-herald-svg (cx logo-y size top-y fg)
-  "Center a SIZE pixel logo at CX, LOGO-Y and a title at TOP-Y in FG."
+(defun lispm-desktop-genera--welcome-herald-svg (cx logo-y size top-y fg pane-label)
+  "Center the title at CX, TOP-Y in FG and an optional SIZE logo at LOGO-Y.
+Omit the subtitle when the screen already carries a PANE-LABEL."
   (concat
-   (lispm-desktop-genera--lambda-svg cx logo-y size)
+   (when logo-y (lispm-desktop-genera--lambda-svg cx logo-y size))
    (format "<text x=\"%d\" y=\"%d\" text-anchor=\"middle\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"20\" font-weight=\"bold\" font-style=\"italic\" fill=\"%s\">LispM Desktop™</text>"
            cx top-y fg)
-   (format "<text x=\"%d\" y=\"%d\" text-anchor=\"middle\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"13\" fill=\"%s\">Dynamic Lisp Listener 1</text>"
-           cx (+ top-y 23) fg)))
+   (unless pane-label
+     (format "<text x=\"%d\" y=\"%d\" text-anchor=\"middle\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"13\" fill=\"%s\">Dynamic Lisp Listener 1</text>"
+             cx (+ top-y 23) fg))))
+
+(defun lispm-desktop-genera--desktop-footer (window)
+  "Return the height reserved below floating apps on desktop WINDOW.
+The canvas ends one pixel above the Who-Line.  A wallpaper has no canvas
+prompt or documentation, but still has a Who-Line."
+  (let ((buffer (window-buffer window)))
+    (when (eq buffer (get-buffer lispm-desktop-buffer-name))
+      (if (buffer-local-value 'lispm-desktop-genera--welcome-cursor-xy buffer)
+          (1+ lispm-desktop-genera--footer-height)
+        0))))
+
+(defun lispm-desktop-genera--doc-hints (columns &rest hints)
+  "Fit complete HINTS in COLUMNS, keeping the most important first."
+  (let ((line ""))
+    (dolist (hint hints)
+      (let ((next (if (string-empty-p line) hint (concat line "   " hint))))
+        (when (<= (string-width next) columns)
+          (setq line next))))
+    line))
 
 (defun lispm-desktop-genera--welcome-doc-line-svg (width doc-y doc-h bg fg)
   "Render the bottom 2-line inverse-video Mouse Documentation Line."
-  (concat
-   (format "<rect x=\"0\" y=\"%d\" width=\"%d\" height=\"%d\" fill=\"%s\"/>"
-           doc-y width doc-h fg)
-   (format "<text x=\"10\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"11\" font-weight=\"bold\" fill=\"%s\">Mouse-L: Command Processor;  Mouse-R: LispM System Menu (Select / Create / Bury / Kill);  [Bury] / [Kill]: Close Pane.</text>"
-           (+ doc-y 14) bg)
-   (format "<text x=\"10\" y=\"%d\" font-family=\"Menlo, Monaco, monospace\" font-size=\"11\" font-weight=\"bold\" fill=\"%s\">Press Return to run a command, C-c T for Focus Mode, or C-c ? for the LispM Guide.</text>"
-           (+ doc-y 30) bg)))
+  (let* ((columns (/ (max 0 (- width 20)) 8))
+         (mouse (lispm-desktop-genera--doc-hints
+                 columns (concat "Mouse-R: " (lispm-desktop-tr "LispM System Menu"))
+                 (concat "Mouse-L: " (lispm-desktop-tr "Command Processor"))))
+         (keys (lispm-desktop-genera--doc-hints
+                columns (concat "RET " (lispm-desktop-tr "Run command"))
+                (concat "C-c T " (lispm-desktop-tr "Focus Mode"))
+                (concat "C-c ? " (lispm-desktop-tr "LispM Guide"))))
+         (row "<text x=\"10\" y=\"%d\" xml:space=\"preserve\" font-family=\"Menlo, Monaco, monospace\" font-size=\"11\" font-weight=\"bold\" fill=\"%s\">%s</text>"))
+    (concat
+     (format "<rect x=\"0\" y=\"%d\" width=\"%d\" height=\"%d\" fill=\"%s\"/>"
+             doc-y width doc-h fg)
+     (format row (+ doc-y 14) bg (lispm-desktop-genera--xml-escape mouse))
+     (format row (+ doc-y 30) bg (lispm-desktop-genera--xml-escape keys)))))
 
 (defun lispm-desktop-genera--display-output (raw)
   "Replace the initial RAW status with a localized hint."
@@ -1090,21 +1127,28 @@ elements including the bottom 2-line Mouse Documentation Line."
                (genera-chrome (or (not standalone)
                                   (plist-get lispm-ui-current-palette :genera)))
                (cx (/ width 2))
-               (doc-h (if standalone 0 36))
+               (doc-h (if standalone 0 lispm-desktop-genera--doc-height))
                (doc-y (max 0 (- height doc-h)))
                (pane-b (max 20 (- doc-y (if genera-chrome 4 12))))
                (bar-y (max 20 (- pane-b 18)))
                (label-y (max 20 (- pane-b 11)))
                (col-w (min 560 (max 1 (- width (if genera-chrome 68 36)))))
                (col-x (- cx (/ col-w 2)))
-               (max-y (if standalone (- height 18) (- bar-y 40)))
+               ;; Budget the native row before wrapping the result.  Otherwise
+               ;; a new line can change the prompt back into a tiny SVG.
+               (max-y (if standalone (- height 18)
+                        (- height lispm-desktop-genera--footer-height
+                           (max 20 (frame-char-height)))))
                (logo-size (cond ((> pane-b 620) 42)
                                 ((> pane-b 420) 34)
                                 (t 28)))
-               (logo-y (if standalone 18 (max 16 (/ max-y 6))))
-               (top-y (+ logo-y logo-size 26))
-               (compact (or (< col-w 300) (< max-y 210)))
-               (cur-y (if compact 24 (+ top-y (if standalone 46 72))))
+               (compact (and standalone (or (< col-w 300) (< max-y 210))))
+               ;; On the root screen the Listener owns the first third.
+               ;; The title and logo use the remaining space above it.
+               (output-y (min (/ (+ max-y 80) 3) (+ 132 (/ max-y 6))))
+               (top-y (if standalone (+ 18 logo-size 26) (- output-y 34)))
+               (logo-y (- top-y logo-size 26))
+               (cur-y (cond (compact 24) (standalone (+ top-y 46)) (t output-y)))
                (buttons-svg nil)
                (prompt-svg nil))
     (setq lispm-desktop-genera--welcome-hits nil
@@ -1131,9 +1175,9 @@ elements including the bottom 2-line Mouse Documentation Line."
             (lispm-desktop-genera--welcome-chrome-svg
              width height doc-y pane-b bar-y label-y genera-chrome bg fg dim)
             ;; LispM rainbow lambda logo and workstation herald.
-            (unless compact
+            (when (and (not compact) (>= col-w 200) (>= top-y 36))
               (lispm-desktop-genera--welcome-herald-svg
-               cx logo-y logo-size top-y fg))
+               cx (and (>= logo-y 16) logo-y) logo-size top-y fg genera-chrome))
             buttons-svg prompt-svg
             ;; Bottom 2-line inverse-video black Mouse Documentation Line (root Genera screen).
             (unless standalone
@@ -1207,6 +1251,7 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
     (add-face-text-property 0 (length caption) (if (eq key focused) active normal) t caption)
     (propertize caption
                 'mouse-face active 'pointer 'hand
+                'lispm-ui-label label
                 'lispm-desktop-welcome-action key
                 'help-echo (if shortcut (format "%s (%s)" label shortcut) label))))
 
@@ -1235,8 +1280,9 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
                 (propertize " " 'display (create-image file 'png nil :width size :height size
                                                        :scale 1 :ascent 100)))))))
 
-(defun lispm-desktop-genera--welcome-input (width &optional content-width)
-  "Fit command and IME composition to CONTENT-WIDTH centered in WIDTH."
+(defun lispm-desktop-genera--welcome-input (width &optional content-width inactive)
+  "Fit command and IME composition to CONTENT-WIDTH centered in WIDTH.
+Keep a stable edit anchor but hide the block cursor when INACTIVE."
   (pcase-let* ((`(,bg ,fg . ,_) (lispm-desktop-genera--welcome-colors))
                (cols (max 1 (min (or content-width 62) (- width 4))))
                (left (max 0 (/ (- width cols) 2)))
@@ -1253,7 +1299,7 @@ Uses 8x16 when LARGE is non-nil, else 4x8."
                            (t (concat "…" (truncate-string-to-width
                                            text size (1+ (- size room)))))))
                (line (concat prefix tail
-                             (propertize "█" 'lispm-desktop-welcome-cursor t))))
+                             (propertize (if inactive " " "█") 'lispm-desktop-welcome-cursor t))))
     (add-face-text-property 0 (length line)
                             `(:foreground ,fg :background ,bg :weight bold) t line)
     (concat (make-string left ?\s)
@@ -1286,10 +1332,16 @@ LOGO, when supplied, replaces the text logo on graphical displays."
                          (let ((line (truncate-string-to-width str cols)))
                            (concat (make-string (max 0 (/ (- width (string-width line)) 2)) ?\s)
                                    (if face (propertize line 'face face) line)))))
-               (buttons
-                (mapcar center (lispm-desktop-genera--welcome-button-rows
-                                (lispm-desktop-genera-welcome-actions)
-                                cols height focused (list bg fg dim chrome))))
+               (actions (lispm-desktop-genera-welcome-actions))
+               (images (lispm-desktop-welcome-image-rows actions width height focused))
+               (buttons (or images
+                            (mapcar center (lispm-desktop-genera--welcome-button-rows
+                                            actions cols height focused (list bg fg dim chrome)))))
+               (height (if images
+                           (- height (max 0 (- (ceiling (* (length images) (+ 6 lispm-ui-button-height))
+                                                       (frame-char-height))
+                                              (length images))))
+                         height))
                (space (- height (length buttons)))
                (header (when (>= space 6)
                          (list (concat
@@ -1311,10 +1363,11 @@ LOGO, when supplied, replaces the text logo on graphical displays."
                (room (- height (length before) (length after) 2 extra))
                (out (lispm-desktop-genera--welcome-output cols (max 1 (min 8 room))))
                (left (make-string (max 0 (/ (- width cols) 2)) ?\s))
-               (rows (append before (list (lispm-desktop-genera--welcome-input width))
+               (rows (append before
                              (mapcar (lambda (s)
                                        (concat left (propertize s 'face body)))
                                      out)
+                             (list (lispm-desktop-genera--welcome-input width nil focused))
                              after)))
     (setq lispm-desktop-genera--welcome-hits nil
           lispm-desktop-genera--welcome-cursor-xy nil)
@@ -1795,7 +1848,8 @@ positions the IME candidate window directly under `Command: █'."
           (guard (and native (integerp width) (integerp height)
                       (integerp cy) (> cy 0) (>= width 160)
                       ;; Preserve the bottom label, scroll bar and documentation.
-                      (<= (+ cy (max 20 (frame-char-height))) (- height 64)))))
+                      (<= (+ cy (max 20 (frame-char-height)))
+                          (- height lispm-desktop-genera--footer-height)))))
      (lispm-desktop-genera--insert-listener-row image width height cy))
     ((and `(,cx . ,cy)
           (guard (and (integerp width) (integerp height)
@@ -2140,26 +2194,27 @@ of a window's bottom edge."
 
 (defun lispm-desktop-genera-who-line ()
   "Return LispM's bottom Who-Line in the `genera' look."
-  (let* ((user (or (and (fboundp 'user-login-name) (user-login-name)) "USER"))
-         (host (or (and (fboundp 'system-name) (system-name)) "LISPM-HOST"))
+  (let* ((width (window-body-width nil t))
          (state (if (and lispm-desktop-genera--listener-ai-active
                          (fboundp 'lispm-system-agent)
                          (fboundp 'lispm-agent-working-p)
                          (ignore-errors (lispm-agent-working-p (lispm-system-agent))))
-                    "Agent Run "
-                  "User Input"))
-         (left (format " [%s]          %s:        %s              [Select]"
-                       (format-time-string "%a %e %b %H:%M:%S") user state))
-         (right (format "%s is ready (LispM Desktop)  " host)))
+                    (lispm-desktop-tr "Agent Run")
+                  (lispm-desktop-tr "User Input")))
+         (core (concat " [Select]   " state))
+         (short (concat core "    LispM Desktop"))
+         (dated (concat short "    " (format-time-string "%a %e %b %H:%M:%S")))
+         (full (format "%s    %s@%s" dated (user-login-name) (system-name)))
+         (line (seq-find
+                (lambda (text)
+                  (<= (lispm-ui-text-width (concat text " ") 'lispm-desktop-genera-who-line)
+                      width))
+                (list full dated short) core)))
     (propertize
-     (concat left
-             (propertize " " 'display
-                         `(space :align-to (- right ,(1+ (length right)))))
-             right
-             (propertize " " 'display '(space :align-to right)))
+     (concat line (propertize " " 'display '(space :align-to right)))
      'face 'lispm-desktop-genera-who-line
      'keymap lispm-desktop-genera-who-line-map
-     'help-echo "Click for LispM System Menu (Select Activity)")))
+     'help-echo (lispm-desktop-tr "LispM System Menu"))))
 
 (defun lispm-desktop-genera-sync-who-line ()
   "Sync the root screen's `mode-line-format' with `lispm-desktop-mode-line-format'."
