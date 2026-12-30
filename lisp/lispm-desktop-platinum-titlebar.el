@@ -407,6 +407,15 @@ as the sidebar, or chrome, such as the browser's address window."
   (or (window-parameter window 'window-side)
       (window-parameter window 'lispm-desktop-chrome)))
 
+(defun lispm-desktop-platinum--vertical-main-sibling-p (window)
+  "Non-nil when WINDOW shares its vertical split with another non-fixed window."
+  (when (and (not (lispm-desktop-platinum--fixed-p window)) (window-combined-p window))
+    (let ((w (window-child (window-parent window))) found)
+      (while (and w (not found))
+        (setq found (not (or (eq w window) (lispm-desktop-platinum--fixed-p w)))
+              w (window-next-sibling w)))
+      found)))
+
 (defun lispm-desktop-platinum-window-controls (window)
   "Return the title bar boxes of WINDOW as (CLOSE ZOOM COLLAPSE).
 Each is `on' or nil, a box the window lacks being left out, as Mac OS 9
@@ -419,7 +428,7 @@ collapses; a window collapses only when another shares its column."
                 '(:close :zoom :collapse))
       (list 'on
             (and (not fixed) 'on)
-            (and (not fixed) (window-combined-p window) 'on)))))
+            (and (lispm-desktop-platinum--vertical-main-sibling-p window) 'on)))))
 
 (defun lispm-desktop-platinum--title-bar (window)
   "Return the title bar of WINDOW, drawn for its current state."
@@ -860,7 +869,7 @@ Only a window sharing its column with another can roll up."
       (let ((height (window-parameter window 'lispm-desktop-platinum-shade)))
         (set-window-parameter window 'lispm-desktop-platinum-shade nil)
         (window-resize window (- height (window-total-height window)) nil t)))
-     ((window-combined-p window)
+     ((lispm-desktop-platinum--vertical-main-sibling-p window)
       (set-window-parameter window 'lispm-desktop-platinum-shade (window-total-height window))
       (window-resize window (- (window-min-size window nil t)
                                (window-total-height window))
@@ -891,7 +900,7 @@ chrome does neither."
             ((lispm-desktop-platinum--fixed-p window))
             ((and collapse
                   (or (window-parameter window 'lispm-desktop-platinum-shade)
-                      (window-combined-p window)))
+                      (lispm-desktop-platinum--vertical-main-sibling-p window)))
              (lispm-desktop-platinum-collapse-window window))
             (zoom (lispm-desktop-platinum-zoom-window window))))))
 

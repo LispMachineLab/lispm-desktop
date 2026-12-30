@@ -71,6 +71,52 @@ pops up its buffers on a Meta click."
         (lispm-desktop-platinum-shade-or-zoom (split-window-below))
         (should (and shaded (not zoomed)))))))
 
+(ert-deftest lispm-desktop-test-collapse-ignores-top-side-window ()
+  "A solo main window under a top side window (like the editor title strip)
+must not advertise or perform in-column collapse against the side window."
+  (save-window-excursion
+    (let ((ignore-window-parameters t))
+      (delete-other-windows))
+    (let* ((main (selected-window))
+           (strip (display-buffer-in-side-window
+                   (lispm-desktop-editor--strip-buffer)
+                   '((side . top) (slot . 0) (dedicated . t)
+                     (window-parameters (no-delete-other-windows . t)
+                                        (no-other-window . t)))))
+           (before-h (window-total-height main)))
+      (unwind-protect
+          (progn
+            (should (equal (lispm-desktop-platinum-window-controls main) '(on on nil)))
+            (lispm-desktop-platinum-collapse-window main)
+            (should (eql (window-total-height main) before-h))
+            (let ((lower (split-window main nil 'below)))
+              (should (equal (lispm-desktop-platinum-window-controls main) '(on on on)))
+              (should (equal (lispm-desktop-platinum-window-controls lower) '(on on on)))))
+        (when (window-live-p strip)
+          (delete-window strip))))))
+
+(ert-deftest lispm-desktop-test-editor-roll-clears-side-windows ()
+  "Rolling up the floating editor removes side windows cleanly without leaving
+a stale `window-side' parameter on the root window."
+  (save-window-excursion
+    (let ((ignore-window-parameters t))
+      (delete-other-windows))
+    (let ((strip-buf (lispm-desktop-editor--strip-buffer))
+          (agents-buf (get-buffer-create "*Agents*")))
+      (display-buffer-in-side-window
+       strip-buf '((side . top) (slot . 0) (dedicated . t)
+                   (window-parameters (no-delete-other-windows . t)
+                                      (no-other-window . t))))
+      (display-buffer-in-side-window
+       agents-buf '((side . left) (slot . -1) (dedicated . t)
+                    (window-parameters (no-delete-other-windows . t))))
+      (let ((height (lispm-desktop-editor--roll (selected-frame))))
+        (should (integerp height))
+        (should (eql (length (window-list nil 'no-mini)) 1))
+        (should (eq (window-buffer (frame-root-window)) strip-buf))
+        (should-not (window-parameter (frame-root-window) 'window-side))
+        (should-not (window-parameter (frame-root-window) 'window-slot))))))
+
 (ert-deftest lispm-desktop-test-roll-up ()
   "A floating window rolls up to its title bar alone, as Mac OS 9's
 WindowShade rolled it: no minimum height of Emacs's holds it taller, and
