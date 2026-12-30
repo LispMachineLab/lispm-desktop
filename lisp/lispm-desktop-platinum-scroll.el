@@ -107,10 +107,16 @@ desktop say no; the sidebar's lists say yes.")
       (keymap-set map press #'lispm-desktop-platinum-scroll-press))
     (dolist (release '("<mouse-1>" "<double-mouse-1>" "<triple-mouse-1>" "<drag-mouse-1>"))
       (keymap-set map release #'ignore))
-    (keymap-set map "<wheel-up>" #'lispm-desktop-platinum-scroll-wheel)
-    (keymap-set map "<wheel-down>" #'lispm-desktop-platinum-scroll-wheel)
-    ;; Precision scrolling has a higher-priority minor mode map.  Remap
-    ;; its command too, and follow mwheel's configured modifier bindings.
+    ;; For a mouse event on a non-selected child frame, Emacs can
+    ;; remap commands in the selected document.  Bind the wheel keys
+    ;; directly on the image as well as remapping in the bar buffer.
+    (dolist (event '(wheel-up wheel-down))
+      (define-key map (vector event) #'lispm-desktop-platinum-scroll-wheel)
+      (dolist (binding mouse-wheel-scroll-amount)
+        (when (consp binding)
+          (define-key map (vector (event-convert-list (append (car binding) (list event))))
+                      #'lispm-desktop-platinum-scroll-wheel))))
+    (keymap-set map "<touch-end>" #'lispm-desktop-platinum-scroll-wheel)
     (dolist (command '(pixel-scroll-precision pixel-scroll-start-momentum
                        mwheel-scroll mouse-wheel-text-scale))
       (define-key map (vector 'remap command) #'lispm-desktop-platinum-scroll-wheel))
@@ -455,7 +461,8 @@ scroll all the way to their final line."
         (with-current-buffer (window-buffer root)
           (let ((inhibit-read-only t))
             (erase-buffer)
-            (insert (propertize " " 'display
+            (insert (propertize " " 'keymap lispm-desktop-platinum--scroll-map
+                                'display
                                 (lispm-desktop-platinum--scroll-image height thumb active top bottom)))))
         (set-window-point root 1)
         (set-window-hscroll root 0)))))
@@ -693,6 +700,7 @@ and the document mode's local wheel functions."
       (let* ((input (cons (car event) (cons (cons window (cdr start)) (cddr event))))
              (last-input-event input)
              (last-command-event input)
+             (last-nonmenu-event input)
              (binding (key-binding (vector (car event))))
              (command (or binding (unless (eq (car event) 'touch-end) #'mwheel-scroll))))
         (when (and (commandp command t)

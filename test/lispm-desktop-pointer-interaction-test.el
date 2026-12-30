@@ -12,6 +12,7 @@
 
 (require 'cl-lib)
 (require 'ert)
+(require 'calendar)
 (require 'pixel-scroll)
 (require 'lispm-desktop-editor)
 (require 'lispm-desktop-platinum-scroll)
@@ -182,6 +183,50 @@
         (should (eq (posn-window (event-start input)) target))
         (should (equal (cddr input) (cddr event))))
       (should (eq (posn-window (event-start event)) bar)))))
+
+(ert-deftest lispm-desktop-pointer-scroll-calendar ()
+  "Calendar looks up the document via `last-nonmenu-event'."
+  (lispm-desktop-pointer-interaction-test--with-scroll-bar (bar target)
+    (with-selected-window target
+      (calendar-mode)
+      (calendar-generate-window 4 2026)
+      (calendar-cursor-to-visible-date '(4 15 2026)))
+    (let* ((event (list 'wheel-down (lispm-desktop-pointer-interaction-test--position 1) 1 1))
+           (last-nonmenu-event event))
+      (cl-letf (((symbol-function 'lispm-desktop-platinum--scroll-update) #'ignore))
+        (funcall (key-binding [wheel-down]) event))
+      (should (eq (posn-window (event-start last-nonmenu-event)) bar))
+      (should (= 7 (buffer-local-value 'displayed-month (window-buffer target)))))))
+
+(ert-deftest lispm-desktop-pointer-scroll-unselected-bar ()
+  "Dispatch modified and precision input while the document keeps focus."
+  (lispm-desktop-pointer-interaction-test--with-scroll-bar (bar target)
+    (let ((start (list bar 1 '(4 . 2) 0 nil 1))
+          (pixel-scroll-precision-mode t)
+          (frame (selected-frame))
+          received)
+      (cl-letf (((symbol-function 'frame-root-window) (lambda (&optional _) bar))
+                ((symbol-function 'lispm-desktop-platinum--window-thumb) #'ignore)
+                ((symbol-function 'lispm-desktop-platinum-set-background) #'ignore)
+                ((symbol-function 'lispm-desktop-platinum--scroll-image) #'ignore)
+                ((symbol-function 'set-frame-parameter) #'ignore))
+        (lispm-desktop-platinum--scroll-paint target frame 160 '(0 0)))
+      (let ((map (get-text-property 1 'keymap (window-buffer bar))))
+        (dolist (key '([wheel-down] [C-wheel-up] [C-wheel-down] [touch-end]))
+          (should (eq (lookup-key map key) #'lispm-desktop-platinum-scroll-wheel))))
+      (with-selected-window target
+        (use-local-map (make-sparse-keymap))
+        (local-set-key [C-wheel-up] #'mouse-wheel-text-scale)
+        (cl-letf (((symbol-function 'lispm-desktop-platinum--scroll-update) #'ignore)
+                  ((symbol-function 'mouse-wheel-text-scale)
+                   (lambda () (interactive) (push last-input-event received)))
+                  ((symbol-function 'pixel-scroll-precision)
+                   (lambda (input) (interactive "e") (push input received))))
+          (dolist (key '(C-wheel-up wheel-down))
+            (execute-kbd-macro (vector (list key start 1 1))))))
+      (should (equal (mapcar #'car received) '(wheel-down C-wheel-up)))
+      (dolist (event received)
+        (should (eq (posn-window (event-start event)) target))))))
 
 (ert-deftest lispm-desktop-pointer-scroll-scale-and-momentum ()
   "Scaling and precision touch-end must not act on the scroll bar itself."
