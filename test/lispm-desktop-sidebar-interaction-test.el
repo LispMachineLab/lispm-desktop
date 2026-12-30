@@ -70,6 +70,33 @@
            (call-interactively (key-binding (kbd "a"))))
          (should (equal target "27")))))))
 
+(ert-deftest lispm-desktop-sidebar-interaction-disclosure-keeps-action ()
+  "A new child must not change Return from resume to disclosure or vice versa."
+  (let* ((parent (lispm-desktop-sidebar-test--task 1))
+         (child (plist-put (lispm-desktop-sidebar-test--task 2) :parent "1"))
+         (tasks (list parent))
+         resumed)
+    (lispm-desktop-sidebar-test--with-list
+     (lambda () tasks)
+     (lambda ()
+       ;; The second character of a leaf becomes a triangle on reader arrival.
+       (goto-char (1+ (text-property-any (point-min) (point-max) 'lispm-agents-session parent)))
+       (setq tasks (list parent child))
+       (lispm-desktop-agent-list--redraw)
+       (cl-letf (((symbol-function 'lispm-agents-resume-session)
+                  (lambda (session) (setq resumed session))))
+         (call-interactively (key-binding (kbd "RET"))))
+       (should (eq resumed parent))
+       (goto-char (text-property-any (point-min) (point-max)
+                                     'lispm-desktop-agent-list-triangle t))
+       (lispm-desktop-agent-list--redraw)
+       (should (get-text-property (point) 'lispm-desktop-agent-list-triangle))
+       (setq tasks (list parent))
+       (lispm-desktop-agent-list--redraw)
+       (should-not (button-at (point)))
+       ;; Return on the inert heading must not try to edit the read-only list.
+       (call-interactively (key-binding (kbd "RET")))))))
+
 (ert-deftest lispm-desktop-sidebar-interaction-narrower-row-keeps-action ()
   "Keep a selection near the old right edge inside the shortened button."
   (let ((task (lispm-desktop-sidebar-test--task 1)))
@@ -249,6 +276,55 @@
        (lispm-desktop-sidebar-select 'shells)
        (lispm-desktop-sidebar-ensure 'agents a t)
        (should (eq (window-buffer (selected-window)) a))))))
+
+(ert-deftest lispm-desktop-sidebar-interaction-buried-chat-keeps-workspace ()
+  "An unrelated buffer must not erase this workspace's last chat."
+  (lispm-desktop-sidebar-test--with-panes
+   (lambda (foreign local)
+     (delete-window (get-buffer-window foreign))
+     ;; The frame's most recent conversation may belong to another workspace.
+     (setf (plist-get (alist-get 'agents lispm-desktop-sidebar-views) :main-fallback)
+           (lambda () foreign))
+     (lispm-desktop-sidebar-select 'shells)
+     (lispm-desktop-sidebar-select 'agents)
+     (should (eq (window-buffer) local))
+     (with-temp-buffer
+       (set-window-buffer (selected-window) (current-buffer))
+       (lispm-desktop-sidebar-select 'shells)
+       (lispm-desktop-sidebar-select 'agents)
+       (should (eq (window-buffer) local))))))
+
+(ert-deftest lispm-desktop-sidebar-interaction-atomic-main-split ()
+  "Switch away from an atomic group without removing the whole main window."
+  (lispm-desktop-sidebar-test--with-panes
+   (lambda (a b)
+     (window-make-atom (window-main-window))
+     (lispm-desktop-sidebar-select 'shells)
+     (should (eq (lispm-desktop-sidebar-current-view) 'shells))
+     (should (eq (lispm-ui-signal-get lispm-desktop-sidebar-view-signal) 'shells))
+     (should (window-live-p (window-main-window)))
+     (should-not (window-atom-root (window-main-window)))
+     (lispm-desktop-sidebar-select 'agents)
+     (should (eq (window-buffer) b))
+     (let ((panes (lispm-desktop-platinum-main-windows)))
+       (should (equal (mapcar #'window-buffer panes) (list a b)))
+       (dolist (pane panes)
+         (should (eq (window-atom-root pane) (window-main-window))))))))
+
+(ert-deftest lispm-desktop-sidebar-interaction-failed-switch-keeps-view-signal ()
+  "A rejected layout change must not publish the requested sidebar view."
+  (lispm-desktop-sidebar-test--with-panes
+   (lambda (a _b)
+     (let* ((pane (get-buffer-window a))
+            (old (window-parameter pane 'delete-window)))
+       (unwind-protect
+           (progn
+             (set-window-parameter pane 'delete-window
+                                   (lambda (_) (user-error "Pane held by its owner")))
+             (should-error (lispm-desktop-sidebar-select 'shells) :type 'user-error))
+         (set-window-parameter pane 'delete-window old)))
+     (should (eq (lispm-desktop-sidebar-current-view) 'agents))
+     (should (eq (lispm-ui-signal-get lispm-desktop-sidebar-view-signal) 'agents)))))
 
 (ert-deftest lispm-desktop-sidebar-interaction-dead-primary-keeps-survivor ()
   "A dead pane cannot revive as another buffer or break the next switch."

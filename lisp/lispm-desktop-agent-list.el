@@ -319,6 +319,7 @@ DIRECTORY is its directory."
      (when subtrees
        ;; The triangle is a button of its own within the row's.
        (list 'lispm-desktop-agent-list-triangle t
+             'lispm-desktop-sidebar-disclosure t
              'action (lambda (_) (lispm-desktop-agent-list--set-opened session (not opened)))
              'help-echo (if opened
                             (lispm-desktop-tr "Hide the sessions it started")
@@ -775,6 +776,8 @@ A session that started none is said to have."
 (defvar-keymap lispm-desktop-agent-list-mode-map
   :doc "Keymap for the agent sidebar."
   :parent special-mode-map
+  ;; Buttons handle Return locally.  A vanished target leaves an inert heading.
+  "RET" #'ignore
   "+" #'lispm-desktop-agent-list-new-menu
   "g" #'lispm-desktop-agent-list-refresh
   "r" #'lispm-desktop-agent-list-rename

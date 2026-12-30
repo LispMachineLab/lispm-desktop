@@ -79,14 +79,16 @@ serialized tab parameters and expire when that token is collected."
        :buffers (mapcar #'window-buffer eligible)
        :state (when (and (> (length panes) 1) (= (length panes) (length eligible)))
                 (with-selected-window primary
-                  (let ((window-persistent-parameters nil))
+                  (let ((window-persistent-parameters '((window-atom . t))))
                     (window-state-get main))))))))
 
 (defun lispm-desktop-sidebar-layout--remember (workspace views owner)
   "Save the current layout for OWNER in WORKSPACE using VIEWS."
-  (when-let* ((predicate (plist-get (alist-get owner views) :main-predicate)))
+  ;; A temporary buffer may cover the workspace's last eligible pane.
+  (when-let* ((predicate (plist-get (alist-get owner views) :main-predicate))
+              (layout (lispm-desktop-sidebar-layout--capture predicate)))
     (let ((layouts (gethash workspace lispm-desktop-sidebar--main-memory)))
-      (setf (alist-get owner layouts) (lispm-desktop-sidebar-layout--capture predicate))
+      (setf (alist-get owner layouts) layout)
       (puthash workspace layouts lispm-desktop-sidebar--main-memory))))
 
 (defun lispm-desktop-sidebar-layout--prepare (predicate)
@@ -94,7 +96,13 @@ serialized tab parameters and expire when that token is collected."
   (dolist (win (lispm-desktop-platinum-main-windows))
     (when (and (not (lispm-desktop-sidebar-layout--belongs-p win predicate))
                (> (length (lispm-desktop-platinum-main-windows)) 1))
-      (delete-window win)))
+      ;; The saved layout owns the group.  Delete one leaf here, since
+      ;; deleting the atom could take the entire main window with it.
+      (let ((ignore-window-parameters
+             (or ignore-window-parameters
+                 (and (window-parameter win 'window-atom)
+                      (not (window-parameter win 'delete-window))))))
+        (delete-window win))))
   (let ((remaining (lispm-desktop-platinum-main-windows)))
     (dolist (win remaining)
       (set-window-parameter win 'lispm-ui-stage nil)

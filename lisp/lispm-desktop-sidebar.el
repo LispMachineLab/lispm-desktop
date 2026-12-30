@@ -400,25 +400,34 @@ it is shown in the sidebar, never in the main area."
     (delete-window window)))
 
 (defun lispm-desktop-sidebar--anchor (position)
-  "Record the row identity, line and in-row offset at POSITION."
+  "Record the row identity, line, offset and disclosure action at POSITION."
   (save-excursion
     (goto-char position)
     (let ((start (line-beginning-position)))
       (list (get-text-property start 'lispm-desktop-sidebar-row-key)
-            (line-number-at-pos) (- (point) start)))))
+            (line-number-at-pos) (- (point) start)
+            (get-text-property (point) 'lispm-desktop-sidebar-disclosure)))))
 
 (defun lispm-desktop-sidebar--resolve (anchor &optional viewport)
   "Recover ANCHOR after redraw, optionally for a VIEWPORT start.
 Only unkeyed rows and scroll positions may fall back to a line number.
 A missing action target must leave point on the inert column heading."
-  (pcase-let ((`(,key ,line ,offset) anchor))
+  (pcase-let ((`(,key ,line ,offset ,disclosure) anchor))
     (save-excursion
       (goto-char (point-min))
       (let ((match (and key (text-property-search-forward
                              'lispm-desktop-sidebar-row-key key #'equal))))
         (cond (match
-               ;; The newline after a shortened row has no action.
-               (min (+ (prop-match-beginning match) offset) (1- (prop-match-end match))))
+               (let* ((beg (prop-match-beginning match))
+                      (end (prop-match-end match))
+                      (pos (min (+ beg offset) (1- end))))
+                 ;; A child arriving or leaving can change the button at POS.
+                 (cond (viewport pos)
+                       (disclosure
+                        (or (text-property-any beg end 'lispm-desktop-sidebar-disclosure t)
+                            (point-min)))
+                       ((get-text-property pos 'lispm-desktop-sidebar-disclosure) beg)
+                       (t pos))))
               ((or viewport (null key))
                (goto-char (point-min))
                (forward-line (1- line))
@@ -873,7 +882,6 @@ view is asked for elsewhere, as on the desktop.")
 
 (defun lispm-desktop-sidebar--activate-view (view target-buffer select shown-now)
   "Activate VIEW from SHOWN-NOW with optional TARGET-BUFFER and SELECT."
-  (lispm-ui-signal-set lispm-desktop-sidebar-view-signal view)
   (lispm-desktop-sidebar-layout-sync
    lispm-desktop-sidebar-views (unless (eq shown-now view) shown-now)
    view target-buffer select)
@@ -882,7 +890,8 @@ view is asked for elsewhere, as on the desktop.")
            (lispm-desktop-sidebar--hide-all))
          (lispm-desktop-sidebar--call view :show))
         ((and (eq view 'files) (not (lispm-desktop-sidebar--treemacs-matches-main-p)))
-         (lispm-desktop-sidebar--call 'files :show))))
+         (lispm-desktop-sidebar--call 'files :show)))
+  (lispm-ui-signal-set lispm-desktop-sidebar-view-signal view))
 
 (defun lispm-desktop-sidebar--with-transition (step)
   "Prepare the editor, run STEP in an FRP batch, and refresh sidebar hooks."
