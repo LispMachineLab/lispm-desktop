@@ -452,6 +452,7 @@ the workspace it showed last."
           (unless (lispm-desktop-apps-hidden-p screen)
             (with-selected-frame screen
               (lispm-desktop--select-tab)))
+          (lispm-desktop-editor--unshade)
           (lispm-desktop-platinum-show-window lispm-desktop-editor--frame)
           (select-frame-set-input-focus lispm-desktop-editor--frame)
           (lispm-desktop-editor--keep-floating-chrome))
@@ -499,11 +500,16 @@ as it was."
 (defun lispm-desktop-editor--focus ()
   "Bring the editor in front unless it is, and select its frame."
   (cond ((lispm-desktop-editor-floating-p)
+         (lispm-desktop-editor--unshade)
+         (setq lispm-desktop-editor--closed nil)
          (unless (eq (selected-frame) lispm-desktop-editor--frame)
            (lispm-desktop-apps-set-frontmost 'editor)
            (lispm-desktop-platinum-show-window lispm-desktop-editor--frame)
            (select-frame-set-input-focus lispm-desktop-editor--frame)))
-        ((not (lispm-desktop-editor--in-workspace-p))
+        ;; A floating Finder has its own default tab.  It says nothing
+        ;; about whether the editor is showing on the root screen.
+        ((or (not (eq (selected-frame) (lispm-desktop-editor-frame)))
+             (not (lispm-desktop-editor--in-workspace-p)))
          (lispm-desktop-editor-activate))))
 
 ;;;; Documents opened from elsewhere

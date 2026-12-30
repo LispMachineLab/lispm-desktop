@@ -581,9 +581,10 @@ OUT-OF-SIGHT hides it out of sight instead, nowhere in the Dock, see
              (when (frame-parameter screen 'undecorated)
                (set-frame-parameter screen 'undecorated nil))
              (iconify-frame screen)))
-      (when-let* ((keyboard (if (and (frame-live-p selected) (lispm-desktop-apps-out-p selected))
+      (when-let* ((keyboard (if (and (lispm-desktop-apps-focusable-p selected)
+                                     (lispm-desktop-apps-out-p selected))
                                 selected
-                              (seq-find #'frame-visible-p
+                              (seq-find #'lispm-desktop-apps-focusable-p
                                         (lispm-desktop-apps-windows-out-in-order screen)))))
         (select-frame-set-input-focus keyboard))
       (unless lispm-desktop-coherence--watch

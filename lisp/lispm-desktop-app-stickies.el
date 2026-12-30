@@ -203,9 +203,9 @@ draws its own frame, see `lispm-desktop-app-window-define'."
   "Forget the kind of window of the note BUFFER."
   (setf (alist-get (lispm-desktop-app-stickies--kind buffer) lispm-desktop-app-window-kinds nil t) nil))
 
-(defun lispm-desktop-app-stickies--open (buffer)
-  "Open the note BUFFER in its window over the desktop, in front, rolled up
-when it was; return the window."
+(defun lispm-desktop-app-stickies--open (buffer &optional background)
+  "Open the note BUFFER over the desktop and return its window.
+Keep a saved note rolled up only when restoring it in the BACKGROUND."
   (let ((open (lispm-desktop-app-stickies--frame buffer)))
     (unless open
       (lispm-desktop-app-stickies--dress buffer)
@@ -215,7 +215,7 @@ when it was; return the window."
          (cdr (lispm-stickies-note-place buffer)))))
     (lispm-desktop-app-stickies--define-kind buffer)
     (let ((frame (lispm-desktop-app-window-show (lispm-desktop-app-stickies--kind buffer))))
-      (when (and (not open) (cdr (lispm-stickies-note-place buffer)))
+      (when (and background (not open) (cdr (lispm-stickies-note-place buffer)))
         (lispm-desktop-app-window-roll-up frame))
       frame)))
 
@@ -226,7 +226,7 @@ This is `lispm-stickies-show-note-function' on the desktop."
   (unless (lispm-desktop-app-stickies--frames)
     (dolist (other (lispm-stickies-note-buffers))
       (unless (eq other buffer)
-        (lispm-desktop-app-stickies--open other))))
+        (lispm-desktop-app-stickies--open other t))))
   (lispm-desktop-app-stickies--open buffer))
 
 (defun lispm-desktop-app-stickies--hide (buffer)
@@ -249,8 +249,9 @@ This is Stickies' :activate."
           (let ((frame (lispm-desktop-app-stickies--frame buffer)))
             (if frame
                 (lispm-desktop-platinum-raise-window frame)
-              (lispm-desktop-app-stickies--open buffer))))
+              (lispm-desktop-app-stickies--open buffer t))))
         (let ((front (or front (lispm-desktop-app-stickies--front-frame))))
+          (lispm-desktop-app-window-roll-down front)
           (lispm-desktop-platinum-raise-window front)
           (select-frame-set-input-focus front))
         (lispm-desktop-apps-set-frontmost 'stickies))
@@ -295,7 +296,7 @@ This is one of `lispm-desktop-platinum-menu-closed-hook'."
   (when-let* (((featurep 'lispm-stickies))
               ((eq (lispm-desktop-apps-frontmost) 'stickies))
               (frame (lispm-desktop-app-stickies--front-frame))
-              ((frame-visible-p frame))
+              ((lispm-desktop-apps-focusable-p frame))
               ((not (eq frame (selected-frame)))))
     (select-frame-set-input-focus frame)))
 
@@ -664,6 +665,8 @@ desktop under it."
   `(:label ,label
     :action ,(lambda ()
                (when-let* ((frame (lispm-desktop-app-stickies--front-frame)))
+                 (unless (eq command #'lispm-desktop-app-stickies-roll)
+                   (lispm-desktop-app-window-roll-down frame))
                  (select-frame-set-input-focus frame))
                (call-interactively command))
     ,@(when-let* ((key (lispm-desktop-app-stickies--key command)))
