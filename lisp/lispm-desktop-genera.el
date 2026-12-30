@@ -748,11 +748,25 @@ unbroken fragment to its end, leaving word wrapping to the renderer."
          (rest (unless single (cdr lines))))
     (if (and (not single) (string-match-p "[ \t]" fragment))
         (concat "…" suffix)
-      (let ((end (string-width fragment)))
+      ;; Scan the bounded suffix once.  Commit a cut only on the base
+      ;; character, keeping all its trailing zero-column marks with it.
+      (let ((end (length fragment)))
         (dotimes (_ (max 0 (- rows (length rest))))
-          (let ((part (truncate-string-to-width fragment end (max 0 (- end width)))))
-            (push part rest)
-            (setq end (- end (string-width part)))))
+          (when (> end 0)
+            (let ((pos end) (start end) (left width))
+              (while (and (> pos 0) (> left 0))
+                (cl-decf pos)
+                (let ((cols (char-width (aref fragment pos))))
+                  (cl-decf left cols)
+                  (when (and (> cols 0) (>= left 0))
+                    (setq start pos))))
+              (if (= start end)
+                  ;; A single glyph may be wider than a narrow split.
+                  (progn
+                    (push "…" rest)
+                    (setq end pos))
+                (push (substring fragment start end) rest)
+                (setq end start)))))
         (string-join (if single rest (cons "…" rest)) "\n")))))
 
 (defun lispm-desktop-genera--output-slice (text width rows tail)
@@ -786,7 +800,10 @@ Allow extra characters for combining marks and a partial line."
                                 pos))
                    ;; A single wide character may exceed a narrow pane.
                    (cut (if space-pos (1+ space-pos) (max 1 len))))
-              (push (string-trim-right (substring rem 0 cut)) result)
+              ;; A column boundary can lie between a base and its marks.
+              (while (and (< cut (length rem)) (zerop (char-width (aref rem cut))))
+                (cl-incf cut))
+              (push (if (zerop len) "…" (string-trim-right (substring rem 0 cut))) result)
               (setq rem (string-trim-left (substring rem cut)))))
           (when (> (length rem) 0)
             (push rem result)))))
@@ -1296,9 +1313,7 @@ LOGO, when supplied, replaces the text logo on graphical displays."
                (left (make-string (max 0 (/ (- width cols) 2)) ?\s))
                (rows (append before (list (lispm-desktop-genera--welcome-input width))
                              (mapcar (lambda (s)
-                                       (concat left (propertize
-                                                     (truncate-string-to-width s cols)
-                                                     'face body)))
+                                       (concat left (propertize s 'face body)))
                                      out)
                              after)))
     (setq lispm-desktop-genera--welcome-hits nil

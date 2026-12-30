@@ -232,6 +232,37 @@
     (should (equal (lispm-desktop-genera--welcome-output 61 2)
                    (list (make-string 30 ?中) (concat (make-string 29 ?中) "终"))))))
 
+(ert-deftest lispm-desktop-welcome-streaming-keeps-final-marks ()
+  "Keep the final combining marks in both short and full-width previews."
+  (with-temp-buffer
+    (let ((lispm-desktop-genera--listener-ai-active t)
+          (lispm-desktop-genera--listener-output nil))
+      (cl-letf (((symbol-function 'lispm-system-agent) #'ignore)
+                ((symbol-function 'lispm-agent-working-p) (lambda (_) t)))
+        (dolist (prefix (list "" (make-string 8192 ?x)))
+          (setq lispm-desktop-genera--listener-output
+                (concat "λ test\n⏺ " prefix "Cafe\u0301"))
+          (should (string-search "Cafe\u0301" (lispm-desktop-genera-welcome-text 66 18)))
+          (should (string-search "Cafe\u0301</text>"
+                                 (lispm-desktop-genera-welcome-svg 640 140))))
+        ;; The first of two SVG rows ends just after the accented letter.
+        (setq lispm-desktop-genera--listener-output (concat (make-string 77 ?x) "e\u0301ok"))
+        (should (string-search "xe\u0301</text>"
+                               (lispm-desktop-genera-welcome-svg 640 640)))))))
+
+(ert-deftest lispm-desktop-welcome-streaming-keeps-marks-on-their-row ()
+  "Keep marks with their base at an internal wrap or a clipped left edge."
+  (let* ((lispm-desktop-genera--listener-ai-active t)
+         (pair "ab\u0301")
+         (lispm-desktop-genera--listener-output (concat pair pair)))
+    (should (equal (lispm-desktop-genera--welcome-output 2 2) (list pair pair)))
+    (setq lispm-desktop-genera--listener-output (concat (make-string 500 ?x) pair pair pair))
+    (should (equal (lispm-desktop-genera--welcome-output 2 2) (list pair pair)))
+    (should (equal (lispm-desktop-genera--welcome-output 2 1) (list pair)))
+    (setq lispm-desktop-genera--listener-output "中\u0301")
+    (should (equal (lispm-desktop-genera--welcome-output 1 1) '("…")))
+    (should (equal (lispm-desktop-genera--welcome-output 1 2) '("…")))))
+
 (ert-deftest lispm-desktop-welcome-multiline-wraps-past-slice ()
   "A newline after the visible prefix still makes the SVG result multiline."
   (with-temp-buffer
