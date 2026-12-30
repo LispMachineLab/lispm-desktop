@@ -30,6 +30,9 @@
 
 (require 'ert)
 (require 'lispm-desktop-deps)
+;; Direct batch invocations (including Windows) may only have the UI root.
+(unless (locate-library "lispm-kit-i18n-check")
+  (lispm-desktop-deps-ensure 'lispm-ui))
 (require 'lispm-kit-i18n-check)
 ;; lispm-agent is on the load path, used as it is: what its package
 ;; requires is for LispM's own agents, which no test runs.
@@ -19249,8 +19252,8 @@ LispM's agent's, which follows the desktop's too; told when it changes."
                 (expand-file-name invocation-name invocation-directory) nil t nil
                 "-Q" "--batch"
                 "-L" (expand-file-name "lisp" lispm-desktop-directory)
-                "-L" (file-name-directory (locate-library "lispm-kit-i18n"))
-                "-L" (file-name-directory (locate-library "lispm-ui-file-dialog"))
+                "-L" (file-name-directory (locate-library "lispm-ui"))
+                "-l" "lispm-ui"
                 "--eval"
                 (prin1-to-string
                  `(progn
@@ -19287,8 +19290,8 @@ LispM's agent's, which follows the desktop's too; told when it changes."
                           (expand-file-name invocation-name invocation-directory) nil t nil
                           "-Q" "--batch"
                           "-L" (expand-file-name "lisp" lispm-desktop-directory)
-                          "-L" (file-name-directory (locate-library "lispm-kit-i18n"))
-                          "-L" (file-name-directory (locate-library "lispm-ui-file-dialog"))
+                          "-L" (file-name-directory (locate-library "lispm-ui"))
+                          "-l" "lispm-ui"
                           "--eval"
                           (prin1-to-string
                            `(progn
@@ -19362,8 +19365,8 @@ LispM's agent's, which follows the desktop's too; told when it changes."
                     (expand-file-name invocation-name invocation-directory) nil t nil
                     "-Q" "--batch"
                     "-L" (expand-file-name "lisp" lispm-desktop-directory)
-                    "-L" (file-name-directory (locate-library "lispm-kit-i18n"))
-                    "-L" (file-name-directory (locate-library "lispm-ui-file-dialog"))
+                    "-L" (file-name-directory (locate-library "lispm-ui"))
+                    "-l" "lispm-ui"
                     "--eval"
                     (prin1-to-string
                      `(progn

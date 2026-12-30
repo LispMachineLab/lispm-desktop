@@ -56,6 +56,23 @@
       (should-not (advice-member-p #'lispm-desktop-deps--watch-archive
                                    'package--download-one-archive)))))
 
+(ert-deftest lispm-desktop-deps-split-ui-before-startup ()
+  "Keep individual UI libraries discoverable without loading the entry point."
+  (let* ((root (make-temp-file "lispm-test-ui-" t))
+         (load-path (cons root load-path)))
+    (unwind-protect
+        (progn
+          (with-temp-file (expand-file-name "lispm-ui.el" root)
+            (insert "(error \"Unexpected UI load\")"))
+          (dolist (dir '("src/kit" "src/dialogs"))
+            (make-directory (expand-file-name dir root) t))
+          (cl-letf (((symbol-function 'lispm-desktop-deps--behind) #'ignore)
+                    ((symbol-function 'lispm-desktop-deps--requirements) #'ignore))
+            (lispm-desktop-deps-ensure 'lispm-ui))
+          (dolist (dir '("src/kit" "src/dialogs"))
+            (should (member (expand-file-name dir root) load-path))))
+      (delete-directory root t))))
+
 (ert-deftest lispm-desktop-deps-refresh-across-projects ()
   (let ((lispm-desktop-deps--refreshed nil)
         (package-archive-contents nil)
