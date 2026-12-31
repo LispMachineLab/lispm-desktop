@@ -90,7 +90,7 @@ and description a line each, its code whole.  Each tool is a literal
 out, so that LispM Agent indexes it without evaluating anything; no two
 skills define a tool or a function of the same name."
   (let ((tools nil) (functions nil))
-    (dolist (name '("desktop" "settings" "app-store"))
+    (dolist (name '("desktop" "settings" "app-store" "automation"))
       (let ((text (lispm-desktop-test--text-of (lispm-desktop-test--system-skill name))))
         (should (equal (list name (lispm-desktop-catalog--skill-text-problems text name)) (list name nil)))
         (dolist (form (lispm-desktop-test--skill-forms (lispm-desktop-test--system-skill name)))
@@ -104,7 +104,7 @@ skills define a tool or a function of the same name."
     (should (equal (length tools) (length (seq-uniq tools))))
     (should (equal (length functions) (length (seq-uniq functions))))
     (dolist (tool '(desktop_apps desktop_open desktop_folder desktop_windows desktop_window desktop_hide
-                    desktop_trash settings_get settings_show settings_set settings_lower_sandbox
+                    desktop_trash desktop_screenshot settings_get settings_show settings_set settings_lower_sandbox
                     store_search store_item store_show store_check store_install store_update store_uninstall))
       (should (memq tool tools)))))
 
