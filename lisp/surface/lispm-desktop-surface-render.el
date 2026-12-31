@@ -40,6 +40,10 @@
 (declare-function lispm-desktop-buffer "lispm-desktop-surface" ())
 (declare-function lispm-desktop-genera-insert-canvas "lispm-desktop-genera"
                   (image width height &optional cursor-xy native))
+(declare-function lispm-desktop-genera--native-root-p "lispm-desktop-genera" (&optional window))
+(declare-function lispm-desktop-genera-root-text "lispm-desktop-genera"
+                  (width height &optional logo))
+(declare-function lispm-desktop-genera--welcome-logo "lispm-desktop-genera" (win))
 
 (defun lispm-desktop--hex-color (color)
   "Return COLOR, any colour Emacs takes, written #RRGGBB, or nil if it is none.
@@ -780,44 +784,63 @@ Where images cannot be shown, it is drawn in text, see
           (setq-local lispm-desktop-genera--welcome-cursor-xy nil
                       lispm-desktop--drawn-coach-mark lispm-desktop-platinum-coach-mark)
           (erase-buffer)
-          (if (display-images-p)
-              (let* ((in-use (lispm-desktop--picture-in-use))
-                     (lispm-desktop--picture-position (cdr in-use))
-                     (picture (and in-use (lispm-desktop--picture-file width height (car in-use))))
-                     (origin (window-inside-pixel-edges window))
-                     (image (apply #'create-image (lispm-desktop--svg width height picture
-                                                                      (cons (car origin) (cadr origin)))
-                                   'svg t
-                                   :scale 1 :ascent 100
-                                   (when picture (list :base-uri picture)))))
-                (setq cursor-pt
-                      (if (fboundp 'lispm-desktop-genera-insert-canvas)
-                          (lispm-desktop-genera-insert-canvas
-                           image width height
-                           (bound-and-true-p lispm-desktop-genera--welcome-cursor-xy)
-                           (not lispm-desktop-platinum-coach-mark))
-                        (insert (propertize " " 'display image 'pointer 'arrow))
-                        (point-min)))
-                ;; Each drawing is a new image as large as the window; the
-                ;; last one is let go at once, or a drag would heap them up.
-                ;; It is let go from the desktop's frame, which Emacs then
-                ;; draws anew: the new image may take the last one's place
-                ;; in the image cache, and so look the same to redisplay.
-                ;; From every frame, the frame drawn anew would be the
-                ;; first that shares the cache, not the desktop's.
-                (when lispm-desktop--image
-                  (image-flush lispm-desktop--image (window-frame window)))
-                (setq lispm-desktop--image image))
+          (cond
+           ((and (fboundp 'lispm-desktop-genera--native-root-p)
+                 (lispm-desktop-genera--native-root-p window))
+            (when lispm-desktop--image
+              (image-flush lispm-desktop--image (window-frame window))
+              (setq lispm-desktop--image nil))
+            (insert (lispm-desktop-genera-root-text
+                     (window-body-width window) (window-body-height window)
+                     (and (display-images-p (window-frame window))
+                          (lispm-desktop-genera--welcome-logo window))))
+            (setq cursor-pt (text-property-any (point-min) (point-max)
+                                               'lispm-desktop-welcome-cursor t)))
+           ((display-images-p)
+            (let* ((in-use (lispm-desktop--picture-in-use))
+                   (lispm-desktop--picture-position (cdr in-use))
+                   (picture (and in-use (lispm-desktop--picture-file width height (car in-use))))
+                   (origin (window-inside-pixel-edges window))
+                   (image (apply #'create-image (lispm-desktop--svg width height picture
+                                                                    (cons (car origin) (cadr origin)))
+                                 'svg t
+                                 :scale 1 :ascent 100
+                                 (when picture (list :base-uri picture)))))
+              (setq cursor-pt
+                    (if (fboundp 'lispm-desktop-genera-insert-canvas)
+                        (lispm-desktop-genera-insert-canvas
+                         image width height
+                         (bound-and-true-p lispm-desktop-genera--welcome-cursor-xy)
+                         (not lispm-desktop-platinum-coach-mark))
+                      (insert (propertize " " 'display image 'pointer 'arrow))
+                      (point-min)))
+              ;; Each drawing is a new image as large as the window; the
+              ;; last one is let go at once, or a drag would heap them up.
+              ;; It is let go from the desktop's frame, which Emacs then
+              ;; draws anew: the new image may take the last one's place
+              ;; in the image cache, and so look the same to redisplay.
+              ;; From every frame, the frame drawn anew would be the
+              ;; first that shares the cache, not the desktop's.
+              (when lispm-desktop--image
+                (image-flush lispm-desktop--image (window-frame window)))
+              (setq lispm-desktop--image image)))
+           (t
             ;; Icons as images where the terminal shows them.
+            (when lispm-desktop--image
+              (setq lispm-desktop--image nil))
             (let ((icons nil))
               (insert (lispm-desktop--text-desktop
                        width height (and (lispm-desktop-tty-images-p)
                                          (lambda (&rest icon) (push icon icons) t))))
-              (lispm-desktop-tty-images-show window icons)))
+              (lispm-desktop-tty-images-show window icons))))
           (setq lispm-desktop--render-key (lispm-desktop--compute-render-key window))
           (let ((pt (or cursor-pt (point-min))))
             (goto-char pt)
-            (set-window-start window (point-min) t)
+            (when (or (not (and (> (buffer-size) 0)
+                                (get-text-property (point-min) 'lispm-desktop-native-root)))
+                      (<= (count-lines (point-min) (point-max))
+                          (window-body-height window)))
+              (set-window-start window (point-min) t))
             (set-window-point window pt)
             (set-window-hscroll window 0)))))))
 
