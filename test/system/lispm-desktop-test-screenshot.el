@@ -74,7 +74,8 @@
                 ((symbol-function 'lispm-desktop-display-build)
                  (lambda () (setq built t)))
                 ((symbol-function 'lispm-desktop-display-load)
-                 (lambda ()
+                 (lambda (frame)
+                   (should (eq frame 'content))
                    (should built)
                    (setq loaded t)
                    (fset 'lispm-desktop-display-module-snapshot-frames
@@ -88,6 +89,54 @@
                 (should loaded)
                 (should (equal (lispm-desktop-automation-capture-layers result) '(content))))
             (delete-file (lispm-desktop-automation-capture-path result))))))))
+
+(defmacro lispm-desktop-test--with-snapshot-loader (&rest body)
+  "Run BODY with a fresh module loader and record the loaded files."
+  (declare (indent 0))
+  `(let ((real-featurep (symbol-function 'featurep))
+         (lispm-desktop-display--building nil)
+         (loaded nil))
+     (lispm-desktop-test--with-ns-editor
+       (cl-letf (((symbol-function 'featurep)
+                  (lambda (name &optional subfeature)
+                    (and (not (eq name 'lispm-desktop-display-module))
+                         (funcall real-featurep name subfeature))))
+                 ((symbol-function 'lispm-desktop-display-module-snapshot-frames) nil)
+                 ((symbol-function 'lispm-desktop-display--build-plan)
+                  (lambda () '(:module "snapshot.dylib")))
+                 ((symbol-function 'lispm-desktop-display--built-p)
+                  (lambda (_plan) t))
+                 ((symbol-function 'module-load)
+                  (lambda (path)
+                    (push path loaded)
+                    (fset 'lispm-desktop-display-module-snapshot-frames
+                          (lambda (&rest _) lispm-desktop-test--png))))
+                 ;; A snapshot needs no standalone application export.
+                 ((symbol-function 'lispm-desktop-display-module-available-p) #'ignore))
+         ,@body))))
+
+(ert-deftest lispm-desktop-test-screenshot-cached-module ()
+  "A second session loads an existing build without rebuilding it."
+  (lispm-desktop-test--with-snapshot-loader
+    (cl-letf (((symbol-function 'framep) (lambda (_frame) 'ns))
+              ((symbol-function 'frame-live-p) (lambda (_frame) 'ns))
+              ((symbol-function 'lispm-exec) (lambda (&rest _) (ert-fail "Rebuilt cached module"))))
+      (dotimes (_ 2)
+        (let ((result (lispm-desktop-automation-screenshot :window "editor")))
+          (delete-file (lispm-desktop-automation-capture-path result))))
+      (should (equal loaded '("snapshot.dylib"))))))
+
+(ert-deftest lispm-desktop-test-screenshot-tty-selected ()
+  "Load for the NS target while the selected frame belongs to a TTY."
+  (lispm-desktop-test--with-snapshot-loader
+    (let ((original (selected-frame)))
+      (cl-letf (((symbol-function 'lispm-desktop-display-build) (lambda () t))
+                ((symbol-function 'framep) (lambda (frame) (if (eq frame 'content) 'ns t)))
+                ((symbol-function 'frame-live-p) (lambda (frame) (if (eq frame 'content) 'ns t))))
+        (let ((result (lispm-desktop-automation-screenshot :window "editor")))
+          (delete-file (lispm-desktop-automation-capture-path result))))
+      (should (eq original (selected-frame)))
+      (should (equal loaded '("snapshot.dylib"))))))
 
 (ert-deftest lispm-desktop-test-screenshot-missing-content ()
   "Never return the empty outer border when the child disappears."
@@ -133,6 +182,42 @@
                  lispm-desktop-test--png)))
       (let ((result (lispm-desktop-automation-screenshot :window "editor")))
         (delete-file (lispm-desktop-automation-capture-path result))))))
+
+(ert-deftest lispm-desktop-test-screenshot-ns-child-opacity ()
+  "Exercise actual AppKit blending with a solid child over a solid parent."
+  (skip-unless (and (eq system-type 'darwin) (eq (window-system) 'ns)))
+  (let ((frame-alpha-lower-limit 0)
+        (params '((no-accept-focus . t) (no-focus-on-map . t) (undecorated . t)
+                  (vertical-scroll-bars . nil) (menu-bar-lines . 0) (tool-bar-lines . 0)))
+        root child)
+    (unwind-protect
+        (save-selected-window
+          (with-temp-buffer
+            (setq-local mode-line-format nil cursor-type nil)
+            (setq root (make-frame `((width . 36) (height . 12) ,@params))
+                  child (make-frame `((parent-frame . ,root) (minibuffer . nil)
+                                      (left . 15) (top . 15) (width . 20) (height . 6)
+                                      ,@params)))
+            (dolist (frame (list root child))
+              (set-window-buffer (frame-selected-window frame) (current-buffer)))
+            (set-face-attribute 'default root :background "#003366")
+            (set-face-attribute 'default child :background "#ffcc33")
+            (redisplay t)
+            (let ((capture (lispm-desktop-automation-screenshot :window root :composite nil)))
+              (delete-file (lispm-desktop-automation-capture-path capture)))
+            (cl-labels ((draw (alpha)
+                          (set-frame-parameter child 'alpha alpha)
+                          (redisplay t)
+                          (lispm-desktop-automation--ns-snapshot-png (list root child))))
+              (let ((base (lispm-desktop-automation--ns-snapshot-png (list root)))
+                    (solid (draw 1.0)) (half (draw 0.5)) (clear (draw 0.0)))
+                (should (cl-every #'lispm-desktop-automation-png-dimensions
+                                  (list base solid half clear)))
+                (should (equal base clear))
+                (should-not (equal base half))
+                (should-not (equal solid half))))))
+      (when (frame-live-p child) (delete-frame child t))
+      (when (frame-live-p root) (delete-frame root t)))))
 
 (provide 'lispm-desktop-test-screenshot)
 ;;; lispm-desktop-test-screenshot.el ends here

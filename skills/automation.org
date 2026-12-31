@@ -9,9 +9,9 @@ On macOS the picture includes the floating window frame and its visible
 children.  Set ~single_frame~ to capture just the content frame.  Other
 graphical builds with ~x-export-frames~ capture the content frame alone.
 
-The tool returns a temporary PNG.  Supply ~path~ to save a copy at a
-specific location.  The first use on macOS can build the LispM display
-module with the Xcode Command Line Tools.
+Each call attaches a separate temporary PNG.  Supply ~path~ to save a
+copy, using a ~.png~ extension.  The first use on macOS can build the
+LispM display module with the Xcode Command Line Tools.
 
 * The code
 
@@ -23,24 +23,33 @@ module with the Xcode Command Line Tools.
 
 (lispm-deftool desktop_screenshot
     ((window string "Window ID such as editor, finder, selected or desktop (default)." :optional t)
-     (path string "Destination for the PNG. Defaults to a temporary file." :optional t)
+     (path string "Optional destination for a copy of the PNG." :optional t)
      (single_frame boolean "Capture only the content frame on macOS." :optional t))
   "Capture a PNG screenshot of LispM Desktop or a named window."
   :permission write
   :class (lambda (_window path _single) (unless path 'read))
   :targets (lambda (_window path _single) (when path (list (lispm-tools-file path))))
-  (let* ((capture (lispm-desktop-automation-screenshot
-                   :window window :path (and path (lispm-tools-file path))
-                   :composite (not single_frame)))
-         (file (lispm-desktop-automation-capture-path capture)))
-    (lispm-tool-result
-     (format "Captured %s (%dx%d, scale=%.2fx%.2f, layers=%d): %s"
-             (lispm-desktop-automation-capture-target-id capture)
-             (lispm-desktop-automation-capture-width capture)
-             (lispm-desktop-automation-capture-height capture)
-             (lispm-desktop-automation-capture-scale-x capture)
-             (lispm-desktop-automation-capture-scale-y capture)
-             (length (lispm-desktop-automation-capture-layers capture))
-             file)
-     (list file))))
+  (let* ((destination (and path (lispm-tools-file path)))
+         (capture (lispm-desktop-automation-screenshot :window window :composite (not single_frame)))
+         (file (lispm-desktop-automation-capture-path capture))
+         result)
+    ;; Agent reads the attachment again on later turns, even if PATH is reused.
+    (unwind-protect
+        (progn
+          (when destination
+            (when (file-directory-p destination)
+              (error "Screenshot destination is a directory: %s" destination))
+            (copy-file file destination t))
+          (setq result
+                (lispm-tool-result
+                 (format "Captured %s (%dx%d, scale=%.2fx%.2f, layers=%d): %s"
+                         (lispm-desktop-automation-capture-target-id capture)
+                         (lispm-desktop-automation-capture-width capture)
+                         (lispm-desktop-automation-capture-height capture)
+                         (lispm-desktop-automation-capture-scale-x capture)
+                         (lispm-desktop-automation-capture-scale-y capture)
+                         (length (lispm-desktop-automation-capture-layers capture))
+                         (or destination file))
+                 (list file))))
+      (unless result (delete-file file)))))
 #+end_src

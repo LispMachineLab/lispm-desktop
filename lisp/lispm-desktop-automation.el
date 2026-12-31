@@ -30,6 +30,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
 (require 'bindat)
 (require 'lispm-desktop-display)
 
@@ -46,15 +47,56 @@
   "A screenshot file, its pixel dimensions and the frames it shows."
   path width height scale-x scale-y target-id layers)
 
+(declare-function lispm-desktop-editor--in-workspace-p "lispm-desktop-editor" (&optional frame))
+(defvar lispm-desktop-browser-workspace-name)
+
+(defun lispm-desktop-automation--visible-target-p (frame)
+  "Return non-nil if FRAME and its parents are visible desktop surfaces."
+  (and (frame-live-p frame)
+       (eq (frame-visible-p frame) t)
+       (not (frame-parameter frame 'lispm-desktop-pooled))
+       (not (frame-parameter frame 'lispm-desktop-buried))
+       (not (frame-parameter frame 'lispm-desktop-hidden))
+       (let ((parent (frame-parent frame)))
+         (or (not parent) (lispm-desktop-automation--visible-target-p parent)))))
+
+(defun lispm-desktop-automation--workspace-frame (id screen)
+  "Return SCREEN only while it shows the foreground workspace of ID."
+  (and (eq id (lispm-desktop-apps-frontmost))
+       (lispm-desktop-apps-full-screen-p id)
+       (lispm-desktop-apps-screen-p screen)
+       (pcase id
+         ('editor (and (fboundp 'lispm-desktop-editor--in-workspace-p)
+                       (lispm-desktop-editor--in-workspace-p screen)))
+         ('browser (and (bound-and-true-p lispm-desktop-browser-workspace-name)
+                        (equal (alist-get 'name (tab-bar--current-tab nil screen))
+                               lispm-desktop-browser-workspace-name))))
+       screen))
+
+(defun lispm-desktop-automation--named-frame (id)
+  "Find the frontmost visible window of kind ID or its active workspace."
+  ;; Match desktop_windows order.  Modal windows have a kind but no
+  ;; registry entry, and several prompts may be open at the same time.
+  (let* ((screen (lispm-desktop-apps-screen))
+         (matches (lambda (frame)
+                    (and (eq id (lispm-desktop-app-window-id frame))
+                         (lispm-desktop-automation--visible-target-p frame)))))
+    (or (seq-find matches (lispm-desktop-apps-windows-in-order screen))
+        (seq-find matches (lispm-desktop-apps-windows-out-in-order screen))
+        (seq-find matches (lispm-desktop-apps-windows screen))
+        ;; A registered window can be on a different screen.  A stale
+        ;; entry must not select another application or the screen behind it.
+        (if-let* ((registered (lispm-desktop-app-window-frame id)))
+            (and (eq id (lispm-desktop-app-window-id registered)) registered)
+          (lispm-desktop-automation--workspace-frame id screen)))))
+
 (defun lispm-desktop-automation--resolve-target-frame (window)
   "Find the open content frame named by WINDOW, or the desktop by default."
   (let ((frame (cond ((framep window) window)
                      ((memq window '(nil desktop)) (lispm-desktop-apps-screen))
                      ((eq window 'selected) (selected-frame))
-                     (t (lispm-desktop-app-window-frame window)))))
-    (unless (and (frame-live-p frame)
-                 (eq (frame-visible-p frame) t)
-                 (not (frame-parameter frame 'lispm-desktop-pooled)))
+                     (t (lispm-desktop-automation--named-frame window)))))
+    (unless (lispm-desktop-automation--visible-target-p frame)
       (signal 'lispm-desktop-automation-target-error
               (list (format "No visible window matching %s" window))))
     frame))
@@ -67,20 +109,21 @@
                            (eq (frame-visible-p child) t))
                  append (lispm-desktop-automation--frame-tree child))))
 
-(defun lispm-desktop-automation--ensure-snapshot ()
-  "Load the NS snapshot function, building the display module if needed."
+(defun lispm-desktop-automation--ensure-snapshot (frame)
+  "Load the NS snapshot function for FRAME, building it if needed."
   (unless (fboundp 'lispm-desktop-display-module-snapshot-frames)
     (when (featurep 'lispm-desktop-display-module)
       (signal 'lispm-desktop-automation-unavailable
               '("Restart Emacs to replace the older LispM display module")))
     ;; Standalone applications usually start this build.  A desktop
     ;; without any standalone windows may be using the module first here.
-    (when (lispm-desktop-display-build)
-      (with-timeout (15 (signal 'lispm-desktop-automation-unavailable
-                                '("Display module still building. Retry the screenshot")))
-        (while lispm-desktop-display--building
-          (accept-process-output nil 0.05)))
-      (lispm-desktop-display-load))
+    ;; A cached build returns nil when called without a callback.
+    (lispm-desktop-display-build)
+    (with-timeout (15 (signal 'lispm-desktop-automation-unavailable
+                              '("Display module still building. Retry the screenshot")))
+      (while lispm-desktop-display--building
+        (accept-process-output nil 0.05)))
+    (lispm-desktop-display-load frame)
     ;; Exporting a window to a separate app also needs CAContext.  Taking
     ;; a snapshot needs only the views, so check the actual function.
     (unless (fboundp 'lispm-desktop-display-module-snapshot-frames)
@@ -130,7 +173,7 @@ On macOS, COMPOSITE includes the floating frame and visible descendants."
     (unless (display-graphic-p frame)
       (signal 'lispm-desktop-automation-unavailable
               '("Screenshot capture requires a graphical Emacs frame")))
-    (cond (ns (lispm-desktop-automation--ensure-snapshot))
+    (cond (ns (lispm-desktop-automation--ensure-snapshot frame))
           ((not (fboundp 'x-export-frames))
            (signal 'lispm-desktop-automation-unavailable
                    '("This graphical Emacs build has no PNG frame exporter"))))

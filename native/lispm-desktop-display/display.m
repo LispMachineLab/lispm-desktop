@@ -402,6 +402,20 @@ Faccessory (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
   return env->intern (env, "t");
 }
 
+/* An exported window is hidden in Emacs by -layout.  Its application
+   displays the layer at full opacity, even while the source is clear.  */
+static CGFloat
+snapshot_child_alpha (NSWindow *window)
+{
+  CGFloat alpha = [window alphaValue];
+  if (alpha == 0.0)
+    for (LispMDisplayExport *export in [exports objectEnumerator])
+      for (LispMDisplayLayer *layer in export.layers)
+        if (layer.window == window)
+          return 1.0;
+  return alpha;
+}
+
 /* Draw each EmacsView in the root view's coordinates.  Cocoa measures
    screen Y from the bottom.  Emacs's flipped layers start at the top.
    Use one bitmap at the root's backing scale, even across displays.  */
@@ -439,10 +453,23 @@ Fsnapshot (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
               CGContextScaleCTM (ctx, scale, -scale);
             }
 
+          /* Keep the requested frame's own pixels.  Each child window
+             blends once over the result, including where its sublayers
+             overlap one another.  */
+          CGFloat alpha = i == 0 ? 1.0 : snapshot_child_alpha (window);
+          if (alpha == 0.0)
+            continue;
           CGContextSaveGState (ctx);
           CGContextTranslateCTM (ctx, NSMinX (rect) - NSMinX (base),
                                  NSMaxY (base) - NSMaxY (rect));
+          if (alpha < 1.0)
+            {
+              CGContextSetAlpha (ctx, alpha);
+              CGContextBeginTransparencyLayerWithRect (ctx, [view bounds], NULL);
+            }
           [layer renderInContext: ctx];
+          if (alpha < 1.0)
+            CGContextEndTransparencyLayer (ctx);
           CGContextRestoreGState (ctx);
         }
 
