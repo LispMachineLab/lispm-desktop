@@ -819,7 +819,9 @@ its input and output separately, including a change of question."
                            (bound-and-true-p lispm-desktop-genera--listener-input)
                            (bound-and-true-p lispm-desktop-genera--listener-working-text)
                            (bound-and-true-p lispm-desktop-genera--listener-output)
+                           (bound-and-true-p lispm-desktop-genera--listener-transcript)
                            (bound-and-true-p lispm-desktop-genera--listener-ai-active)
+                           (lispm-desktop--picture-in-use)
                            (when (fboundp 'lispm-desktop-genera--approval-token)
                              (lispm-desktop-genera--approval-token)))))))))
 

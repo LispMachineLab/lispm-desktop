@@ -342,5 +342,18 @@
             (lispm-desktop--render win))
           (should (equal (buffer-string) "recovered")))))))
 
+(ert-deftest lispm-desktop-test-surface-render-inputs-tracks-genera-transcript-and-picture ()
+  "Genera render inputs change when transcript or wallpaper changes."
+  (lispm-desktop-test--with-replay-window win
+    (let ((lispm-desktop-look 'genera)
+          (lispm-desktop-genera--listener-transcript '("old"))
+          (lispm-desktop-picture nil))
+      (let ((before (lispm-desktop--render-inputs win)))
+        (let ((lispm-desktop-genera--listener-transcript '("old" "new")))
+          (should-not (equal before (lispm-desktop--render-inputs win))))
+        (cl-letf (((symbol-function 'lispm-desktop--picture-in-use)
+                   (lambda () '("/tmp/wall.png" . fill))))
+          (should-not (equal before (lispm-desktop--render-inputs win))))))))
+
 (provide 'lispm-desktop-test-render-replay)
 ;;; lispm-desktop-test-render-replay.el ends here
