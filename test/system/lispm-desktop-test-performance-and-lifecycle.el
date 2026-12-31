@@ -229,6 +229,55 @@
               (funcall callback)))
           (should (= draws 1)))))))
 
+(ert-deftest lispm-desktop-test-sidebar-refit-restores-window-context ()
+  "A delayed refit measures its target, not the window selected meanwhile."
+  (save-window-excursion
+    (let* ((target (selected-window))
+           (other (split-window target nil 'below))
+           (buffer (generate-new-buffer " *sidebar-refit-context*"))
+           (noninteractive nil) callback (draws 0))
+      (unwind-protect
+          (progn
+            (set-window-buffer target buffer)
+            (select-window other)
+            (cl-letf (((symbol-function 'run-at-time)
+                       (lambda (_delay _repeat fn) (setq callback fn) fn)))
+              (lispm-desktop-sidebar-layout-refit
+               target t
+               (lambda (window)
+                 (should (eq window target))
+                 (should (eq (selected-window) target))
+                 (should (eq (selected-frame) (window-frame target)))
+                 (should (eq (current-buffer) buffer))
+                 (cl-incf draws)))
+              (funcall callback)
+              (should (= draws 1))
+              (should (eq (selected-window) other))))
+        (kill-buffer buffer)))))
+
+(ert-deftest lispm-desktop-test-sidebar-refit-cross-frame ()
+  "A refit after switching frames uses the original frame and restores focus."
+  (skip-unless (display-graphic-p))
+  (let* ((original (selected-frame))
+         (target (selected-window))
+         (other (make-frame '((visibility . nil))))
+         (noninteractive nil) callback (draws 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 'run-at-time)
+                   (lambda (_delay _repeat fn) (setq callback fn) fn)))
+          (lispm-desktop-sidebar-layout-refit
+           target t
+           (lambda (_)
+             (should (eq (selected-frame) original))
+             (should (eq (selected-window) target))
+             (cl-incf draws)))
+          (select-frame other)
+          (funcall callback)
+          (should (= draws 1))
+          (should (eq (selected-frame) other)))
+      (select-frame original)
+      (delete-frame other))))
+
 (ert-deftest lispm-desktop-test-surface-on-window-change-dedup ()
   "`lispm-desktop--on-window-change' skips redundant renders at identical desktop state."
   (with-temp-buffer
