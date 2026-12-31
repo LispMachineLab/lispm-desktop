@@ -21,6 +21,7 @@
 (require 'lispm-desktop-app-window)
 (require 'lispm-desktop-i18n)
 (require 'lispm-desktop-look)
+(require 'lispm-desktop-browser-address "browser/lispm-desktop-browser-address")
 
 (declare-function xwidget-at "xwidget" (pos))
 (declare-function xwidget-webkit-uri "xwidget" (xwidget))
@@ -577,20 +578,27 @@ alone.  This is on `lispm-browser-extensions-changed-hook'."
 
 ;;;;; Address window
 
-(defvar-local lispm-desktop-browser--address-start nil
-  "Marker at the start of the editable address in the address buffer.")
-
 (defvar-local lispm-desktop-browser--address-edited nil
   "Non-nil once the address was edited since the address buffer was filled.
 An edited address is kept while the page stays put; see
 `lispm-desktop-browser--sync'.")
 
-(defvar-local lispm-desktop-browser--field nil
-  "Overlay drawing the address as an edit field.")
-
-(defun lispm-desktop-browser--note-address-edit (&rest _)
-  "Record that the address was edited, from `after-change-functions'."
-  (setq lispm-desktop-browser--address-edited t))
+(defun lispm-desktop-browser--note-address-edit (&optional beg end _old-len)
+  "Record that the address was edited and strip line breaks from BEG to END.
+Called from `after-change-functions'."
+  (setq lispm-desktop-browser--address-edited t)
+  (when (and lispm-desktop-browser--address-start
+             (integerp beg) (integerp end) (< beg end))
+    (let ((inhibit-modification-hooks t)
+          (start (max beg (marker-position lispm-desktop-browser--address-start))))
+      (when (< start end)
+        (save-excursion
+          (save-match-data
+            (goto-char start)
+            (while (re-search-forward "[\r\n]+" end t)
+              (let ((removed (- (match-end 0) (match-beginning 0))))
+                (replace-match "" t t)
+                (setq end (- end removed))))))))))
 
 (defvar lispm-desktop-browser-bookmarks-button-map
   (let ((map (make-sparse-keymap)))
@@ -642,44 +650,59 @@ inhibited and the edit mark cleared."
               " "
               (propertize (lispm-desktop-tr "Location:") 'face 'lispm-desktop-platinum-toolbar-label)
               " ")
+      (setq lispm-desktop-browser--prefix-width
+            (string-pixel-width (buffer-substring (point-min) (point)) (current-buffer)))
       (add-text-properties (point-min) (point)
                            '(read-only t rear-nonsticky (read-only)))
-      (setq lispm-desktop-browser--address-start (copy-marker (point)))
-      (insert (or uri ""))
-      (lispm-desktop-browser--draw-field)
-      (when-let* ((window (get-buffer-window (current-buffer))))
-        (set-window-point window (point-max))))))
+      (setq lispm-desktop-browser--address-start (copy-marker (point))
+            lispm-desktop-browser--field-scroll 0)
+      (insert (lispm-desktop-browser--sanitize-address uri))
+      (when-let* ((window (or (lispm-desktop-browser--address-window)
+                              (get-buffer-window (current-buffer) t))))
+        (set-window-point window lispm-desktop-browser--address-start)
+        (set-window-hscroll window 0))
+      (lispm-desktop-browser--draw-field))))
 
 (defun lispm-desktop-browser--draw-field ()
-  "Draw the address as Mac OS 9's edit text field: framed in black, in the
-list colour, reaching across the toolbar to a few pixels short of its
-right edge, or of the extension buttons that end it; ringed in the focus
-colour while it has the keyboard.  The field grows as the address is
-typed at its end."
-  (let ((face (if (eq (selected-window) (get-buffer-window (current-buffer)))
-                  'lispm-ui-field-focused
-                'lispm-ui-field))
-        (extensions (lispm-desktop-browser--extension-buttons)))
+  "Draw the address as Mac OS 9's edit text field.
+Overflowing text pans inside the field while focused and elides at the
+right edge while unfocused."
+  (let* ((window (or (lispm-desktop-browser--address-window)
+                     (get-buffer-window (current-buffer) t)))
+         (focused (and window (eq (selected-window) window)))
+         (face (if focused 'lispm-ui-field-focused 'lispm-ui-field))
+         (extensions (lispm-desktop-browser--extension-buttons))
+         (right-margin (+ 12 (if extensions (+ (cdr extensions) 8) 0))))
+    (setq lispm-desktop-browser--field-right-margin right-margin)
     (unless lispm-desktop-browser--field
       (setq lispm-desktop-browser--field (make-overlay 1 1 nil nil t)))
     (overlay-put lispm-desktop-browser--field 'face face)
+    (overlay-put lispm-desktop-browser--field 'display nil)
     (overlay-put lispm-desktop-browser--field 'before-string
                  (propertize " " 'face face 'display '(space :width (4))))
     ;; The cursor at the address's end stands on the field's blank rest,
     ;; then come the extension buttons.
     (overlay-put lispm-desktop-browser--field 'after-string
                  (concat (propertize " " 'face face 'cursor t
-                                     'display `(space :align-to (- right (,(+ 12 (if extensions (+ (cdr extensions) 8) 0))))))
+                                     'display `(space :align-to (- right (,right-margin))))
                          (if extensions
                              (concat (lispm-desktop-platinum-space 8) (car extensions))
                            "")))
     (when lispm-desktop-browser--address-start
-      (move-overlay lispm-desktop-browser--field lispm-desktop-browser--address-start (point-max)))))
+      (move-overlay lispm-desktop-browser--field lispm-desktop-browser--address-start (point-max)))
+    (lispm-desktop-browser--sync-field-viewport window focused face right-margin)))
 
 (defun lispm-desktop-browser--field-focus (window)
   "Ring the address field while its window has the keyboard, and not after.
 This is a buffer-local `window-selection-change-functions' function."
   (with-current-buffer (lispm-desktop-browser--address-buffer)
+    (when-let* ((address-window (or (lispm-desktop-browser--address-window)
+                                    (get-buffer-window (current-buffer) t)))
+                ((not (eq (selected-window) address-window)))
+                (start lispm-desktop-browser--address-start))
+      (setq lispm-desktop-browser--field-scroll 0)
+      (set-window-point address-window start)
+      (set-window-hscroll address-window 0))
     (lispm-desktop-browser--draw-field))
   (when (window-live-p window)
     (lispm-desktop-platinum-redraw-title-bars (window-frame window))))
@@ -744,7 +767,8 @@ click all of it."
     (when (< (point) start)
       (goto-char start))
     (when (and (mark t) (< (mark t) start))
-      (set-marker (mark-marker) start))))
+      (set-marker (mark-marker) start))
+    (lispm-desktop-browser--sync-field-viewport)))
 
 (defconst lispm-desktop-browser-keys
   '(("C-l" . lispm-desktop-browser-focus-address)
@@ -864,6 +888,9 @@ toolbar.
   (face-remap-add-relative 'mode-line-inactive 'lispm-desktop-platinum-toolbar)
   (display-line-numbers-mode -1)
   (visual-line-mode -1)
+  ;; `visual-line-mode -1' resets `truncate-lines' to nil; keep the address bar single-line.
+  (setq-local truncate-lines t
+              fringe-indicator-alist (cons '(truncation nil nil) fringe-indicator-alist))
   (add-hook 'pre-command-hook #'lispm-desktop-browser--replace-marked-address nil t)
   (add-hook 'post-command-hook #'lispm-desktop-browser--keep-in-field nil t)
   (add-hook 'after-change-functions #'lispm-desktop-browser--note-address-edit nil t)

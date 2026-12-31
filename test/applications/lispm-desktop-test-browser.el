@@ -236,6 +236,78 @@ start."
               (should (equal (list (mark) (point)) (list (1+ start) (+ start 5))))))
         (kill-buffer buffer)))))
 
+(ert-deftest lispm-desktop-test-browser-long-url-stays-single-line ()
+  "An ultra-long URL never wraps and pans inside a fixed inner viewport.
+`truncate-lines' remains enabled after `visual-line-mode' is turned off,
+unfocused overflowing tails elide with an ellipsis and full-URL tooltip
+while keeping visible prefix characters directly clickable, and focused
+cursor motion pans left/right inside the field with `window-hscroll' at 0."
+  (let ((buffer (lispm-desktop-browser--address-buffer))
+        (long-url (concat "https://example.com/" (make-string 240 ?a) "?q=1")))
+    (cl-letf (((symbol-function 'lispm-browser-shown-buffer) #'ignore)
+              ((symbol-function 'lispm-desktop-browser--bookmarks-button) (lambda () "Bookmarks"))
+              ((symbol-function 'lispm-ui-icon) (lambda (_) "*"))
+              ((symbol-function 'lispm-desktop-browser--extension-buttons) #'ignore))
+      (unwind-protect
+          (save-window-excursion
+            (let* ((top (selected-window))
+                   (bottom (split-window top nil 'below)))
+              (set-window-buffer top buffer)
+              (with-current-buffer buffer
+                (should truncate-lines)
+                (should (equal (assq 'truncation fringe-indicator-alist)
+                               '(truncation nil nil))))
+              ;; Select the bottom window so the address field is unfocused.
+              (select-window bottom)
+              (cl-letf (((symbol-function 'window-body-width)
+                         (lambda (_win &optional pixelwise) (if pixelwise 80 80))))
+                (let ((expected (concat long-url "ignored-line")))
+                  (lispm-desktop-browser--render-address (concat long-url "\nignored-line"))
+                  (with-current-buffer buffer
+                    (should (= (count-lines (point-min) (point-max)) 1))
+                    (should (equal (lispm-desktop-browser--edited-address) expected))
+                    (should (= (window-point top)
+                               (marker-position lispm-desktop-browser--address-start)))
+                    (should (= (window-hscroll top) 0))
+                    ;; Visible prefix stays real text; only the overflowing tail is elided.
+                    (should-not (overlay-get lispm-desktop-browser--field 'display))
+                    (should (equal (overlay-get lispm-desktop-browser--field 'help-echo) expected))
+                    (should-not (and lispm-desktop-browser--field-left
+                                     (overlay-buffer lispm-desktop-browser--field-left)))
+                    (should (overlay-buffer lispm-desktop-browser--field-right))
+                    (should (equal (overlay-get lispm-desktop-browser--field-right 'display) "…"))
+                    (should (> (overlay-start lispm-desktop-browser--field-right)
+                               (marker-position lispm-desktop-browser--address-start)))
+                    (should (= (overlay-end lispm-desktop-browser--field-right) (point-max))))
+                  ;; Focusing and moving to the end pans the inner viewport right, keeping hscroll 0.
+                  (select-window top)
+                  (goto-char (point-max))
+                  (lispm-desktop-browser--keep-in-field)
+                  (with-current-buffer buffer
+                    (should (= (window-hscroll top) 0))
+                    (should (> lispm-desktop-browser--field-scroll 0))
+                    (should (overlay-buffer lispm-desktop-browser--field-left))
+                    (should (eq (overlay-get lispm-desktop-browser--field-left 'invisible) t))
+                    (should-not (and lispm-desktop-browser--field-right
+                                     (overlay-buffer lispm-desktop-browser--field-right))))
+                  ;; Moving back to the start pans the inner viewport left to 0.
+                  (goto-char lispm-desktop-browser--address-start)
+                  (lispm-desktop-browser--keep-in-field)
+                  (with-current-buffer buffer
+                    (should (= (window-hscroll top) 0))
+                    (should (= lispm-desktop-browser--field-scroll 0))
+                    (should-not (and lispm-desktop-browser--field-left
+                                     (overlay-buffer lispm-desktop-browser--field-left)))
+                    (should (overlay-buffer lispm-desktop-browser--field-right))
+                    (should (eq (overlay-get lispm-desktop-browser--field-right 'invisible) t))
+                    (should-not (overlay-get lispm-desktop-browser--field-right 'display))
+                    ;; Inserting text with newlines strips CR/LF to stay single-line.
+                    (goto-char (point-max))
+                    (insert "\r\nsecond-line")
+                    (should (= (count-lines (point-min) (point-max)) 1))
+                    (should-not (string-match-p "[\r\n]" (buffer-string))))))))
+        (kill-buffer buffer)))))
+
 (ert-deftest lispm-desktop-test-throbber-turns-while-loading ()
   "The throbber turns while the shown page loads and rests once it is done."
   (let ((lispm-desktop-browser--throbber-frame nil)
