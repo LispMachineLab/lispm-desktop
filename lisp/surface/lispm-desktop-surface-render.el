@@ -831,18 +831,13 @@ its input and output separately, including a change of question."
 (defun lispm-desktop--replace-surface (window buffer inputs page icons &optional native-root)
   "Install PAGE and TTY ICONS in BUFFER if WINDOW still matches INPUTS.
 When NATIVE-ROOT is non-nil, PAGE is native Genera root text.
-Return non-nil on success.  A resize during insertion cancels the edit
-just like an error, but requests another pass instead of signaling."
+Return non-nil on success; a resize cancels the edit and requests replay."
   (with-current-buffer buffer
     (pcase-let* ((`(,width ,height ,key . ,_) inputs)
                  (inhibit-read-only t)
-                 (old-point (point))
-                 (old-cursor (window-point window))
-                 (old-start (window-start window))
-                 (old-scroll (window-hscroll window))
-                 (old-icons nil)
-                 (placing nil)
-                 (committed nil))
+                 (old-point (point)) (old-cursor (window-point window))
+                 (old-start (window-start window)) (old-scroll (window-hscroll window))
+                 (old-icons nil) (placing nil) (committed nil))
       (unwind-protect
           (setq committed
                 (catch 'lispm-desktop-stale
@@ -853,31 +848,19 @@ just like an error, but requests another pass instead of signaling."
                       (unless (lispm-desktop--render-current-p window buffer inputs)
                         (throw 'lispm-desktop-stale nil))
                       (save-current-buffer
-                        (cond
-                         (native-root
+                        (if (and (stringp page) (not native-root))
+                            (progn (setq old-icons lispm-desktop-tty-images--wanted placing t)
+                                   (lispm-desktop-tty-images-show window icons))
+                          ;; Flush the old image from the desktop's frame so a drag does
+                          ;; not heap up full-window SVGs or collide in the image cache.
                           (when lispm-desktop--image
-                            (image-flush lispm-desktop--image (window-frame window))))
-                         ((stringp page)
-                          (setq old-icons lispm-desktop-tty-images--wanted
-                                placing t)
-                          (lispm-desktop-tty-images-show window icons))
-                         (t
-                          ;; Each drawing is a new image as large as the window; the
-                          ;; last one is let go at once, or a drag would heap them up.
-                          ;; It is let go from the desktop's frame, which Emacs then
-                          ;; draws anew: the new image may take the last one's place
-                          ;; in the image cache, and so look the same to redisplay.
-                          ;; From every frame, the frame drawn anew would be the
-                          ;; first that shares the cache, not the desktop's.
-                          (when lispm-desktop--image
-                            (image-flush lispm-desktop--image (window-frame window))))))
+                            (image-flush lispm-desktop--image (window-frame window)))))
                       (unless (lispm-desktop--render-current-p window buffer inputs)
                         (throw 'lispm-desktop-stale nil))
                       (goto-char pt)
                       (when (or (not (and (> (buffer-size) 0)
                                           (get-text-property (point-min) 'lispm-desktop-native-root)))
-                                (<= (count-lines (point-min) (point-max))
-                                    (window-body-height window)))
+                                (<= (count-lines (point-min) (point-max)) (window-body-height window)))
                         (set-window-start window (point-min) t))
                       (set-window-point window pt)
                       (set-window-hscroll window 0)
