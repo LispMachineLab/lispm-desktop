@@ -97,6 +97,7 @@
 (declare-function xwidget-webkit-goto-history "xwidget.c" (xwidget rel-pos))
 (defvar xwidget-webkit-mode-map)
 (declare-function lispm-ui-icon "lispm-ui-icons" (name))
+(declare-function lispm-desktop-platinum-raise-window "lispm-desktop-platinum-frames" (frame))
 (defvar lispm-desktop-platinum-window-title)
 (defvar lispm-desktop-platinum-window-icon)
 (defvar lispm-desktop-platinum-box-functions)
@@ -449,6 +450,9 @@ a frame growing or shrinking changes it, unless it is alone in its frame,
 as in a rolled-up browser.  This is a buffer-local
 `window-size-change-functions' function."
   (unless (frame-root-window-p window)
+    (when (buffer-live-p (window-buffer window))
+      (with-current-buffer (window-buffer window)
+        (lispm-desktop-browser--draw-field)))
     (let ((window-resize-pixelwise t))
       (fit-window-to-buffer window nil nil nil nil t))
     (when-let* ((page (lispm-desktop-browser--window)))
@@ -571,9 +575,38 @@ full-screen editor, whose workspace it would cover."
   :name (lispm-desktop-tr-noop "Browser") :geometry #'lispm-desktop-browser--default-geometry
   :roll #'lispm-desktop-browser--roll :hidden-by #'lispm-desktop-browser--hidden-by)
 
+(defconst lispm-desktop-browser--min-width 720
+  "Minimum usable pixel width when opening the floating browser.")
+
+(defconst lispm-desktop-browser--min-height 520
+  "Minimum usable pixel height when opening the floating browser.")
+
+(defun lispm-desktop-browser--usable-geometry-p (place screen)
+  "Return non-nil when PLACE is large enough for a browser window on SCREEN."
+  (pcase-let* ((`(,_ ,_ ,width ,height) place)
+               (`(,_ ,_ ,def-w ,def-h) (lispm-desktop-browser--default-geometry screen))
+               (min-w (min lispm-desktop-browser--min-width def-w))
+               (min-h (min lispm-desktop-browser--min-height def-h)))
+    (and (numberp width) (numberp height)
+         (>= width min-w) (>= height min-h))))
+
+(defun lispm-desktop-browser--ensure-usable-size (frame screen)
+  "Expand floating browser FRAME to default geometry when too small on SCREEN."
+  (when (and (frame-live-p frame)
+             (not (lispm-desktop-tty-p screen))
+             (not (lispm-desktop-browser--usable-geometry-p
+                   (lispm-desktop-apps--geometry frame) screen)))
+    (lispm-desktop-apps-apply-window-geometry
+     frame (lispm-desktop-browser--default-geometry screen))))
+
 (defun lispm-desktop-browser--make-frame (screen)
   "Return the floating browser's child frame of SCREEN, not yet shown, on the
 empty buffer until a page shows in it."
+  (when-let* ((saved (alist-get 'browser lispm-desktop-app-window--geometry))
+              ((not (lispm-desktop-tty-p screen)))
+              ((not (lispm-desktop-browser--usable-geometry-p saved screen))))
+    (setq lispm-desktop-app-window--geometry
+          (assq-delete-all 'browser lispm-desktop-app-window--geometry)))
   (with-current-buffer (lispm-desktop-empty-buffer)
     (lispm-desktop-app-window-make-frame 'browser screen)))
 
@@ -590,14 +623,24 @@ desktop show with it."
     (unless (lispm-desktop-browser-floating-p)
       (setq lispm-desktop-browser--frame (lispm-desktop-browser--make-frame screen)))
     (lispm-desktop-browser--unshade)
-    (with-selected-frame lispm-desktop-browser--frame
-      (cond ((lispm-desktop-browser--window)
-             (when shown (set-window-buffer (lispm-desktop-browser--window) shown)))
-            (browser (set-window-buffer (frame-first-window) browser))
-            (t (select-window (frame-first-window))
-               (xwidget-webkit-browse-url lispm-browser-home-url t)))
-      (lispm-desktop-browser--ensure-layout))
+    (lispm-desktop-browser--ensure-usable-size lispm-desktop-browser--frame screen)
     (lispm-desktop-apps-show-window lispm-desktop-browser--frame)
+    (lispm-desktop-browser--ensure-usable-size lispm-desktop-browser--frame screen)
+    (lispm-desktop-platinum-raise-window lispm-desktop-browser--frame)
+    (with-selected-frame lispm-desktop-browser--frame
+      (let ((target (or (lispm-desktop-browser--window)
+                        (let ((first (frame-first-window)))
+                          (if (window-dedicated-p first)
+                              (split-window first nil 'below)
+                            first)))))
+        (cond ((lispm-desktop-browser--window)
+               (when shown (set-window-buffer (lispm-desktop-browser--window) shown)))
+              (browser (set-window-buffer target browser))
+              (t (select-window target)
+                 (xwidget-webkit-browse-url lispm-browser-home-url t))))
+      (lispm-desktop-browser--ensure-layout)
+      (lispm-desktop-browser--fit-address)
+      (lispm-desktop-browser--fit-xwidgets lispm-desktop-browser--frame))
     (select-frame-set-input-focus lispm-desktop-browser--frame)
     (select-window (or (lispm-desktop-browser--window) (frame-first-window lispm-desktop-browser--frame)))
     (lispm-desktop-apps-set-frontmost 'browser)))

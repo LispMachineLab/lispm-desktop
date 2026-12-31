@@ -19,9 +19,25 @@
 
 (defvar lispm-desktop-genera--doc-height)
 (defvar lispm-desktop-genera--footer-height)
+(defvar lispm-desktop-genera--listener-transcript nil
+  "Recent (COMMAND . OUTPUT) entries shown in the scrollable root Listener.")
+(defconst lispm-desktop-genera--transcript-limit 50
+  "Maximum number of completed exchanges kept in the root Listener transcript.")
+(defvar lispm-desktop-platinum-coach-mark)
+(declare-function lispm-desktop-genera--look-p "lispm-desktop-genera" (&optional look))
+(declare-function lispm-desktop--picture-in-use "lispm-desktop-surface" ())
 (declare-function lispm-system-agent "lispm-bar" ())
 (declare-function lispm-agent-working-p "lispm-core" (agent))
 (declare-function lispm-desktop-agent-enabled-p "lispm-desktop" ())
+
+(defun lispm-desktop-genera--native-root-p (&optional _window)
+  "Return non-nil when the root desktop uses Genera's scrollable native buffer.
+Falls back to the SVG surface when a wallpaper picture or coach mark is active."
+  (and (fboundp 'lispm-desktop-genera--look-p)
+       (lispm-desktop-genera--look-p)
+       (not (and (fboundp 'lispm-desktop--picture-in-use)
+                 (lispm-desktop--picture-in-use)))
+       (not (bound-and-true-p lispm-desktop-platinum-coach-mark))))
 
 (defun lispm-desktop-genera--output-tail (suffix width rows)
   "Fit a bounded SUFFIX of streaming output into WIDTH by ROWS.
@@ -356,13 +372,87 @@ Omit the subtitle when the screen already carries a PANE-LABEL."
 
 (defun lispm-desktop-genera--desktop-footer (window)
   "Return the height reserved below floating apps on desktop WINDOW.
-The canvas ends one pixel above the Who-Line.  A wallpaper has no canvas
-prompt or documentation, but still has a Who-Line."
+When the native scrollable Listener is active, the bottom chrome already lives
+in `mode-line-format' outside `window-inside-pixel-edges', so no extra pixels
+are subtracted.  For the legacy SVG canvas, reserve the footer above Who-Line."
   (let ((buffer (window-buffer window)))
     (when (eq buffer (get-buffer lispm-desktop-buffer-name))
-      (if (buffer-local-value 'lispm-desktop-genera--welcome-cursor-xy buffer)
-          (1+ lispm-desktop-genera--footer-height)
-        0))))
+      (cond
+       ((and (> (buffer-size buffer) 0)
+             (with-current-buffer buffer
+               (get-text-property (point-min) 'lispm-desktop-native-root)))
+        0)
+       ((buffer-local-value 'lispm-desktop-genera--welcome-cursor-xy buffer)
+        (1+ lispm-desktop-genera--footer-height))
+       (t 0)))))
+
+(defun lispm-desktop-genera--header-chrome ()
+  "Return the fixed top double-rule frame SVG for Genera's root `header-line'."
+  (when (and (display-images-p) (lispm-desktop-genera--native-root-p))
+    (pcase-let* ((`(,bg ,fg . ,_) (lispm-desktop-genera--welcome-colors))
+                 (width (max 32 (window-pixel-width)))
+                 (svg (concat
+                       (format "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%d\" height=\"6\" viewBox=\"0 0 %d 6\">"
+                               width width)
+                       (format "<rect width=\"%d\" height=\"6\" fill=\"%s\"/>" width bg)
+                       (format "<rect x=\"0\" y=\"0\" width=\"%d\" height=\"3\" fill=\"%s\"/>" width fg)
+                       (format "<rect x=\"0\" y=\"0\" width=\"2\" height=\"6\" fill=\"%s\"/>" fg)
+                       (format "<rect x=\"%d\" y=\"0\" width=\"2\" height=\"6\" fill=\"%s\"/>"
+                               (- width 2) fg)
+                       (format "<rect x=\"4\" y=\"5\" width=\"%d\" height=\"1\" fill=\"%s\"/>"
+                               (max 0 (- width 8)) fg)
+                       "</svg>")))
+      (propertize " " 'display (create-image svg 'svg t :scale 1 :ascent 'center)))))
+
+(defun lispm-desktop-genera--bottom-chrome-svg (width who-text)
+  "Return the fixed bottom Genera chrome SVG of WIDTH pixels with WHO-TEXT.
+Stacks the `Dynamic Lisp Listener 1' pane bar, the 2-line inverse-video
+Mouse Documentation Line, and the white-ground Who-Line in one non-scrolling
+mode-line image."
+  (pcase-let* ((`(,bg ,fg . ,_) (lispm-desktop-genera--welcome-colors))
+               (width (max 64 width))
+               (pane-h 26)
+               (doc-h lispm-desktop-genera--doc-height)
+               (who-h 22)
+               (total-h (+ pane-h doc-h who-h))
+               (who-y (+ pane-h doc-h))
+               (bar-y 11)
+               (label-y 18))
+    (concat
+     (format "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%d\" height=\"%d\" viewBox=\"0 0 %d %d\">"
+             width total-h width total-h)
+     "<defs><pattern id=\"genera-hatch\" width=\"4\" height=\"4\" patternUnits=\"userSpaceOnUse\">"
+     (format "<rect width=\"4\" height=\"4\" fill=\"%s\"/>" bg)
+     (format "<path d=\"M-1,1 l2,-2 M0,4 l4,-4 M3,5 l2,-2\" stroke=\"%s\" stroke-width=\"1\"/>" fg)
+     "</pattern></defs>"
+     (format "<rect width=\"%d\" height=\"%d\" fill=\"%s\"/>" width total-h bg)
+     (format "<rect x=\"0\" y=\"0\" width=\"2\" height=\"%d\" fill=\"%s\"/>" pane-h fg)
+     (format "<rect x=\"%d\" y=\"0\" width=\"2\" height=\"%d\" fill=\"%s\"/>"
+             (- width 2) pane-h fg)
+     (format "<rect x=\"4\" y=\"0\" width=\"%d\" height=\"1\" fill=\"%s\"/>"
+             (max 0 (- width 8)) fg)
+     (when (> width 300)
+       (concat
+        (format "<text x=\"24\" y=\"%d\" font-family=\"Helvetica, Geneva, sans-serif\" font-size=\"12\" font-style=\"italic\" fill=\"%s\">Dynamic Lisp Listener 1</text>"
+                label-y fg)
+        (when (> width 360)
+          (concat
+           (format "<rect x=\"178.5\" y=\"%d.5\" width=\"%d\" height=\"7\" fill=\"url(#genera-hatch)\" stroke=\"%s\" stroke-width=\"1\"/>"
+                   bar-y (- width 204) fg)
+           (format "<rect x=\"178.5\" y=\"%d.5\" width=\"7\" height=\"7\" fill=\"%s\" stroke=\"%s\" stroke-width=\"1\"/>"
+                   bar-y bg fg)
+           (format "<rect x=\"%d.5\" y=\"%d.5\" width=\"7\" height=\"7\" fill=\"%s\" stroke=\"%s\" stroke-width=\"1\"/>"
+                   (- width 33) bar-y bg fg)))))
+     (format "<rect x=\"0\" y=\"%d\" width=\"%d\" height=\"3\" fill=\"%s\"/>"
+             (- pane-h 3) width fg)
+     (lispm-desktop-genera--welcome-doc-line-svg width pane-h doc-h bg fg)
+     (format "<rect x=\"0\" y=\"%d\" width=\"%d\" height=\"%d\" fill=\"%s\"/>"
+             who-y width who-h bg)
+     (format "<rect x=\"0\" y=\"%d\" width=\"%d\" height=\"1\" fill=\"%s\"/>"
+             who-y width fg)
+     (format "<text x=\"8\" y=\"%d\" xml:space=\"preserve\" font-family=\"Menlo, Monaco, monospace\" font-size=\"11\" fill=\"%s\">%s</text>"
+             (+ who-y 15) fg (lispm-desktop-genera--xml-escape who-text))
+     "</svg>")))
 
 (defun lispm-desktop-genera--doc-hints (columns &rest hints)
   "Fit complete HINTS in COLUMNS, keeping the most important first."
@@ -668,6 +758,191 @@ LOGO, when supplied, replaces the text logo on graphical displays."
           lispm-desktop-genera--welcome-cursor-xy nil)
     (concat (make-string (max 0 (/ (- height (length rows) extra) 3)) ?\n)
             (string-join rows "\n"))))
+
+(defun lispm-desktop-genera--native-keycap (label bg fg)
+  "Return LABEL styled as a 1-bit Genera keycap in FG on BG."
+  (propertize (concat " " label " ")
+              'face `(:foreground ,fg :background ,bg :weight bold
+                      :height 0.85 :box (:line-width (-1 . -1) :color ,fg))))
+
+(defun lispm-desktop-genera--native-herald-lines (width cols bg fg dim)
+  "Return centered Genera workstation herald lines for WIDTH and COLS."
+  (let* ((title-face `(:foreground ,fg :background ,bg :weight bold :slant italic
+                       :height ,(if (>= cols 28) 1.35 1.0)))
+         (body-face `(:foreground ,fg :background ,bg))
+         (emph-face `(:foreground ,fg :background ,bg :weight bold :slant italic))
+         (dim-face `(:foreground ,dim :background ,bg))
+         (center (lambda (str &optional visual-w)
+                   (let* ((lw (or visual-w (string-width str))))
+                     (concat (make-string (max 0 (/ (- width lw) 2)) ?\s) str))))
+         (host (or (system-name) "LISPM-HOST"))
+         (root-dir (abbreviate-file-name (or lispm-desktop-directory default-directory)))
+         (line1 (concat (propertize "This machine is " 'face body-face)
+                        (propertize host 'face emph-face)
+                        (propertize ", a LispM Workstation," 'face body-face)))
+         (line2 (concat (propertize "running on " 'face body-face)
+                        (propertize (format "GNU Emacs %s" emacs-version) 'face emph-face)
+                        (propertize (format " (%s)." system-configuration) 'face body-face)))
+         (sub1 (propertize (format "LispM Desktop Environment - Loaded from %s" root-dir)
+                           'face dim-face))
+         (sub2 (propertize "Multi-agent Lisp workstation with Dynamic Windows, Focus Mode, Editor and Control Panels."
+                           'face dim-face)))
+    (append
+     (list (funcall center (propertize "LispM Desktop™" 'face title-face)
+                    (if (>= cols 28) 19 14)))
+     (when (>= cols 44)
+       (list (funcall center line1)
+             (funcall center line2)))
+     (when (>= cols 60)
+       (list ""
+             (funcall center sub1)
+             (funcall center sub2))))))
+
+(defvar lispm-desktop-genera--desktop-version-cache nil
+  "Cached version string of LispM Desktop read from `lispm-desktop.el'.")
+
+(defun lispm-desktop-genera--desktop-version ()
+  "Return LispM Desktop's version string from `lisp/lispm-desktop.el'."
+  (or lispm-desktop-genera--desktop-version-cache
+      (let* ((file (and (boundp 'lispm-desktop-directory)
+                        (expand-file-name "lisp/lispm-desktop.el" lispm-desktop-directory)))
+             (ver (when (and (stringp file) (file-readable-p file))
+                    (with-temp-buffer
+                      (insert-file-contents file nil 0 1024)
+                      (when (re-search-forward "^;; Version:[ \t]+\\([^ \t\r\n]+\\)" nil t)
+                        (match-string 1))))))
+        (setq lispm-desktop-genera--desktop-version-cache (or ver "0.1")))))
+
+(defun lispm-desktop-genera--native-table-lines (left cols bg fg dim)
+  "Return the Genera version table lines (LispM Desktop and GNU Emacs) in COLS."
+  (when (>= cols 56)
+    (let ((sys-face `(:foreground ,fg :background ,bg))
+          (dim-face `(:foreground ,dim :background ,bg)))
+      (mapcar
+       (pcase-lambda (`(,sys ,ver ,note))
+         (concat left
+                 (propertize (format "%-16s" sys) 'face sys-face)
+                 (propertize (format "%-9s" ver) 'face dim-face)
+                 (propertize (truncate-string-to-width note (max 10 (- cols 25)) nil nil "…")
+                             'face dim-face)))
+       `(("LispM Desktop" ,(lispm-desktop-genera--desktop-version)
+          "Dynamic Windows, Who-Line and workstation chrome")
+         ("GNU Emacs" ,emacs-version
+          "Native Elisp runtime, Zmacs buffers and Listener"))))))
+
+(defun lispm-desktop-genera--native-rules-lines (left cols bg fg)
+  "Return the Genera Listener keycap instructions block in COLS."
+  (when (>= cols 52)
+    (let* ((body `(:foreground ,fg :background ,bg))
+           (ital `(:foreground ,fg :background ,bg :slant italic))
+           (rule (concat left (propertize (make-string cols ?─) 'face body)))
+           (ret (lispm-desktop-genera--native-keycap "RET" bg fg))
+           (guide (lispm-desktop-genera--native-keycap "C-c ?" bg fg))
+           (focus (lispm-desktop-genera--native-keycap "C-c T" bg fg))
+           (agent (lispm-desktop-genera--native-keycap "C-c a" bg fg))
+           (help (lispm-desktop-genera--native-keycap "C-h ?" bg fg)))
+      (list
+       rule
+       (concat left (propertize "You are typing to " 'face body)
+               (propertize "Dynamic Lisp Listener 1." 'face ital))
+       (concat left (propertize "Press " 'face body) ret
+               (propertize " to run a command, evaluate a Lisp form, or ask LispM." 'face body))
+       (concat left (propertize "Type \"Help Commands\" to list Command Processor commands, or \"clear\" to clear." 'face body))
+       (concat left (propertize "Press " 'face body) guide
+               (propertize " for the LispM Desktop Guide." 'face body))
+       (concat left (propertize "Press " 'face body) focus
+               (propertize " to enter Focus Mode (full-screen Agent & Lisp Listener)." 'face body))
+       (concat left (propertize "Press " 'face body) agent
+               (propertize " to switch or create an AI Agent session." 'face body))
+       (concat left (propertize "Press " 'face body) help
+               (propertize " for Emacs help and editing commands." 'face body))
+       (concat left (propertize "Right-click (or click [Select] on the Who-Line) to open the LispM System Menu." 'face body))
+       rule))))
+
+(defun lispm-desktop-genera--native-notice-lines (left cols bg fg dim)
+  "Return the classic Genera configuration tip and status lines in COLS."
+  (when (>= cols 52)
+    (let ((bold `(:foreground ,fg :background ,bg :weight bold))
+          (dim-face `(:foreground ,dim :background ,bg))
+          (ret-hint (if (lispm-desktop-genera-agent-ready-p)
+                        "or press Return to ask LispM, run a command, or evaluate a Lisp form."
+                      "or press Return to evaluate a command or Lisp form.")))
+      (list
+       (concat left (propertize "Use Control Panels or Configure to customize your workstation:" 'face bold))
+       (concat left (propertize "Appearance, Language, Security, AI Providers & Sandboxed Tools." 'face bold))
+       (concat left (propertize "Right-click or double-click anywhere for the LispM System Menu," 'face bold))
+       (concat left (propertize ret-hint 'face bold))
+       ""
+       (concat left (propertize "Status: All LispM Desktop subsystems are initialized and ready (AGPL-3.0-or-later)." 'face dim-face))))))
+
+(defun lispm-desktop-genera--native-transcript-lines (cols left body bold)
+  "Return formatted lines for `lispm-desktop-genera--listener-transcript' in COLS."
+  (let ((rows nil))
+    (pcase-dolist (`(,cmd . ,out) lispm-desktop-genera--listener-transcript)
+      (dolist (line (lispm-desktop-genera--wrap-lines (format "Command: %s" cmd) cols))
+        (push (concat left (propertize line 'face bold)) rows))
+      (dolist (line (lispm-desktop-genera--wrap-lines (or out "") cols))
+        (push (concat left (propertize line 'face body)) rows))
+      (push "" rows))
+    (nreverse rows)))
+
+(defun lispm-desktop-genera-root-text (width height &optional logo)
+  "Lay out Genera's natively scrollable root Listener for WIDTH by HEIGHT.
+LOGO, when supplied, is a centered rainbow lambda image on graphical displays.
+Unlike the fixed SVG splash, output and transcript are never truncated to 12
+lines so long replies and multi-command sessions scroll natively."
+  (pcase-let* ((`(,bg ,fg ,dim . ,_) (lispm-desktop-genera--welcome-colors))
+               (width (max 24 width))
+               (cols (max 20 (min 84 (- width 6))))
+               (left (make-string (max 0 (/ (- width cols) 2)) ?\s))
+               (body `(:foreground ,fg :background ,bg))
+               (bold `(:foreground ,fg :background ,bg :weight bold))
+               (brand (when (and (>= cols 16) (>= height 10))
+                        (if logo (list logo "")
+                          (append
+                           (mapcar (lambda (s)
+                                     (concat (make-string (max 0 (/ (- width (string-width s)) 2)) ?\s) s))
+                                   (lispm-desktop-genera--lambda-text-lines nil bg))
+                           '("")))))
+               (herald (when (>= height 6)
+                         (lispm-desktop-genera--native-herald-lines width cols bg fg dim)))
+               (table (lispm-desktop-genera--native-table-lines left cols bg fg dim))
+               (rules (lispm-desktop-genera--native-rules-lines left cols bg fg))
+               (notice (lispm-desktop-genera--native-notice-lines left cols bg fg dim))
+               (transcript (lispm-desktop-genera--native-transcript-lines cols left body bold))
+               (raw (or lispm-desktop-genera--listener-output "Ready."))
+               (token (lispm-desktop-genera--approval-token))
+               (display-out (lispm-desktop-genera--display-output raw))
+               (out-lines (mapcar (lambda (s)
+                                    (let ((line (concat left (propertize s 'face body))))
+                                      (if token
+                                          (propertize line 'lispm-listener-approval token)
+                                        line)))
+                                  (lispm-desktop-genera--wrap-lines display-out cols)))
+               (prompt (lispm-desktop-genera--welcome-input width cols))
+               (rows (append brand herald
+                             (when table (cons "" table))
+                             (when rules (cons "" rules))
+                             (when notice (cons "" notice))
+                             '("") transcript out-lines '("") (list prompt)))
+               (extra (if (and logo brand) 2 0))
+               (pad (if (<= (+ (length rows) extra) height)
+                        (max 1 (/ (- height (length rows) extra) 4))
+                      1))
+               (text (concat (make-string pad ?\n) (string-join rows "\n"))))
+    (setq lispm-desktop-genera--welcome-hits nil
+          lispm-desktop-genera--welcome-cursor-xy nil
+          lispm-desktop-genera--welcome-output-truncated-p nil)
+    (add-text-properties
+     0 1
+     (list 'lispm-desktop-native-root t
+           'lispm-desktop-listener-output lispm-desktop-genera--listener-output
+           'lispm-desktop-listener-transcript lispm-desktop-genera--listener-transcript
+           'lispm-desktop-listener-width width
+           'lispm-desktop-listener-columns cols
+           'lispm-listener-approval token)
+     text)
+    text))
 
 (provide 'lispm-desktop-genera-welcome)
 ;;; lispm-desktop-genera-welcome.el ends here
