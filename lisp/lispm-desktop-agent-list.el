@@ -63,6 +63,7 @@
   "Seconds of inactivity after which a project group starts folded.")
 
 (require 'lispm-desktop-agent-list-status "agents/lispm-desktop-agent-list-status")
+(require 'lispm-desktop-agent-list-resume "agents/lispm-desktop-agent-list-resume")
 
 (defvar-local lispm-desktop-agent-list--folds nil
   "Alist of directory keys to an explicit folded state chosen by the user.
@@ -901,15 +902,13 @@ what they are doing, and as the user turns to another session."
                 #'lispm-desktop-agent-list--cached-read-sessions)
   (add-hook 'lispm-agents-reread-sessions-hook
             #'lispm-desktop-agent-list--clear-session-cache)
-  (add-hook 'lispm-agents-sessions-changed-hook
-            #'lispm-desktop-agent-list--clear-session-cache)
   (add-hook 'window-selection-change-functions #'lispm-desktop-agent-list--follow-work)
   (add-hook 'window-buffer-change-functions #'lispm-desktop-agent-list--follow-work)
   (add-hook 'lispm-agents-changed-hook #'lispm-desktop-agent-list--agents-changed)
   (add-hook 'lispm-agents-sessions-arrived-hook #'lispm-desktop-agent-list--sessions-arrived)
   (add-hook 'lispm-title-change-functions #'lispm-desktop-agent-list--native-changed)
   (add-hook 'lispm-session-end-functions #'lispm-desktop-agent-list--native-changed)
-  (add-hook 'lispm-agents-sessions-changed-hook #'lispm-desktop-agent-list-refresh)
+  (add-hook 'lispm-agents-sessions-changed-hook #'lispm-desktop-agent-list--sessions-changed)
   (add-hook 'eat-exit-hook #'lispm-desktop-agent-list-refresh-on-exit)
   (add-hook 'lispm-desktop-term-exit-functions #'lispm-desktop-agent-list-refresh-on-exit)
   (add-hook 'lispm-desktop-term-status-functions #'lispm-desktop-agent-list-refresh-on-status))

@@ -98,6 +98,18 @@ Buffers in folded groups will read their current label when disclosed."
       (funcall draw label)
       (put-text-property start (point) 'lispm-desktop-agent-list-project key))))
 
+(defun lispm-desktop-agent-list--publish-live (model)
+  "Update MODEL's live counts, bottom edge and state signal."
+  (let* ((counts (lispm-desktop-agent-list--model-counts model))
+         (live (mapcar #'car (lispm-desktop-agent-list--model-live model)))
+         (running (seq-filter #'lispm-agents-running-p live)))
+    (plist-put counts :running (length running))
+    (setq lispm-desktop-platinum-info
+          (lispm-desktop-agent-list--info
+           (plist-get counts :sessions) (length running) (plist-get counts :reading)
+           (seq-count #'lispm-agents-buffer-waiting-p running)))
+    (lispm-desktop-agent-list--publish)))
+
 (defun lispm-desktop-agent-list--update-status (model buffers)
   "Update BUFFERS in MODEL, returning nil if the snapshot must be rebuilt."
   (let ((live (lispm-desktop-agent-list--model-live model))
@@ -123,14 +135,7 @@ Buffers in folded groups will read their current label when disclosed."
            (lispm-desktop-agent-list--mark-working)))
         (dolist (change changes)
           (setcdr (assq (car change) live) (cdr change)))
-        (let* ((counts (lispm-desktop-agent-list--model-counts model))
-               (running (seq-filter #'lispm-agents-running-p (mapcar #'car live))))
-          (plist-put counts :running (length running))
-          (setq lispm-desktop-platinum-info
-                (lispm-desktop-agent-list--info
-                 (plist-get counts :sessions) (length running) (plist-get counts :reading)
-                 (seq-count #'lispm-agents-buffer-waiting-p running)))
-          (lispm-desktop-agent-list--publish)))
+        (lispm-desktop-agent-list--publish-live model))
       t)))
 
 (defun lispm-desktop-agent-list--flush ()
