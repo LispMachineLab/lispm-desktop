@@ -517,17 +517,46 @@ window's width changes, as when its scroll bar comes."
                                           (lispm-desktop-sidebar--column-pixels)
                                           (+ 4 (* 2 lispm-desktop-sidebar--slot-width)))))
 
+(defvar-local lispm-desktop-sidebar--refit-timer nil
+  "Pending trailing-edge resize refit for this sidebar.")
+
+(defun lispm-desktop-sidebar--refit-columns-now (window)
+  "Refit the columns displayed in live WINDOW if their width changed."
+  (when (window-live-p window)
+    (with-current-buffer (window-buffer window)
+      (when (and lispm-desktop-sidebar--columns-width lispm-desktop-sidebar--header
+                 (/= (lispm-desktop-sidebar--row-width) lispm-desktop-sidebar--columns-width))
+        (when-let* ((view (lispm-desktop-sidebar-buffer-view (current-buffer)))
+                    (spec (alist-get view lispm-desktop-sidebar-views))
+                    (draw (or (plist-get spec :refit) (plist-get spec :render))))
+          ;; The toolbar's refresh action may invalidate pending data reads.
+          (lispm-desktop-sidebar-preserve-rows draw))))))
+
 (defun lispm-desktop-sidebar--refit-columns (window)
-  "Draw WINDOW's list again when it is no longer as wide as its headings.
-This is a buffer-local `window-size-change-functions' function."
-  (with-current-buffer (window-buffer window)
-    (when (and lispm-desktop-sidebar--columns-width lispm-desktop-sidebar--header
-               (/= (lispm-desktop-sidebar--row-width) lispm-desktop-sidebar--columns-width))
-      (when-let* ((view (lispm-desktop-sidebar-buffer-view (current-buffer)))
-                  (spec (alist-get view lispm-desktop-sidebar-views))
-                  (draw (or (plist-get spec :refit) (plist-get spec :render))))
-        ;; The toolbar's refresh action may invalidate pending data reads.
-        (lispm-desktop-sidebar-preserve-rows draw)))))
+  "Coalesce WINDOW's column refits until resize events have settled.
+Never rebuild a whole list synchronously inside native live resize."
+  (when (window-live-p window)
+    (with-current-buffer (window-buffer window)
+      (when (timerp lispm-desktop-sidebar--refit-timer)
+        (cancel-timer lispm-desktop-sidebar--refit-timer)
+        (setq lispm-desktop-sidebar--refit-timer nil))
+      (if noninteractive
+          (lispm-desktop-sidebar--refit-columns-now window)
+        (when (and lispm-desktop-sidebar--columns-width lispm-desktop-sidebar--header
+                   (/= (lispm-desktop-sidebar--row-width) lispm-desktop-sidebar--columns-width))
+          (let ((buffer (current-buffer)) timer)
+            (setq timer
+                  (run-at-time
+                   0.2 nil
+                   (lambda ()
+                     (when (buffer-live-p buffer)
+                       (with-current-buffer buffer
+                         (when (eq timer lispm-desktop-sidebar--refit-timer)
+                           (setq lispm-desktop-sidebar--refit-timer nil)
+                           (when (and (window-live-p window)
+                                      (eq (window-buffer window) buffer))
+                             (lispm-desktop-sidebar--refit-columns-now window)))))))
+                  lispm-desktop-sidebar--refit-timer timer)))))))
 
 (defun lispm-desktop-sidebar--row-width ()
   "Return the pixel width rows have to fill: the sidebar's text area, on a

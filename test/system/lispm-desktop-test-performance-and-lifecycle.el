@@ -187,6 +187,48 @@
         (should (equal deleted '(f1)))
         (should (equal (mapcar #'car lispm-desktop-app-window--pool) '(a3 a2)))))))
 
+(ert-deftest lispm-desktop-test-sidebar-resize-coalesces ()
+  "Resize bursts refit once; stale callbacks and repurposed windows are safe."
+  (with-temp-buffer
+    (save-window-excursion
+      (set-window-buffer (selected-window) (current-buffer))
+      (let ((win (selected-window))
+            (noninteractive nil)
+            (lispm-desktop-sidebar--columns-width 10)
+            (lispm-desktop-sidebar--header t)
+            (lispm-desktop-sidebar--refit-timer nil)
+            (width 20) (draws 0) timers cancelled)
+        (cl-letf (((symbol-function 'lispm-desktop-sidebar--row-width) (lambda () width))
+                  ((symbol-function 'timerp) (lambda (v) (memq v timers)))
+                  ((symbol-function 'cancel-timer) (lambda (v) (push v cancelled)))
+                  ((symbol-function 'run-at-time)
+                   (lambda (delay repeat callback)
+                     (should (= delay 0.2))
+                     (should-not repeat)
+                     (let ((timer (list callback))) (push timer timers) timer)))
+                  ((symbol-function 'lispm-desktop-sidebar--refit-columns-now)
+                   (lambda (_) (cl-incf draws))))
+          (dotimes (_ 30) (lispm-desktop-sidebar--refit-columns win))
+          (should (zerop draws))
+          (should (= (length cancelled) 29))
+          (let ((latest lispm-desktop-sidebar--refit-timer))
+            (funcall (car (car (last timers))))
+            (should (eq latest lispm-desktop-sidebar--refit-timer)))
+          (setq width 10)
+          (lispm-desktop-sidebar--refit-columns win)
+          (should-not lispm-desktop-sidebar--refit-timer)
+          (setq width 20)
+          (lispm-desktop-sidebar--refit-columns win)
+          (funcall (car lispm-desktop-sidebar--refit-timer))
+          (should (= draws 1))
+          (should-not lispm-desktop-sidebar--refit-timer)
+          (lispm-desktop-sidebar--refit-columns win)
+          (let ((callback (car lispm-desktop-sidebar--refit-timer)))
+            (with-temp-buffer
+              (set-window-buffer win (current-buffer))
+              (funcall callback)))
+          (should (= draws 1)))))))
+
 (ert-deftest lispm-desktop-test-surface-on-window-change-dedup ()
   "`lispm-desktop--on-window-change' skips redundant renders at identical desktop state."
   (with-temp-buffer
