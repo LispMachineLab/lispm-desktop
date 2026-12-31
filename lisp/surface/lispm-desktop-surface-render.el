@@ -154,7 +154,7 @@ for it."
 aliases after its own, the Trash last."
   (let ((items (seq-filter (lambda (item)
                              (let ((visible (plist-get (cdr item) :visible)))
-                               (or (not visible) (funcall visible))))
+                               (or (not visible) (save-current-buffer (funcall visible)))))
                            lispm-desktop-items)))
     (append (seq-remove (lambda (item) (plist-get (cdr item) :bottom)) items)
             (lispm-desktop--alias-items)
@@ -167,7 +167,7 @@ aliases after its own, the Trash last."
 (defun lispm-desktop--item-icon (spec)
   "Return the icon of the desktop item whose properties are SPEC."
   (if-let* ((function (plist-get spec :icon-function)))
-      (funcall function)
+      (save-current-buffer (funcall function))
     (plist-get spec :icon)))
 
 (defun lispm-desktop-entry-items (&optional include-trash)
@@ -748,124 +748,246 @@ left blank, for the image to lie on."
              (not (and (consp lispm-desktop-platinum-coach-mark)
                        (eq (car lispm-desktop-platinum-coach-mark) 'area)))
              (lispm-desktop-icon-side))
-    (let ((width (window-body-width window t))
-          (height (1- (window-body-height window t)))
-          (edges (and (display-images-p) (window-inside-pixel-edges window))))
-      (list width height
-            (and edges (cons (car edges) (cadr edges)))
-            (display-images-p)
-            lispm-ui-palette-generation
-            lispm-desktop-look
-            lispm-desktop-color
-            (and (display-images-p) (lispm-desktop--picture-in-use))
-            lispm-desktop--selected
-            lispm-desktop--trash-full
-            lispm-desktop-platinum-coach-mark
-            lispm-desktop-aliases
-            lispm-desktop-icon-places
-            (lispm-desktop-icon-side)
-            (lispm-desktop--browser-p)
-            lispm-desktop-items))))
+    (lispm-desktop--icon-render-key window)))
+
+(defun lispm-desktop--icon-render-key (window)
+  "Return the inputs for drawing icons in WINDOW, even during a guide."
+  (let* ((graphical (display-images-p))
+         (edges (and graphical (window-inside-pixel-edges window))))
+    (list (window-body-width window t) (1- (window-body-height window t))
+          (and edges (cons (car edges) (cadr edges)))
+          graphical (and (not graphical) (lispm-desktop-tty-images-p))
+          lispm-ui-palette-generation
+          lispm-desktop-look (bound-and-true-p lispm-desktop-language)
+          lispm-desktop-color (and graphical (lispm-desktop--picture-in-use))
+          lispm-desktop--scaled lispm-desktop--selected lispm-desktop--trash-full
+          lispm-desktop-platinum-coach-mark lispm-desktop-aliases
+          lispm-desktop-icon-places (lispm-desktop-icon-side)
+          (lispm-desktop--browser-p) lispm-desktop-items)))
+
+(defvar lispm-desktop--defer-render nil
+  "While drawing, a function recording the latest requested desktop window.
+Dynamically bound so callbacks from other buffers share the same guard.")
+
+(defun lispm-desktop--render-target-p (window buffer)
+  "Return non-nil if WINDOW still displays BUFFER."
+  (and (window-live-p window) (eq (window-buffer window) buffer)))
+
+(defun lispm-desktop--cancel-render ()
+  "Cancel the pending desktop resize timer, if any."
+  (when (timerp lispm-desktop--render-timer)
+    (cancel-timer lispm-desktop--render-timer)
+    (setq lispm-desktop--render-timer nil)))
+
+(defun lispm-desktop--schedule-render (window buffer)
+  "Redraw WINDOW after resize settles if it still displays BUFFER."
+  (lispm-desktop--cancel-render)
+  (let (timer)
+    (setq timer
+          (run-at-time
+           (max 0 lispm-desktop-render-debounce) nil
+           (lambda ()
+             (when (eq timer lispm-desktop--render-timer)
+               (setq lispm-desktop--render-timer nil)
+               (when (lispm-desktop--render-target-p window buffer)
+                 (lispm-desktop--render window)))))
+          lispm-desktop--render-timer timer)))
+
+(defun lispm-desktop--surface-image (window width height)
+  "Build the desktop image for WINDOW at WIDTH by HEIGHT pixels."
+  (let* ((in-use (lispm-desktop--picture-in-use))
+         (lispm-desktop--picture-position (cdr in-use))
+         (picture (and in-use (lispm-desktop--picture-file width height (car in-use))))
+         (origin (window-inside-pixel-edges window)))
+    (apply #'create-image
+           (lispm-desktop--svg width height picture (cons (car origin) (cadr origin)))
+           'svg t :scale 1 :ascent 100
+           (when picture (list :base-uri picture)))))
+
+(defun lispm-desktop--render-inputs (window)
+  "Snapshot the size, cache key and uncached contents of WINDOW.
+The Genera Listener deliberately has no reusable render key.  Compare
+its input and output separately, including a change of question."
+  (save-current-buffer
+    (let ((key (lispm-desktop--compute-render-key window)))
+      (list (window-body-width window t) (1- (window-body-height window t)) key
+            (cond (key nil)
+                  ((lispm-desktop-icon-side) (lispm-desktop--icon-render-key window))
+                  (t (list lispm-desktop-look lispm-ui-palette-generation
+                           (bound-and-true-p lispm-desktop-language)
+                           lispm-desktop-platinum-coach-mark
+                           (bound-and-true-p lispm-desktop-genera--listener-input)
+                           (bound-and-true-p lispm-desktop-genera--listener-working-text)
+                           (bound-and-true-p lispm-desktop-genera--listener-output)
+                           (bound-and-true-p lispm-desktop-genera--listener-ai-active)
+                           (when (fboundp 'lispm-desktop-genera--approval-token)
+                             (lispm-desktop-genera--approval-token)))))))))
+
+(defun lispm-desktop--render-current-p (window buffer inputs)
+  "Return non-nil if WINDOW still shows BUFFER with the same INPUTS."
+  (and (lispm-desktop--render-target-p window buffer)
+       (equal inputs (lispm-desktop--render-inputs window))))
+
+(defun lispm-desktop--replace-surface (window buffer inputs page icons &optional native-root)
+  "Install PAGE and TTY ICONS in BUFFER if WINDOW still matches INPUTS.
+When NATIVE-ROOT is non-nil, PAGE is native Genera root text.
+Return non-nil on success; a resize cancels the edit and requests replay."
+  (with-current-buffer buffer
+    (pcase-let* ((`(,width ,height ,key . ,_) inputs)
+                 (inhibit-read-only t)
+                 (old-point (point)) (old-cursor (window-point window))
+                 (old-start (window-start window)) (old-scroll (window-hscroll window))
+                 (old-icons nil) (placing nil) (committed nil))
+      (unwind-protect
+          (setq committed
+                (catch 'lispm-desktop-stale
+                  (atomic-change-group
+                    (save-current-buffer (erase-buffer))
+                    (let ((pt (save-current-buffer
+                                (lispm-desktop--insert-page page width height native-root))))
+                      (unless (lispm-desktop--render-current-p window buffer inputs)
+                        (throw 'lispm-desktop-stale nil))
+                      (save-current-buffer
+                        (if (and (stringp page) (not native-root))
+                            (progn (setq old-icons lispm-desktop-tty-images--wanted placing t)
+                                   (lispm-desktop-tty-images-show window icons))
+                          ;; Flush the old image from the desktop's frame so a drag does
+                          ;; not heap up full-window SVGs or collide in the image cache.
+                          (when lispm-desktop--image
+                            (image-flush lispm-desktop--image (window-frame window)))))
+                      (unless (lispm-desktop--render-current-p window buffer inputs)
+                        (throw 'lispm-desktop-stale nil))
+                      (goto-char pt)
+                      (when (or (not (and (> (buffer-size) 0)
+                                          (get-text-property (point-min) 'lispm-desktop-native-root)))
+                                (<= (count-lines (point-min) (point-max)) (window-body-height window)))
+                        (set-window-start window (point-min) t))
+                      (set-window-point window pt)
+                      (set-window-hscroll window 0)
+                      (setq lispm-desktop--image (unless (stringp page) page)
+                            lispm-desktop--render-key key
+                            lispm-desktop--drawn-coach-mark lispm-desktop-platinum-coach-mark)
+                      t))))
+        ;; Undo restores text and properties but can move point to the start.
+        (unless committed
+          ;; Other windows can update their placements during this draw.
+          (when placing
+            (let ((ours (lambda (entry) (eq (nth 4 entry) window))))
+              (setq lispm-desktop-tty-images--wanted
+                    (append (seq-remove ours lispm-desktop-tty-images--wanted)
+                            (seq-filter ours old-icons)))))
+          (when (buffer-live-p buffer)
+            (goto-char old-point)
+            (when (lispm-desktop--render-target-p window buffer)
+              (set-window-start window old-start t)
+              (set-window-point window old-cursor)
+              (set-window-hscroll window old-scroll))))))))
+
+(defun lispm-desktop--insert-page (page width height &optional native-root)
+  "Insert PAGE at WIDTH by HEIGHT in the desktop and return the cursor position.
+When NATIVE-ROOT is non-nil, locate the welcome cursor property in PAGE."
+  (or (cond ((stringp page)
+             (insert page)
+             (when native-root
+               (text-property-any (point-min) (point-max)
+                                  'lispm-desktop-welcome-cursor t)))
+            ((fboundp 'lispm-desktop-genera-insert-canvas)
+             (lispm-desktop-genera-insert-canvas
+              page width height (bound-and-true-p lispm-desktop-genera--welcome-cursor-xy)
+              (not lispm-desktop-platinum-coach-mark)))
+            (t (insert (propertize " " 'display page 'pointer 'arrow))))
+      (point-min)))
+
+(defun lispm-desktop--render-pass (window &optional replay)
+  "Draw WINDOW once and return the next requested window, if any.
+On REPLAY, absorb only repeated requests for an unchanged page."
+  (pcase-let* ((pending nil)
+               (lispm-desktop--defer-render (lambda (target) (setq pending target)))
+               (buffer (current-buffer))
+               (inputs (lispm-desktop--render-inputs window))
+               (`(,width ,height . ,_) inputs)
+               ;; The SVG and text builders also compute the active hit regions.
+               (previous (cl-loop for name in '(lispm-desktop--hits
+                                                lispm-desktop--image
+                                                lispm-desktop--render-key
+                                                lispm-desktop--drawn-coach-mark
+                                                lispm-desktop-genera--welcome-cursor-xy
+                                                lispm-desktop-genera--welcome-hits
+                                                lispm-desktop-genera--welcome-output-truncated-p)
+                                  when (boundp name) collect (cons name (symbol-value name))))
+               (icons nil) (committed nil))
+    (unwind-protect
+        (progn
+          (setq-local lispm-desktop-genera--welcome-cursor-xy nil)
+          ;; A callback can select another buffer while building the page.
+          ;; Only the original desktop may receive the destructive replacement.
+          (let* ((native-root (and (fboundp 'lispm-desktop-genera--native-root-p)
+                                   (lispm-desktop-genera--native-root-p window)))
+                 (page (save-current-buffer
+                         (cond
+                          (native-root
+                           (lispm-desktop-genera-root-text
+                            (window-body-width window) (window-body-height window)
+                            (and (display-images-p (window-frame window))
+                                 (lispm-desktop-genera--welcome-logo window))))
+                          ((display-images-p)
+                           (lispm-desktop--surface-image window width height))
+                          (t
+                           (lispm-desktop--text-desktop
+                            width height (and (lispm-desktop-tty-images-p)
+                                              (lambda (&rest icon) (push icon icons) t))))))))
+            (when (and (or replay (not (lispm-desktop--render-target-p pending buffer)))
+                       (lispm-desktop--render-current-p window buffer inputs))
+              (setq committed
+                    (lispm-desktop--replace-surface
+                     window buffer inputs page icons native-root)))
+            (cond ((and (lispm-desktop--render-target-p pending buffer)
+                        (not (and committed replay (eq pending window))))
+                   pending)
+                  ((and (not committed) (lispm-desktop--render-target-p window buffer))
+                   window))))
+      (when (and (not committed) (buffer-live-p buffer))
+        (with-current-buffer buffer
+          (dolist (entry previous)
+            (set (car entry) (cdr entry))))))))
 
 (defun lispm-desktop--render (&optional window)
   "Draw the desktop for WINDOW, by default the window showing it.
 Where images cannot be shown, it is drawn in text, see
 `lispm-desktop--text-desktop'."
-  (when (timerp lispm-desktop--render-timer)
-    (cancel-timer lispm-desktop--render-timer)
-    (setq lispm-desktop--render-timer nil))
-  (let ((buffer (lispm-desktop-buffer)))
-    (when-let* ((window (or window (get-buffer-window buffer t))))
-      (with-current-buffer buffer
-        (let ((inhibit-read-only t)
-              (width (window-body-width window t))
-              (height (1- (window-body-height window t)))
-              (cursor-pt nil))
-          (setq-local lispm-desktop-genera--welcome-cursor-xy nil
-                      lispm-desktop--drawn-coach-mark lispm-desktop-platinum-coach-mark)
-          (erase-buffer)
-          (cond
-           ((and (fboundp 'lispm-desktop-genera--native-root-p)
-                 (lispm-desktop-genera--native-root-p window))
-            (when lispm-desktop--image
-              (image-flush lispm-desktop--image (window-frame window))
-              (setq lispm-desktop--image nil))
-            (insert (lispm-desktop-genera-root-text
-                     (window-body-width window) (window-body-height window)
-                     (and (display-images-p (window-frame window))
-                          (lispm-desktop-genera--welcome-logo window))))
-            (setq cursor-pt (text-property-any (point-min) (point-max)
-                                               'lispm-desktop-welcome-cursor t)))
-           ((display-images-p)
-            (let* ((in-use (lispm-desktop--picture-in-use))
-                   (lispm-desktop--picture-position (cdr in-use))
-                   (picture (and in-use (lispm-desktop--picture-file width height (car in-use))))
-                   (origin (window-inside-pixel-edges window))
-                   (image (apply #'create-image (lispm-desktop--svg width height picture
-                                                                    (cons (car origin) (cadr origin)))
-                                 'svg t
-                                 :scale 1 :ascent 100
-                                 (when picture (list :base-uri picture)))))
-              (setq cursor-pt
-                    (if (fboundp 'lispm-desktop-genera-insert-canvas)
-                        (lispm-desktop-genera-insert-canvas
-                         image width height
-                         (bound-and-true-p lispm-desktop-genera--welcome-cursor-xy)
-                         (not lispm-desktop-platinum-coach-mark))
-                      (insert (propertize " " 'display image 'pointer 'arrow))
-                      (point-min)))
-              ;; Each drawing is a new image as large as the window; the
-              ;; last one is let go at once, or a drag would heap them up.
-              ;; It is let go from the desktop's frame, which Emacs then
-              ;; draws anew: the new image may take the last one's place
-              ;; in the image cache, and so look the same to redisplay.
-              ;; From every frame, the frame drawn anew would be the
-              ;; first that shares the cache, not the desktop's.
-              (when lispm-desktop--image
-                (image-flush lispm-desktop--image (window-frame window)))
-              (setq lispm-desktop--image image)))
-           (t
-            ;; Icons as images where the terminal shows them.
-            (when lispm-desktop--image
-              (setq lispm-desktop--image nil))
-            (let ((icons nil))
-              (insert (lispm-desktop--text-desktop
-                       width height (and (lispm-desktop-tty-images-p)
-                                         (lambda (&rest icon) (push icon icons) t))))
-              (lispm-desktop-tty-images-show window icons))))
-          (setq lispm-desktop--render-key (lispm-desktop--compute-render-key window))
-          (let ((pt (or cursor-pt (point-min))))
-            (goto-char pt)
-            (when (or (not (and (> (buffer-size) 0)
-                                (get-text-property (point-min) 'lispm-desktop-native-root)))
-                      (<= (count-lines (point-min) (point-max))
-                          (window-body-height window)))
-              (set-window-start window (point-min) t))
-            (set-window-point window pt)
-            (set-window-hscroll window 0)))))))
+  (let* ((buffer (lispm-desktop-buffer))
+         (window (or window (get-buffer-window buffer t))))
+    (when (lispm-desktop--render-target-p window buffer)
+      (if lispm-desktop--defer-render
+          (funcall lispm-desktop--defer-render window)
+        (lispm-desktop--cancel-render)
+        (with-current-buffer buffer
+          ;; Replay at most once.  A resize during the replay can wait
+          ;; for the normal debounce instead of blocking the event loop.
+          (when-let* ((next (lispm-desktop--render-pass window))
+                      ((lispm-desktop--render-target-p next buffer))
+                      (later (lispm-desktop--render-pass next t))
+                      ((lispm-desktop--render-target-p later buffer)))
+            (lispm-desktop--schedule-render later buffer)))))))
 
 (defun lispm-desktop--on-window-change (&optional window-or-frame)
   "Coalesce desktop renders triggered by WINDOW-OR-FRAME size or buffer changes."
   (let* ((buf (lispm-desktop-buffer))
-         (win (if (and (windowp window-or-frame)
-                       (eq (window-buffer window-or-frame) buf))
+         (win (if (lispm-desktop--render-target-p window-or-frame buf)
                   window-or-frame
                 (get-buffer-window buf t))))
     (when (window-live-p win)
-      (with-current-buffer buf
-        (let ((key (lispm-desktop--compute-render-key win)))
-          (unless (and (> (buffer-size) 0) key (equal key lispm-desktop--render-key))
-            (if (and (not noninteractive) (> (buffer-size) 0) (> lispm-desktop-render-debounce 0))
-                (progn
-                  (when (timerp lispm-desktop--render-timer)
-                    (cancel-timer lispm-desktop--render-timer))
-                  (setq lispm-desktop--render-timer
-                        (run-at-time lispm-desktop-render-debounce nil
-                                     (lambda ()
-                                       (setq lispm-desktop--render-timer nil)
-                                       (when (window-live-p win)
-                                         (lispm-desktop--render win))))))
-              (lispm-desktop--render win))))))))
+      (if lispm-desktop--defer-render
+          (funcall lispm-desktop--defer-render win)
+        (with-current-buffer buf
+          (let ((key (lispm-desktop--compute-render-key win)))
+            ;; A drag can return to the size already drawn.  Cancel a stale
+            ;; request even then, instead of rebuilding the same large SVG.
+            (lispm-desktop--cancel-render)
+            (unless (and (> (buffer-size) 0) key (equal key lispm-desktop--render-key))
+              (if (and (not noninteractive) (> (buffer-size) 0) (> lispm-desktop-render-debounce 0))
+                  (lispm-desktop--schedule-render win buf)
+                (lispm-desktop--render win)))))))))
 
 (provide 'lispm-desktop-surface-render)
 ;;; lispm-desktop-surface-render.el ends here
