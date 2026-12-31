@@ -328,7 +328,7 @@ talks to LispM in its listener."
   (should (equal (lispm-desktop--system-skills)
                  `((:directory ,lispm-desktop-skill-directory :origin "LispM Desktop"))))
   (should (equal (directory-files lispm-desktop-skill-directory nil "\\.org\\'")
-                 '("app-store.org" "desktop.org" "settings.org")))
+                 '("app-store.org" "automation.org" "desktop.org" "settings.org")))
   (let ((lispm-skill-sources nil)
         (lispm-desktop-apps (copy-sequence lispm-desktop-apps))
         (lispm-desktop-apps-changed-hook nil)

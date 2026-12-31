@@ -688,7 +688,10 @@ of a window's bottom edge."
   :group 'lispm-desktop)
 
 (defun lispm-desktop-genera-who-line ()
-  "Return LispM's bottom Who-Line in the `genera' look."
+  "Return LispM's bottom Who-Line in the `genera' look.
+On the graphical native root Listener, attach the fixed bottom Genera chrome
+SVG (pane label, horizontal bar, Mouse Documentation Line and Who-Line) as the
+display property so scrolling buffer text never moves the bottom chrome."
   (let* ((width (window-body-width nil t))
          (state (if (and lispm-desktop-genera--listener-ai-active
                          (fboundp 'lispm-system-agent)
@@ -704,18 +707,37 @@ of a window's bottom edge."
                 (lambda (text)
                   (<= (lispm-ui-text-width (concat text " ") 'lispm-desktop-genera-who-line)
                       width))
-                (list full dated short) core)))
-    (propertize
-     (concat line (propertize " " 'display '(space :align-to right)))
-     'face 'lispm-desktop-genera-who-line
-     'keymap lispm-desktop-genera-who-line-map
-     'help-echo (lispm-desktop-tr "LispM System Menu"))))
+                (list full dated short) core))
+         (native-gui (and (display-images-p)
+                          (equal (buffer-name) lispm-desktop-buffer-name)
+                          (lispm-desktop-genera--native-root-p))))
+    (if native-gui
+        (propertize
+         line
+         'display (create-image
+                   (lispm-desktop-genera--bottom-chrome-svg (window-pixel-width) line)
+                   'svg t :scale 1 :ascent 'center)
+         'face 'lispm-desktop-genera-who-line
+         'keymap lispm-desktop-genera-who-line-map
+         'help-echo (lispm-desktop-tr "LispM System Menu"))
+      (propertize
+       (concat line (propertize " " 'display '(space :align-to right)))
+       'face 'lispm-desktop-genera-who-line
+       'keymap lispm-desktop-genera-who-line-map
+       'help-echo (lispm-desktop-tr "LispM System Menu")))))
 
 (defun lispm-desktop-genera-sync-who-line ()
-  "Sync the root screen's `mode-line-format' with `lispm-desktop-mode-line-format'."
+  "Sync the root screen's fixed chrome (`header-line', `mode-line' and fringes)."
   (when-let* ((buffer (get-buffer lispm-desktop-buffer-name)))
     (with-current-buffer buffer
-      (setq-local mode-line-format (lispm-desktop-mode-line-format))
+      (let ((native (lispm-desktop-genera--native-root-p)))
+        (setq-local mode-line-format (lispm-desktop-mode-line-format)
+                    header-line-format (when native
+                                         '((:eval (lispm-desktop-genera--header-chrome))))
+                    left-fringe-width (if native 2 1)
+                    right-fringe-width (if native 2 1))
+        (dolist (win (get-buffer-window-list buffer nil t))
+          (set-window-fringes win left-fringe-width right-fringe-width)))
       (force-mode-line-update t))))
 
 (add-hook 'lispm-desktop-look-changed-hook #'lispm-desktop-genera-sync-who-line)

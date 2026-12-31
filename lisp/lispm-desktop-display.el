@@ -184,13 +184,13 @@ they cannot be built."
                                     "native/lispm-desktop-display" output))))))))
       t)))
 
-(defun lispm-desktop-display-load ()
-  "Load the display's module, once built; return non-nil when LispM can
-draw the windows of applications of their own here, now."
+(defun lispm-desktop-display-load (&optional frame)
+  "Load the built display module for FRAME, defaulting to the selected frame.
+Return non-nil when LispM can export windows to standalone applications."
   (or (and (featurep 'lispm-desktop-display-module)
            (lispm-desktop-display-module-available-p))
       (when-let* (((fboundp 'module-load))
-                  ((eq (framep (selected-frame)) 'ns))
+                  ((eq (frame-live-p (or frame (selected-frame))) 'ns))
                   (plan (lispm-desktop-display--build-plan))
                   ((lispm-desktop-display--built-p plan)))
         (condition-case err
