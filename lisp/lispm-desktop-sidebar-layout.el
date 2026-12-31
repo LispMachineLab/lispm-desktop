@@ -197,5 +197,44 @@ saved primary.  SELECT non-nil gives the target keyboard focus."
     (when valid
       (lispm-desktop-sidebar-layout--show-target target select))))
 
+(defun lispm-desktop-sidebar--keep-width (window)
+  "Preserve the width sidebar WINDOW has now, whatever changed it.
+Emacs preserves the width of a window's text, and forgets it as soon as
+that changes, as when the scroll bar widens the right fringe after the
+sidebar is shown, or a drag of its edge or \\[enlarge-window-horizontally]
+resizes it; the frame narrowing would then squeeze the sidebar with the
+main area.  This is a buffer-local `window-size-change-functions' function."
+  (when (window-parameter window 'window-side)
+    (window-preserve-size window t t)))
+
+(defvar-local lispm-desktop-sidebar--refit-timer nil
+  "Pending trailing-edge resize refit for this sidebar.")
+
+(defun lispm-desktop-sidebar-layout-refit (window needed draw)
+  "Coalesce WINDOW's resize requests and call DRAW with WINDOW when NEEDED.
+DRAW rechecks the width before rebuilding.  Select WINDOW temporarily so
+frame-sensitive measurements use its frame, even after focus has moved."
+  (with-current-buffer (window-buffer window)
+    (when (timerp lispm-desktop-sidebar--refit-timer)
+      (cancel-timer lispm-desktop-sidebar--refit-timer)
+      (setq lispm-desktop-sidebar--refit-timer nil))
+    (if noninteractive
+        (with-selected-window window (funcall draw window))
+      (when needed
+        (let ((buffer (current-buffer)) timer)
+          (setq timer
+                (run-at-time
+                 0.2 nil
+                 (lambda ()
+                   (when (buffer-live-p buffer)
+                     (with-current-buffer buffer
+                       (when (eq timer lispm-desktop-sidebar--refit-timer)
+                         (setq lispm-desktop-sidebar--refit-timer nil)
+                         (when (and (window-live-p window)
+                                    (eq (window-buffer window) buffer))
+                           (with-selected-window window
+                             (funcall draw window))))))))
+                lispm-desktop-sidebar--refit-timer timer))))))
+
 (provide 'lispm-desktop-sidebar-layout)
 ;;; lispm-desktop-sidebar-layout.el ends here
