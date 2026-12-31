@@ -449,6 +449,9 @@ a frame growing or shrinking changes it, unless it is alone in its frame,
 as in a rolled-up browser.  This is a buffer-local
 `window-size-change-functions' function."
   (unless (frame-root-window-p window)
+    (when (buffer-live-p (window-buffer window))
+      (with-current-buffer (window-buffer window)
+        (lispm-desktop-browser--draw-field)))
     (let ((window-resize-pixelwise t))
       (fit-window-to-buffer window nil nil nil nil t))
     (when-let* ((page (lispm-desktop-browser--window)))
