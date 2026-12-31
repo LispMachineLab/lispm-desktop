@@ -235,14 +235,18 @@ user, see `lispm-agent-status-record'; nil for any other buffer."
   (when-let* ((agent (with-current-buffer buffer (lispm-desktop-lispm--buffer-agent))))
     (lispm-agent-status-record agent)))
 
+(defun lispm-desktop-lispm--tag-view (agent)
+  "Keep AGENT's conversation layout and opening time across session resets."
+  (let ((view (lispm-agent-view agent)))
+    ;; /clear gives a standing agent a new session in the same chat.
+    (when (buffer-live-p view)
+      (with-current-buffer view (lispm-desktop-lispm--tag-buffer)))))
+
 (defun lispm-desktop-lispm--changed (agent)
   "Keep AGENT's buffer tagged, and say its sessions changed.
 A turn the user began takes an archived session out of the archive,
 see `lispm-agents-user-wrote'; resuming one to look at it does not."
-  (let ((view (lispm-agent-view agent)))
-    ;; /clear gives a standing agent a new session in the same chat.
-    (when (buffer-live-p view)
-      (with-current-buffer view (lispm-desktop-lispm--tag-buffer))))
+  (lispm-desktop-lispm--tag-view agent)
   (when (and (lispm-agent-busy-p agent) (lispm-agent-attended agent))
     (lispm-agents-user-wrote 'lispm (lispm-agent-id agent)))
   (run-hooks 'lispm-agents-changed-hook))
@@ -726,10 +730,15 @@ Panels and its App Store, `lispm-desktop-skill-directory'."
   (add-to-list 'lispm-desktop-conversation-modes 'lispm-chat-mode)
   (add-hook 'lispm-chat-mode-hook #'lispm-desktop-lispm--tag-buffer)
   (add-hook 'lispm-session-mode-hook #'lispm-desktop-lispm--tag-buffer)
-  (add-hook 'lispm-state-change-functions #'lispm-desktop-lispm--changed)
+  ;; Agent handles archive state and list notifications itself when it
+  ;; supplies status hints.  A second notification would lose the hint.
+  (let ((observer (if (and (featurep 'lispm-agent) (boundp 'lispm-agents-status-buffer))
+                      #'lispm-desktop-lispm--tag-view
+                    #'lispm-desktop-lispm--changed)))
+    (add-hook 'lispm-state-change-functions observer)
+    (add-hook 'lispm-title-change-functions observer))
   ;; Lists of the sessions say when one of LispM's agents waits for the user.
   (add-hook 'lispm-agents-status-functions #'lispm-desktop-lispm--status)
-  (add-hook 'lispm-title-change-functions #'lispm-desktop-lispm--changed)
   ;; LispM speaks the desktop's language, unless `lispm-language' says
   ;; another; it knows nothing of the desktop, so the desktop tells it.
   (when (boundp 'lispm-language-functions)

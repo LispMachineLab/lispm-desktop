@@ -146,6 +146,14 @@ sidebar stays open when the session belongs to another workspace."
                                            t 'preserved)))
               (unless (zerop delta) (window-resize window delta t 'preserved)))))))))
 
+(declare-function lispm-agents-show-live "lispm-agents-terminals" (buffer))
+
+(defun lispm-desktop-agent-show-live (buffer)
+  "Select existing BUFFER without invalidating session readers on recent Agent."
+  (if (fboundp 'lispm-agents-show-live)
+      (lispm-agents-show-live buffer)
+    (lispm-agents-show buffer)))
+
 (defun lispm-desktop-agent-next-waiting ()
   "Show the next terminal, or agent of LispM's, waiting for you.
 Those blocked on an answer come first, then those that failed, then the
@@ -165,7 +173,7 @@ repeating the command goes on to the next one."
     (unless next
       (user-error (lispm-desktop-tr "No terminal is waiting for you")))
     (if (lispm-agents-buffer-p next)
-        (lispm-agents-show next)
+        (lispm-desktop-agent-show-live next)
       (lispm-desktop-sidebar-show-in-main next))))
 
 (defun lispm-desktop-agent--confirm (question detail action)

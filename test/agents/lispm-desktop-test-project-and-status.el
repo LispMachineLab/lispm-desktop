@@ -462,7 +462,7 @@ first, then those failed or done, and round again."
               (push (current-buffer) buffers)))
           (setq buffers (nreverse buffers))
           (should (equal (lispm-desktop-term-waiting-buffers) (list (nth 2 buffers) (nth 1 buffers))))
-          (cl-letf (((symbol-function 'lispm-agents-show) (lambda (buffer) (push buffer shown)))
+          (cl-letf (((symbol-function 'lispm-desktop-agent-show-live) (lambda (buffer) (push buffer shown)))
                     ((symbol-function 'lispm-desktop-sidebar-show-in-main) (lambda (buffer) (push buffer shown))))
             (lispm-desktop-agent-next-waiting)
             (should (eq (car shown) (nth 2 buffers)))
