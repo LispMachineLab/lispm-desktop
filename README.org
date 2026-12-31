@@ -15,6 +15,11 @@ subdirectories belong to their project. LispM Agent and ~lispm-ui~ provide the
 built-in spatial Office pixel view alongside the session list; Desktop places
 these views in the session area and handles sidebar hit regions.
 
+Opening a listed LispM session updates its row and moves its project into
+opening order.  With an older Agent or a changed session file, Desktop
+refreshes the list from its readers.  You can also run
+~lispm-desktop-agent-list-refresh~ to reread all sessions.
+
 * The LispM projects
 
 | [[https://github.com/LispMachineLab/lispm][lispm]]           | top-level umbrella and release manifest (=components.eld=)        |
