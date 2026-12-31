@@ -187,5 +187,93 @@
             (let ((lispm-desktop-look 'platinum))
               (should (= (nth 3 (lispm-desktop-apps-desktop-edges (selected-frame))) 620)))))))))
 
+(ert-deftest lispm-desktop-visual-genera-native-root-scrollable ()
+  "Genera root renders full scrollable text while SVG desktops lock scroll."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let* ((lines (cl-loop for i from 1 to 40 collect (format "Line %02d output" i)))
+             (lispm-desktop-look 'genera)
+             (lispm-desktop-genera--listener-transcript '(("(+ 1 2)" . "(+ 1 2) => 3")))
+             (lispm-desktop-genera--listener-output (string-join lines "\n"))
+             (lispm-desktop-genera--listener-input "next")
+             (lispm-desktop-genera--listener-working-text nil)
+             (page (lispm-desktop-genera-root-text 100 24)))
+        (should (string-search "LispM Desktop™" page))
+        (should (string-search "LispM Desktop" page))
+        (should (string-search "GNU Emacs" page))
+        (should-not (string-search "LispM UI" page))
+        (should-not (string-search "LispM Browser" page))
+        (should-not (string-search "LispM Auth" page))
+        (should (string-search "Dynamic Lisp Listener 1" page))
+        (should (string-search "(+ 1 2) => 3" page))
+        (should (string-search "Line 01 output" page))
+        (should (string-search "Line 40 output" page))
+        (should (string-search "Command: next█" page))
+        (should (get-text-property 0 'lispm-desktop-native-root page))
+        (insert page)
+        (setq-local lispm-desktop--image nil)
+        (let ((mid (save-excursion (goto-char (point-min)) (forward-line 10) (point))))
+          ;; Overflowing native root buffer is scrollable.
+          (cl-letf (((symbol-function 'window-body-height) (lambda (&rest _) 24)))
+            (should (lispm-desktop--scrollable-p (selected-window)))
+            (set-window-start (selected-window) mid t)
+            (lispm-desktop--scroll-guard (selected-window) mid)
+            (should (= (window-start (selected-window)) mid)))
+          ;; Non-overflowing native root buffer must not scroll.
+          (cl-letf (((symbol-function 'window-body-height) (lambda (&rest _) 200)))
+            (should-not (lispm-desktop--scrollable-p (selected-window)))
+            (set-window-start (selected-window) mid t)
+            (lispm-desktop--scroll-guard (selected-window) mid)
+            (should (= (window-start (selected-window)) (point-min))))
+          ;; SVG desktop surface never scrolls even if short.
+          (setq-local lispm-desktop--image '(image :type svg :data "<svg/>"))
+          (set-window-start (selected-window) mid t)
+          (lispm-desktop--scroll-guard (selected-window) mid)
+          (should (= (window-start (selected-window)) (point-min))))))))
+
+(ert-deftest lispm-desktop-visual-genera-fixed-chrome ()
+  "Fixed bottom chrome stacks pane label, doc line, and Who-Line in mode-line."
+  (let ((svg (lispm-desktop-genera--bottom-chrome-svg 900 " [Select]   User Input    LispM Desktop")))
+    (should (string-search "Dynamic Lisp Listener 1" svg))
+    (should (string-search "LispM System Menu" svg))
+    (should (string-search "[Select]" svg)))
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((lispm-desktop-look 'genera)
+            (lispm-desktop-buffer-name (buffer-name))
+            (lispm-desktop-genera--listener-output "Ready.")
+            (lispm-desktop-genera--listener-transcript nil))
+        (insert (lispm-desktop-genera-root-text 80 24))
+        (should (= 0 (lispm-desktop-genera--desktop-footer (selected-window))))))))
+
+(ert-deftest lispm-desktop-visual-genera-native-in-place-and-transcript ()
+  "In-place prompt updates preserve native root text and clear resets transcript."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((lispm-desktop-look 'genera)
+            (lispm-desktop-genera--listener-transcript nil)
+            (lispm-desktop-genera--last-command nil)
+            (lispm-desktop-genera--listener-output "Ready.")
+            (lispm-desktop-genera--listener-input "abc")
+            (lispm-desktop-genera--listener-working-text nil))
+        (insert (lispm-desktop-genera-root-text (max 24 (window-body-width)) 24))
+        (setq lispm-desktop-genera--listener-input "xyz")
+        (should (lispm-desktop-genera--update-listener-row (selected-window)))
+        (should (string-search "Command: xyz█" (buffer-string)))
+        (should-not (string-search "Command: abc█" (buffer-string)))
+        (cl-letf (((symbol-function 'lispm-desktop-genera--refresh-listener) #'ignore)
+                  ((symbol-function 'lispm-desktop-genera-agent-ready-p) #'ignore)
+                  ((symbol-function 'lispm-desktop-genera--command-entries) (lambda () nil)))
+          (lispm-desktop-genera-command "(+ 2 3)")
+          (lispm-desktop-genera-command "(+ 4 5)")
+          (should (equal lispm-desktop-genera--listener-transcript '(("(+ 2 3)" . "(+ 2 3) => 5"))))
+          (should (equal lispm-desktop-genera--listener-output "(+ 4 5) => 9"))
+          (lispm-desktop-genera-command "clear")
+          (should-not lispm-desktop-genera--listener-transcript)
+          (should (equal lispm-desktop-genera--listener-output "Ready.")))))))
+
 (provide 'lispm-desktop-visual-genera-test)
 ;;; lispm-desktop-visual-genera-test.el ends here

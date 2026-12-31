@@ -390,6 +390,10 @@ this, see `lispm-desktop-make-alias'."
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map special-mode-map)
     (keymap-set map "<remap> <self-insert-command>" #'lispm-desktop-self-insert)
+    (keymap-set map "<remap> <scroll-up-command>" #'lispm-desktop-scroll-up)
+    (keymap-set map "<remap> <scroll-down-command>" #'lispm-desktop-scroll-down)
+    (keymap-set map "<remap> <mwheel-scroll>" #'lispm-desktop-mouse-scroll)
+    (keymap-set map "<remap> <pixel-scroll-precision>" #'lispm-desktop-mouse-scroll)
     (cl-loop for ch from 32 to 126 do
              (define-key map (vector ch) #'lispm-desktop-self-insert))
     (keymap-set map "DEL" #'lispm-desktop-backspace)
@@ -512,13 +516,23 @@ stay where they are."
 (defvar-local lispm-desktop--drawn-coach-mark nil
   "The coach mark drawn on the desktop the last time it was rendered.")
 
+(declare-function lispm-desktop-genera--native-root-p "lispm-desktop-genera" (&optional window))
+(declare-function lispm-desktop-genera--welcome-colors "lispm-desktop-genera" ())
+
 (defun lispm-desktop--paint-buffer (buffer)
   "Colour BUFFER as the desktop, its fringes included."
   (with-current-buffer buffer
     (mapc #'face-remap-remove-relative lispm-desktop--background)
-    (setq lispm-desktop--background
-          (list (face-remap-add-relative 'default :background (lispm-desktop--color))
-                (face-remap-add-relative 'fringe :background (lispm-desktop--color))))))
+    (if (and (equal (buffer-name buffer) lispm-desktop-buffer-name)
+             (fboundp 'lispm-desktop-genera--native-root-p)
+             (lispm-desktop-genera--native-root-p))
+        (pcase-let ((`(,bg ,fg . ,_) (lispm-desktop-genera--welcome-colors)))
+          (setq lispm-desktop--background
+                (list (face-remap-add-relative 'default :background bg :foreground fg)
+                      (face-remap-add-relative 'fringe :background fg))))
+      (setq lispm-desktop--background
+            (list (face-remap-add-relative 'default :background (lispm-desktop--color))
+                  (face-remap-add-relative 'fringe :background (lispm-desktop--color)))))))
 
 (defun lispm-desktop--paint ()
   "Colour the desktop, its background and its names from the palette."
@@ -573,6 +587,57 @@ mode is turned off first: turned off, it restores the lines it found."
   (when (fboundp 'display-line-numbers-mode)
     (display-line-numbers-mode -1)))
 
+(declare-function mwheel-scroll "mwheel" (event &optional arg))
+(declare-function pixel-scroll-precision "pixel-scroll" (event))
+
+(defun lispm-desktop--scrollable-p (window)
+  "Return non-nil when the desktop buffer in WINDOW overflows and may scroll.
+SVG surfaces (`lispm-desktop--image' non-nil) never scroll; native text
+surfaces scroll only when their content exceeds WINDOW's body height."
+  (and (null lispm-desktop--image)
+       (window-live-p window)
+       (eq (window-buffer window) (current-buffer))
+       (if (display-graphic-p (window-frame window))
+           (> (cdr (window-text-pixel-size window (point-min) (point-max)))
+              (window-body-height window t))
+         (> (count-lines (point-min) (point-max))
+            (window-body-height window)))))
+
+(defun lispm-desktop-scroll-up (&optional arg)
+  "Scroll the desktop up by ARG only when its content overflows the window."
+  (interactive "^P")
+  (when (lispm-desktop--scrollable-p (selected-window))
+    (scroll-up-command arg)))
+
+(defun lispm-desktop-scroll-down (&optional arg)
+  "Scroll the desktop down by ARG only when its content overflows the window."
+  (interactive "^P")
+  (when (lispm-desktop--scrollable-p (selected-window))
+    (scroll-down-command arg)))
+
+(defun lispm-desktop-mouse-scroll (event)
+  "Handle mouse-wheel EVENT on the desktop only when content overflows."
+  (interactive "e")
+  (let* ((posn (event-start event))
+         (win (or (and posn (windowp (posn-window posn)) (posn-window posn))
+                  (selected-window))))
+    (when (and (window-live-p win)
+               (with-current-buffer (window-buffer win)
+                 (lispm-desktop--scrollable-p win)))
+      (if (bound-and-true-p pixel-scroll-precision-mode)
+          (pixel-scroll-precision event)
+        (mwheel-scroll event)))))
+
+(defun lispm-desktop--scroll-guard (window start)
+  "Keep desktop buffers anchored at `(point-min)' whenever they do not overflow."
+  (when (and (window-live-p window)
+             (eq (window-buffer window) (current-buffer))
+             (not (lispm-desktop--scrollable-p window)))
+    (unless (eql start (point-min))
+      (set-window-start window (point-min) t))
+    (unless (zerop (window-vscroll window t))
+      (set-window-vscroll window 0 t))))
+
 (define-derived-mode lispm-desktop-mode special-mode "Desktop"
   "Major mode of the desktop, the place behind every window.
 \\{lispm-desktop-mode-map}"
@@ -580,6 +645,7 @@ mode is turned off first: turned off, it restores the lines it found."
   (setq-local revert-buffer-function (lambda (&rest _) (lispm-desktop--render))
               lispm-desktop-paste-function #'lispm-desktop-yank
               lispm-desktop-context-menu-function #'lispm-desktop--keyboard-menu)
+  (add-hook 'window-scroll-functions #'lispm-desktop--scroll-guard nil t)
   (add-hook 'window-size-change-functions #'lispm-desktop--on-window-change nil t)
   (add-hook 'window-buffer-change-functions #'lispm-desktop--on-window-change nil t)
   (add-hook 'lispm-desktop-tty-images-ready-hook #'lispm-desktop--render))

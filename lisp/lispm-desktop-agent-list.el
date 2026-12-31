@@ -62,13 +62,7 @@
 (defconst lispm-desktop-agent-list-fold-age (* 7 86400)
   "Seconds of inactivity after which a project group starts folded.")
 
-(cl-defstruct (lispm-desktop-agent-list--model
-               (:constructor lispm-desktop-agent-list--make-model))
-  "One reader snapshot shared across geometry and disclosure changes."
-  groups running-ids counts agents (trees (make-hash-table :test #'eq)))
-
-(defvar-local lispm-desktop-agent-list--model nil
-  "Grouped sessions and lazy project trees for this list's current snapshot.")
+(require 'lispm-desktop-agent-list-status "agents/lispm-desktop-agent-list-status")
 
 (defvar-local lispm-desktop-agent-list--folds nil
   "Alist of directory keys to an explicit folded state chosen by the user.
@@ -226,11 +220,12 @@ newest first."
                (seq-filter #'buffer-live-p (plist-get group :running)))))
         (dolist (row (lispm-desktop-agent-list--ordered-rows unrecorded shown))
           (if (bufferp row)
-              (lispm-desktop-sidebar-insert-entry
+              (lispm-desktop-agent-list--insert-row
+               row
                (lispm-agents-icon (lispm-agents-of-buffer row))
                (lispm-agents-buffer-label row)
-               (lispm-desktop-agent-list--running-label row)
-               (apply-partially #'lispm-agents-show row)
+               (lispm-desktop-agent-list--label row)
+               (apply-partially #'lispm-desktop-agent-show-live row)
                (lispm-desktop-tr "Show this terminal")
                (list 'lispm-desktop-agent-list-buffer row
                      'lispm-desktop-sidebar-row-key row) 1)
@@ -297,13 +292,13 @@ DIRECTORY is its directory."
                           (plist-get session :cwd)
                           (if chats 'chats (expand-file-name directory))))
                (icon (lispm-agents-icon (plist-get session :agent))))
-    (lispm-desktop-sidebar-insert-entry
-     icon
+    (lispm-desktop-agent-list--insert-row
+     buffer icon
      (if archived
          (propertize (plist-get session :title) 'face '(:inherit (shadow lispm-ui-list)))
        (plist-get session :title))
      (if buffer
-         (lispm-desktop-agent-list--running-label buffer)
+         (lispm-desktop-agent-list--label buffer)
        (lispm-agents-age (plist-get session :time) now))
      (apply-partially #'lispm-agents-resume-session session)
      (lispm-desktop-agent-list--session-help session resumable location archived)
@@ -508,6 +503,7 @@ sessions are still being read."
           (lispm-desktop-agent-list--make-model
            :groups (lispm-agents-group-by-directory sessions live)
            :running-ids live-ids :agents agents
+           :live (mapcar #'lispm-desktop-agent-list--sample live)
            :counts (list :sessions (length sessions) :running (length running)
                          :reading reading :archived archived
                          :show-archived lispm-desktop-agent-list--show-archived)))
@@ -660,21 +656,6 @@ on the same line.  Session readers read anew first, see
   (run-hooks 'lispm-agents-reread-sessions-hook)
   (lispm-desktop-agent-list--redraw))
 
-(defvar lispm-desktop-agent-list--refresh-timer nil
-  "The idle timer of a pending sidebar re-render, or nil.")
-
-(defun lispm-desktop-agent-list--refresh-when-idle ()
-  "Re-render the agent sidebar once Emacs is idle, unless that is pending.
-Reading transcripts can take seconds the first time, so the re-render
-never runs inside the code that asked for it.  Session readers are not
-asked to read anew, see `lispm-desktop-agent-list--redraw'."
-  (unless lispm-desktop-agent-list--refresh-timer
-    (setq lispm-desktop-agent-list--refresh-timer
-          (run-with-idle-timer
-           0.2 nil (lambda ()
-                     (setq lispm-desktop-agent-list--refresh-timer nil)
-                     (lispm-desktop-agent-list--redraw))))))
-
 (defun lispm-desktop-agent-list-refresh-on-exit (&optional terminal &rest _)
   "Refresh the agent sidebar once Emacs is idle after an agent exits.
 TERMINAL is the exited terminal's buffer or process; other terminals
@@ -693,11 +674,12 @@ label there changed, see `lispm-desktop-agent-list--running-label'.
 Progress alone changes no label, so it never re-renders the sidebar."
   (when (lispm-agents-buffer-p buffer)
     (let ((label (lispm-desktop-agent-list--running-label buffer)))
-      (unless (equal label (buffer-local-value 'lispm-desktop-agent-list--status-shown buffer))
+      (unless (equal-including-properties
+               label (buffer-local-value 'lispm-desktop-agent-list--status-shown buffer))
         (with-current-buffer buffer
           (setq lispm-desktop-agent-list--status-shown label))
         (lispm-ui-stream-emit lispm-desktop-agent-list-event-stream (list :status buffer label))
-        (lispm-desktop-agent-list--refresh-when-idle)))))
+        (lispm-desktop-agent-list--refresh-when-idle buffer)))))
 
 ;;;; Acting on the session at point
 
@@ -885,10 +867,29 @@ Delegates to ORIG otherwise; RECENT is passed through."
         (let ((fresh (funcall orig agent sessions recent)))
           (puthash agent (cons now fresh) lispm-desktop-agent-list--session-cache)
           fresh)))))
+
+(defun lispm-desktop-agent-list--native-changed (&rest _)
+  "Discard stale native descriptions on title, lifecycle or first prompt changes.
+Session end runs before the buffer is gone, so defer the live lookup."
+  (remhash 'lispm lispm-desktop-agent-list--session-cache)
+  (lispm-desktop-agent-list--sessions-arrived))
+
 (defun lispm-desktop-agent-list--agents-changed ()
-  "Show the agents anew once Emacs is idle, where the sidebar lists them,
-shown or not.  This is on `lispm-agents-changed-hook' and
-`lispm-agents-sessions-arrived-hook'."
+  "Schedule the changed buffer or, for structural changes, the whole list."
+  (when (get-buffer lispm-desktop-agent-list-buffer-name)
+    (let ((buffer (bound-and-true-p lispm-agents-status-buffer)))
+      ;; A native session with no first prompt has no recorded row yet.
+      ;; This also covers /clear, which reuses the chat under a new ID.
+      (if (and (buffer-live-p buffer)
+               (eq (lispm-agents-of-buffer buffer) 'lispm)
+               (with-current-buffer buffer
+                 (not (equal lispm-agents-buffer-session-id
+                             (plist-get lispm-agents-buffer-session :id)))))
+          (lispm-desktop-agent-list--native-changed)
+        (lispm-desktop-agent-list--refresh-when-idle buffer)))))
+
+(defun lispm-desktop-agent-list--sessions-arrived ()
+  "Always rebuild the list for incoming sessions, even during a status hook."
   (when (get-buffer lispm-desktop-agent-list-buffer-name)
     (lispm-desktop-agent-list--refresh-when-idle)))
 
@@ -905,7 +906,9 @@ what they are doing, and as the user turns to another session."
   (add-hook 'window-selection-change-functions #'lispm-desktop-agent-list--follow-work)
   (add-hook 'window-buffer-change-functions #'lispm-desktop-agent-list--follow-work)
   (add-hook 'lispm-agents-changed-hook #'lispm-desktop-agent-list--agents-changed)
-  (add-hook 'lispm-agents-sessions-arrived-hook #'lispm-desktop-agent-list--agents-changed)
+  (add-hook 'lispm-agents-sessions-arrived-hook #'lispm-desktop-agent-list--sessions-arrived)
+  (add-hook 'lispm-title-change-functions #'lispm-desktop-agent-list--native-changed)
+  (add-hook 'lispm-session-end-functions #'lispm-desktop-agent-list--native-changed)
   (add-hook 'lispm-agents-sessions-changed-hook #'lispm-desktop-agent-list-refresh)
   (add-hook 'eat-exit-hook #'lispm-desktop-agent-list-refresh-on-exit)
   (add-hook 'lispm-desktop-term-exit-functions #'lispm-desktop-agent-list-refresh-on-exit)

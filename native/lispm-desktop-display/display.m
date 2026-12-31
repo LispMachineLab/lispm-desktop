@@ -402,6 +402,93 @@ Faccessory (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
   return env->intern (env, "t");
 }
 
+/* An exported window is hidden in Emacs by -layout.  Its application
+   displays the layer at full opacity, even while the source is clear.  */
+static CGFloat
+snapshot_child_alpha (NSWindow *window)
+{
+  CGFloat alpha = [window alphaValue];
+  if (alpha == 0.0)
+    for (LispMDisplayExport *export in [exports objectEnumerator])
+      for (LispMDisplayLayer *layer in export.layers)
+        if (layer.window == window)
+          return 1.0;
+  return alpha;
+}
+
+/* Draw each EmacsView in the root view's coordinates.  Cocoa measures
+   screen Y from the bottom.  Emacs's flipped layers start at the top.
+   Use one bitmap at the root's backing scale, even across displays.  */
+static emacs_value
+Fsnapshot (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
+{
+  @autoreleasepool
+    {
+      NSRect base = NSZeroRect;
+      CGContextRef ctx = NULL;
+      NSData *png = nil;
+      for (ptrdiff_t i = 0; i < nargs; ++i)
+        {
+          NSWindow *window = window_arg (env, args[i]);
+          NSView *view = emacs_view_of_window (window);
+          CALayer *layer = [view layer];
+          if (!layer || NSIsEmptyRect ([view bounds]))
+            goto done;
+
+          NSRect rect = [window convertRectToScreen:
+                        [view convertRect: [view bounds] toView: nil]];
+          if (i == 0)
+            {
+              base = rect;
+              CGFloat scale = [window backingScaleFactor];
+              size_t width = (size_t) llround (NSWidth (base) * scale);
+              size_t height = (size_t) llround (NSHeight (base) * scale);
+              CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB ();
+              ctx = CGBitmapContextCreate (NULL, width, height, 8, width * 4, cs,
+                                           kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+              CGColorSpaceRelease (cs);
+              if (!ctx)
+                goto done;
+              CGContextTranslateCTM (ctx, 0, height);
+              CGContextScaleCTM (ctx, scale, -scale);
+            }
+
+          /* Keep the requested frame's own pixels.  Each child window
+             blends once over the result, including where its sublayers
+             overlap one another.  */
+          CGFloat alpha = i == 0 ? 1.0 : snapshot_child_alpha (window);
+          if (alpha == 0.0)
+            continue;
+          CGContextSaveGState (ctx);
+          CGContextTranslateCTM (ctx, NSMinX (rect) - NSMinX (base),
+                                 NSMaxY (base) - NSMaxY (rect));
+          if (alpha < 1.0)
+            {
+              CGContextSetAlpha (ctx, alpha);
+              CGContextBeginTransparencyLayerWithRect (ctx, [view bounds], NULL);
+            }
+          [layer renderInContext: ctx];
+          if (alpha < 1.0)
+            CGContextEndTransparencyLayer (ctx);
+          CGContextRestoreGState (ctx);
+        }
+
+      CGImageRef image = CGBitmapContextCreateImage (ctx);
+      if (image)
+        {
+          NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage: image];
+          CGImageRelease (image);
+          png = [rep representationUsingType: NSBitmapImageFileTypePNG properties: @{}];
+        }
+
+    done:
+      if (ctx)
+        CGContextRelease (ctx);
+      return png ? env->make_unibyte_string (env, [png bytes], [png length])
+                 : lisp_nil (env);
+    }
+}
+
 static emacs_value
 Favailable (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
 {
@@ -437,6 +524,10 @@ emacs_module_init (struct emacs_runtime *runtime)
   defun (env, "lispm-desktop-display-module-accessory", 1, 1, Faccessory,
          "Keep Emacs out of the Dock and the menu bar, when ON is non-nil,\n"
          "whatever Emacs sets meanwhile; or make it a regular application.\n\n(fn ON)");
+  defun (env, "lispm-desktop-display-module-snapshot-frames", 1, emacs_variadic_function,
+         Fsnapshot, "Return a PNG of FRAME with CHILDREN drawn back to front.\n"
+         "Arguments are frame addresses.  Return nil if a layer is unavailable.\n\n"
+         "(fn FRAME &rest CHILDREN)");
   defun (env, "lispm-desktop-display-module-available-p", 0, 0, Favailable,
          "Return non-nil when windows can be exported here.\n\n(fn)");
   emacs_value feature[] = { env->intern (env, "lispm-desktop-display-module") };

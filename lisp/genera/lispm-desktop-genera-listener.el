@@ -19,6 +19,10 @@
 (require 'lispm-desktop-genera-welcome "genera/lispm-desktop-genera-welcome")
 
 (defvar lispm-desktop-genera--footer-height)
+(defvar lispm-desktop-genera--listener-transcript)
+(defvar lispm-desktop-genera--transcript-limit)
+(defvar lispm-desktop-genera--last-command nil
+  "Most recent command submitted in `Dynamic Lisp Listener 1'.")
 (defvar lispm-desktop-editor--frame)
 (declare-function lispm-desktop-genera-bury-window "lispm-desktop-genera" (&optional window))
 (declare-function lispm-desktop-genera-kill-window "lispm-desktop-genera" (&optional window))
@@ -320,6 +324,30 @@ Listener commands match so conversational prompts route to LispM."
             (when (= (length prefixes) 1)
               (car prefixes)))))))
 
+(defun lispm-desktop-genera--archive-current-turn ()
+  "Append the previous command and its output to the scrollable transcript."
+  (when (and (stringp lispm-desktop-genera--last-command)
+             (not (string-empty-p lispm-desktop-genera--last-command))
+             (stringp lispm-desktop-genera--listener-output)
+             (not (equal lispm-desktop-genera--listener-output "Ready.")))
+    (let* ((next (append lispm-desktop-genera--listener-transcript
+                         (list (cons lispm-desktop-genera--last-command
+                                     lispm-desktop-genera--listener-output))))
+           (excess (- (length next) lispm-desktop-genera--transcript-limit)))
+      (setq lispm-desktop-genera--listener-transcript
+            (if (> excess 0) (nthcdr excess next) next)))))
+
+(defun lispm-desktop-genera-listener-clear ()
+  "Clear the scrollable root Listener transcript and reset its prompt."
+  (interactive)
+  (setq lispm-desktop-genera--listener-transcript nil
+        lispm-desktop-genera--last-command nil
+        lispm-desktop-genera--listener-ai-active nil
+        lispm-desktop-genera--listener-input ""
+        lispm-desktop-genera--listener-working-text nil
+        lispm-desktop-genera--listener-output "Ready.")
+  (lispm-desktop-genera--refresh-listener))
+
 (defun lispm-desktop-genera--eval-lisp (cmd)
   "Evaluate Emacs Lisp form CMD and display its result on the Listener."
   (setq lispm-desktop-genera--listener-ai-active nil)
@@ -383,9 +411,13 @@ evaluation when no agent is configured."
     (cond
      ((string-empty-p cmd)
       (funcall (cdr (assoc "Help Commands" entries))))
+     ((string-equal-ignore-case cmd "clear")
+      (lispm-desktop-genera-listener-clear))
      (match
       (let ((action (cdr match)))
-        (setq lispm-desktop-genera--listener-ai-active nil
+        (lispm-desktop-genera--archive-current-turn)
+        (setq lispm-desktop-genera--last-command cmd
+              lispm-desktop-genera--listener-ai-active nil
               lispm-desktop-genera--listener-output
               (format "%s — Done." (car match)))
         (lispm-desktop-genera--refresh-listener)
@@ -393,10 +425,16 @@ evaluation when no agent is configured."
             (call-interactively action)
           (funcall action))))
      ((string-prefix-p "(" cmd)
+      (lispm-desktop-genera--archive-current-turn)
+      (setq lispm-desktop-genera--last-command cmd)
       (lispm-desktop-genera--eval-lisp cmd))
      (ai-ready
+      (lispm-desktop-genera--archive-current-turn)
+      (setq lispm-desktop-genera--last-command cmd)
       (lispm-desktop-genera--ask-agent cmd))
      (t
+      (lispm-desktop-genera--archive-current-turn)
+      (setq lispm-desktop-genera--last-command cmd)
       (lispm-desktop-genera--eval-lisp cmd)))))
 
 (defun lispm-desktop-genera--visible-approval-p ()
@@ -480,22 +518,45 @@ Keep the double frame and hatch pattern along both sides of the row."
             (lispm-desktop-genera--canvas-strip image 0 bottom width (- height bottom)))
     (text-property-any (point-min) (point-max) 'lispm-desktop-welcome-cursor t)))
 
-(defun lispm-desktop-genera--update-listener-row (win)
-  "Update just the command in WIN when the existing canvas is still valid."
-  (when-let* ((columns (get-text-property (point-min) 'lispm-desktop-listener-columns))
+(defun lispm-desktop-genera--update-native-prompt (win)
+  "Update the `Command: █' line in place on Genera's scrollable root buffer."
+  (when-let* (((get-text-property (point-min) 'lispm-desktop-native-root))
+              (width (get-text-property (point-min) 'lispm-desktop-listener-width))
+              ((eql width (max 24 (window-body-width win))))
+              (cols (get-text-property (point-min) 'lispm-desktop-listener-columns))
               ((eq (lispm-desktop-genera--approval-token)
                    (get-text-property (point-min) 'lispm-listener-approval)))
               ((equal lispm-desktop-genera--listener-output
                       (get-text-property (point-min) 'lispm-desktop-listener-output)))
-              (end (text-property-any (point-min) (point-max) 'lispm-desktop-listener-end t)))
+              ((equal lispm-desktop-genera--listener-transcript
+                      (get-text-property (point-min) 'lispm-desktop-listener-transcript)))
+              (cursor (text-property-any (point-min) (point-max) 'lispm-desktop-welcome-cursor t)))
     (let ((inhibit-read-only t))
-      (goto-char end)
-      ;; The left edge occupies exactly one character before the prompt.
-      (delete-region (1+ (line-beginning-position)) end)
-      (insert (lispm-desktop-genera--welcome-input columns (/ 560 (frame-char-width))))
-      (goto-char (text-property-any (point-min) (point-max) 'lispm-desktop-welcome-cursor t))
+      (goto-char cursor)
+      (delete-region (line-beginning-position) (line-end-position))
+      (insert (lispm-desktop-genera--welcome-input width cols))
+      (goto-char (text-property-any (line-beginning-position) (line-end-position)
+                                    'lispm-desktop-welcome-cursor t))
       (set-window-point win (point))
       t)))
+
+(defun lispm-desktop-genera--update-listener-row (win)
+  "Update just the command in WIN when the existing canvas or root text is valid."
+  (or (lispm-desktop-genera--update-native-prompt win)
+      (when-let* ((columns (get-text-property (point-min) 'lispm-desktop-listener-columns))
+                  ((eq (lispm-desktop-genera--approval-token)
+                       (get-text-property (point-min) 'lispm-listener-approval)))
+                  ((equal lispm-desktop-genera--listener-output
+                          (get-text-property (point-min) 'lispm-desktop-listener-output)))
+                  (end (text-property-any (point-min) (point-max) 'lispm-desktop-listener-end t)))
+        (let ((inhibit-read-only t))
+          (goto-char end)
+          ;; The left edge occupies exactly one character before the prompt.
+          (delete-region (1+ (line-beginning-position)) end)
+          (insert (lispm-desktop-genera--welcome-input columns (/ 560 (frame-char-width))))
+          (goto-char (text-property-any (point-min) (point-max) 'lispm-desktop-welcome-cursor t))
+          (set-window-point win (point))
+          t))))
 
 (defun lispm-desktop-genera-insert-canvas (image width height &optional cursor-xy native)
   "Insert full-window SVG IMAGE of WIDTH by HEIGHT into the current buffer.
