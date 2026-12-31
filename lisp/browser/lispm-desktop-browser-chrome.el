@@ -651,7 +651,8 @@ inhibited and the edit mark cleared."
               (propertize (lispm-desktop-tr "Location:") 'face 'lispm-desktop-platinum-toolbar-label)
               " ")
       (setq lispm-desktop-browser--prefix-width
-            (string-pixel-width (buffer-substring (point-min) (point)) (current-buffer)))
+            (lispm-desktop-browser--string-pixel-width
+             (buffer-substring (point-min) (point)) (current-buffer)))
       (add-text-properties (point-min) (point)
                            '(read-only t rear-nonsticky (read-only)))
       (setq lispm-desktop-browser--address-start (copy-marker (point))

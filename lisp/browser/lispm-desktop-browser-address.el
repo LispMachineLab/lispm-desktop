@@ -56,6 +56,13 @@ slice to END fits.  MEASURE computes pixel width."
           (if from-start (setq high (1- mid)) (setq low (1+ mid))))))
     (if from-start low high)))
 
+(defun lispm-desktop-browser--string-pixel-width (string &optional buffer)
+  "Return the pixel width of STRING, using BUFFER's face remappings when supported."
+  (let ((max-args (cdr (func-arity #'string-pixel-width))))
+    (if (and buffer (or (eq max-args 'many) (and (integerp max-args) (>= max-args 2))))
+        (apply #'string-pixel-width (list string buffer))
+      (string-pixel-width string))))
+
 (defun lispm-desktop-browser--viewport (text cursor scroll max-pixels focused face &optional buffer)
   "Return (START . END) character offsets of the visible address slice.
 TEXT is the full address, CURSOR and SCROLL are 0-based character offsets,
@@ -64,7 +71,9 @@ and FACE is the field face.  Optional BUFFER provides face remappings."
   (let ((len (length text)))
     (if (or (<= max-pixels 0) (= len 0))
         (cons 0 len)
-      (let ((measure (lambda (s) (string-pixel-width (propertize s 'face face) buffer))))
+      (let ((measure (lambda (s)
+                       (lispm-desktop-browser--string-pixel-width
+                        (propertize s 'face face) buffer))))
         (cond
          ((<= (funcall measure text) max-pixels) (cons 0 len))
          ((not focused)
@@ -92,7 +101,7 @@ and FACE is the field face.  Optional BUFFER provides face remappings."
                 lispm-desktop-browser--prefix-width
                 (let ((s (buffer-substring (point-min) start)))
                   (remove-text-properties 0 (length s) '(read-only nil) s)
-                  (string-pixel-width s (current-buffer))))))
+                  (lispm-desktop-browser--string-pixel-width s (current-buffer))))))
       (- body prefix right-margin 16))))
 
 (defun lispm-desktop-browser--set-clip-overlay (slot start end &rest props)
