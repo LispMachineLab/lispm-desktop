@@ -1,0 +1,46 @@
+#+title: Capture a desktop screenshot
+#+description: Use desktop_screenshot to inspect a PNG of LispM Desktop or an open window such as the editor.
+
+* Screenshots
+
+~desktop_screenshot~ takes a picture of the desktop.  Pass ~window~ as
+~editor~ or another ID from ~desktop_windows~ to capture that window.
+On macOS the picture includes the floating window frame and its visible
+children.  Set ~single_frame~ to capture just the content frame.  Other
+graphical builds with ~x-export-frames~ capture the content frame alone.
+
+The tool returns a temporary PNG.  Supply ~path~ to save a copy at a
+specific location.  The first use on macOS can build the LispM display
+module with the Xcode Command Line Tools.
+
+* The code
+
+#+begin_src emacs-lisp :lispm load
+;; Copyright (C) 2026  Ryan.K
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+
+(require 'lispm-desktop-automation)
+
+(lispm-deftool desktop_screenshot
+    ((window string "Window ID such as editor, finder, selected or desktop (default)." :optional t)
+     (path string "Destination for the PNG. Defaults to a temporary file." :optional t)
+     (single_frame boolean "Capture only the content frame on macOS." :optional t))
+  "Capture a PNG screenshot of LispM Desktop or a named window."
+  :permission write
+  :class (lambda (_window path _single) (unless path 'read))
+  :targets (lambda (_window path _single) (when path (list (lispm-tools-file path))))
+  (let* ((capture (lispm-desktop-automation-screenshot
+                   :window window :path (and path (lispm-tools-file path))
+                   :composite (not single_frame)))
+         (file (lispm-desktop-automation-capture-path capture)))
+    (lispm-tool-result
+     (format "Captured %s (%dx%d, scale=%.2fx%.2f, layers=%d): %s"
+             (lispm-desktop-automation-capture-target-id capture)
+             (lispm-desktop-automation-capture-width capture)
+             (lispm-desktop-automation-capture-height capture)
+             (lispm-desktop-automation-capture-scale-x capture)
+             (lispm-desktop-automation-capture-scale-y capture)
+             (length (lispm-desktop-automation-capture-layers capture))
+             file)
+     (list file))))
+#+end_src
