@@ -187,23 +187,41 @@
           (lispm-desktop-workspace-add-buffer (window-buffer pane) target))))
     target))
 
+(defun lispm-desktop-workspace--recover-main-leaf (frame)
+  "Recover a clean non-side main leaf on FRAME when no main window exists."
+  (with-selected-frame frame
+    (let ((win (frame-first-window frame))
+          (ignore-window-parameters t))
+      (walk-window-tree
+       (lambda (w)
+         (set-window-parameter w 'window-side nil)
+         (set-window-parameter w 'window-slot nil))
+       frame t 'nomini)
+      (delete-other-windows win)
+      (dolist (param '(window-side window-slot no-delete-other-windows
+                       no-other-window window-atom lispm-desktop-chrome))
+        (set-window-parameter win param nil))
+      (set-window-dedicated-p win nil)
+      win)))
+
 ;;; Post: (and (window-live-p result)
 ;;;            (not (window-parameter result 'window-side))
 ;;;            (eq result (window-main-window frame)))
 (defun lispm-desktop-workspace--converge-main-leaf (&optional frame)
   "Reduce FRAME's main area to a single live non-side leaf window.
-Side windows and chrome windows are never touched."
+Side windows and chrome windows are never touched.  If FRAME has lost all
+main windows, recovers a clean non-side leaf."
   (let* ((frame (or frame (selected-frame)))
          (panes (lispm-desktop-workspace--main-windows frame)))
-    (unless panes
-      (error "Editor frame has no main-area window to converge"))
-    (let ((keep (car panes)))
-      (dolist (extra (cdr panes))
-        (when (window-live-p extra)
-          (let ((ignore-window-parameters t))
-            (delete-window extra))))
-      (set-window-dedicated-p keep nil)
-      keep)))
+    (if (null panes)
+        (lispm-desktop-workspace--recover-main-leaf frame)
+      (let ((keep (car panes)))
+        (dolist (extra (cdr panes))
+          (when (window-live-p extra)
+            (let ((ignore-window-parameters t))
+              (delete-window extra))))
+        (set-window-dedicated-p keep nil)
+        keep))))
 
 (defun lispm-desktop-workspace--fallback-buffer (ws)
   "Choose a live buffer to show when WS has no restorable layout."
@@ -213,15 +231,20 @@ Side windows and chrome windows are never touched."
       (get-buffer-create "*scratch*")))
 
 (defun lispm-desktop-workspace--restore-main (ws &optional frame)
-  "Restore WS's main-area layout into FRAME without touching chrome windows."
+  "Restore WS's main-area layout into FRAME without touching chrome windows.
+Preserves focus when the selected window is a side window; otherwise lets
+`window-state-put' select the workspace's saved primary pane."
   (let* ((frame (or frame (selected-frame)))
+         (keep-side-focus (and (window-parameter (selected-window) 'window-side) t))
          (main-leaf (lispm-desktop-workspace--converge-main-leaf frame))
          (layout (lispm-desktop-workspace-layout ws))
          (restored nil))
     (when layout
       (condition-case nil
           (progn
-            (save-selected-window
+            (if keep-side-focus
+                (save-selected-window
+                  (window-state-put layout main-leaf 'safe))
               (window-state-put layout main-leaf 'safe))
             (setq restored t))
         (error (setq restored nil))))

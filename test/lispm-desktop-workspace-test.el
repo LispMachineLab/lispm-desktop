@@ -109,5 +109,39 @@
         (dolist (b (list b1 b2))
           (when (buffer-live-p b) (kill-buffer b)))))))
 
+(ert-deftest lispm-desktop-test-workspace-switch-from-main-restores-saved-focus ()
+  "Switching from the main area restores focus to the target workspace's primary pane."
+  (lispm-desktop-test--with-clean-workspaces
+    (let ((b1 (generate-new-buffer "*ws-focus-1*"))
+          (b2 (generate-new-buffer "*ws-focus-2*"))
+          (b3 (generate-new-buffer "*ws-focus-3*")))
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (set-window-buffer (selected-window) b1)
+            (let ((w2 (split-window-right)))
+              (set-window-buffer w2 b2)
+              (select-window w2))
+            ;; Snapshot "Home" with right pane b2 selected, switch to "other"
+            (lispm-desktop-workspace-activate "other" "/tmp/other")
+            (lispm-desktop-workspace-show-alone-in-main b3)
+            (should (eq (window-buffer (selected-window)) b3))
+            ;; Switch back to "Home" from main area -> b2 should be selected
+            (lispm-desktop-workspace-activate "Home")
+            (should (eq (window-buffer (selected-window)) b2)))
+        (dolist (b (list b1 b2 b3))
+          (when (buffer-live-p b) (kill-buffer b)))))))
+
+(ert-deftest lispm-desktop-test-workspace-converge-recovers-side-only-frame ()
+  "Converging main leaf recovers cleanly from a corrupted side-window-only frame."
+  (lispm-desktop-test--with-clean-workspaces
+    (delete-other-windows)
+    (set-window-parameter (selected-window) 'window-side 'left)
+    (should-not (lispm-desktop-platinum-main-windows))
+    (let ((leaf (lispm-desktop-workspace--converge-main-leaf)))
+      (should (window-live-p leaf))
+      (should-not (window-parameter leaf 'window-side))
+      (should (eq leaf (window-main-window))))))
+
 (provide 'lispm-desktop-workspace-test)
 ;;; lispm-desktop-workspace-test.el ends here
