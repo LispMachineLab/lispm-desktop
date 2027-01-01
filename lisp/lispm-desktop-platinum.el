@@ -610,5 +610,16 @@ This is one of `lispm-desktop-platinum-scroll-bar-functions'."
   (keymap-global-set "C-c u" #'lispm-desktop-platinum-title-menu)
   (keymap-global-set "C-c W" #'lispm-desktop-window-menu))
 
+(defun lispm-desktop-platinum--frame-buffers (frame)
+  "Return the buffer list scoped to FRAME's active workspace."
+  (cond
+   ((and (bound-and-true-p lispm-desktop-workspace--active)
+         (fboundp 'lispm-desktop-workspace-buffers)
+         (eq (frame-parameter frame 'lispm-desktop-app) 'editor))
+    (lispm-desktop-workspace-buffers))
+   ((bound-and-true-p tabspaces-mode)
+    (tabspaces--buffer-list frame))
+   (t (buffer-list frame))))
+
 (provide 'lispm-desktop-platinum)
 ;;; lispm-desktop-platinum.el ends here

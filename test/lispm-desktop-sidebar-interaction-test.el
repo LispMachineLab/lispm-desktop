@@ -545,7 +545,8 @@
 
 (ert-deftest lispm-desktop-sidebar-interaction-identical-tab-names-are-independent ()
   "A split from another tab never displaces this tab's single pane."
-  (let* ((first (list 'current-tab (cons 'name "Demo") (cons 'explicit-name t)))
+  (let* ((lispm-desktop-workspace--active nil)
+         (first (list 'current-tab (cons 'name "Demo") (cons 'explicit-name t)))
          (second (copy-tree first))
          (current first)
          (tab-bar-tabs-function (lambda (&optional _frame) (list current))))

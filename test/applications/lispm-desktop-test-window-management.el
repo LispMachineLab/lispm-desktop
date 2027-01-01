@@ -564,7 +564,8 @@ left the keyboard stays where it is."
     (with-temp-buffer
       (let ((finder (current-buffer)))
         (with-temp-buffer
-          (let* ((editor (current-buffer))
+          (let* ((lispm-desktop-workspace--registry nil)
+                 (editor (current-buffer))
                  (screen (selected-frame))
                  (selected 'finder)
                  (lispm-desktop-editor--frame nil)

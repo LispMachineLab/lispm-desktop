@@ -28,13 +28,16 @@
 
 (defun lispm-desktop-sidebar-layout--workspace ()
   "Attach a stable identity to the current workspace and return it.
-A tab retains custom parameters across switches and renames.  Store
-only a plain token there.  Buffer objects and markers stay out of
-serialized tab parameters and expire when that token is collected."
-  (if-let* ((tab (tab-bar--current-tab-find)))
+Prefers the active `lispm-desktop-workspace' ID when available; falls back
+to a plain tab parameter token or the selected frame."
+  (cond
+   ((and (bound-and-true-p lispm-desktop-workspace--active)
+         (fboundp 'lispm-desktop-workspace-id))
+    (lispm-desktop-workspace-id lispm-desktop-workspace--active))
+   ((when-let* ((tab (tab-bar--current-tab-find)))
       (or (alist-get 'lispm-desktop-sidebar-id tab)
-          (setf (alist-get 'lispm-desktop-sidebar-id (cdr tab)) (list (float-time))))
-    (selected-frame)))
+          (setf (alist-get 'lispm-desktop-sidebar-id (cdr tab)) (list (float-time))))))
+   (t (selected-frame))))
 
 (defun lispm-desktop-sidebar-layout--stage-p (window)
   "Return non-nil when WINDOW belongs to a temporary stage."

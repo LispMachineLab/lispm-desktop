@@ -881,9 +881,7 @@ Hidden buffers and the sidebar's lists are left out."
   (seq-remove (lambda (buffer)
                 (or (string-prefix-p " " (buffer-name buffer))
                     (not (buffer-local-value 'lispm-desktop-platinum-listed buffer))))
-              (if (bound-and-true-p tabspaces-mode)
-                  (tabspaces--buffer-list (window-frame window))
-                (buffer-list (window-frame window)))))
+              (lispm-desktop-platinum--frame-buffers (window-frame window))))
 
 (cl-defgeneric lispm-desktop-platinum-shade-or-zoom (window)
   "Roll WINDOW up or down, or zoom it when it cannot roll up or the look's

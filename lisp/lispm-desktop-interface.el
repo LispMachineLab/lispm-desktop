@@ -34,6 +34,7 @@
 (require 'thingatpt)
 (require 'url-util)
 (require 'lispm-desktop-platinum)
+(require 'lispm-desktop-workspace)
 (require 'lispm-desktop-i18n)
 (require 'lispm-desktop-tty-images)
 
@@ -235,28 +236,44 @@ condition keeping the session column for sessions."
 (declare-function tabspaces-switch-or-create-workspace "tabspaces" (&optional workspace))
 (declare-function tabspaces-reset-buffer-list "tabspaces" ())
 
+(defun lispm-desktop-workspace--shell-tab-p (name)
+  "Return non-nil when NAME is a non-Editor shell surface tab."
+  (or (equal name (bound-and-true-p lispm-desktop-tab-name))
+      (member name lispm-desktop-workspace-shell-names)))
+
 (defun lispm-desktop-workspace-enter (name &optional directory)
   "Select the workspace NAME, creating it when missing.
 Return non-nil when it was created.  DIRECTORY, when given, is recorded as the
 new workspace's project, so project commands run inside it resolve there.
-Without `tabspaces-mode' nothing happens."
-  (when (and (bound-and-true-p tabspaces-mode)
-             (not (equal name (tabspaces--current-tab-name))))
-    (let ((fresh (not (member name (tabspaces--list-tabspaces)))))
-      (tabspaces-switch-or-create-workspace name)
-      (when (and fresh directory)
-        (tabspaces--remember-project-tab directory name))
-      fresh)))
+Editor workspaces are managed by `lispm-desktop-workspace-activate' without
+destroying chrome side windows."
+  (if (lispm-desktop-workspace--shell-tab-p name)
+      (when (and (bound-and-true-p tabspaces-mode)
+                 (not (equal name (tabspaces--current-tab-name))))
+        (when (window-parameter (selected-window) 'window-side)
+          (when-let* ((main (car (lispm-desktop-main-area--windows))))
+            (select-window main)))
+        (let ((fresh (not (member name (tabspaces--list-tabspaces)))))
+          (tabspaces-switch-or-create-workspace name)
+          (when (and fresh directory)
+            (tabspaces--remember-project-tab directory name))
+          fresh))
+    (lispm-desktop-workspace-activate name directory)))
 
 (defun lispm-desktop-workspace-show-alone (buffer)
-  "Show BUFFER as the only buffer of the workspace just created.
-A new tab starts with the previous workspace's buffer on display; replacing
-it and resetting the tab's buffer list keeps that buffer out."
-  (let ((window (lispm-desktop-platinum-main-window)))
-    (lispm-desktop-switch-to-buffer-in-place buffer window)
-    (select-window window))
-  (tabspaces-reset-buffer-list)
-  buffer)
+  "Show BUFFER as the only main-area buffer of the workspace just created.
+A new workspace starts clean without touching chrome side windows."
+  (if (and (bound-and-true-p lispm-desktop-workspace--active)
+           (not (lispm-desktop-workspace--shell-tab-p
+                 (and (bound-and-true-p tabspaces-mode)
+                      (tabspaces--current-tab-name)))))
+      (lispm-desktop-workspace-show-alone-in-main buffer)
+    (let ((window (lispm-desktop-platinum-main-window)))
+      (lispm-desktop-switch-to-buffer-in-place buffer window)
+      (select-window window))
+    (when (fboundp 'tabspaces-reset-buffer-list)
+      (tabspaces-reset-buffer-list))
+    buffer))
 
 ;;;; Tab bar
 

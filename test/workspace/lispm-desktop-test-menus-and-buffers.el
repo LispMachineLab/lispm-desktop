@@ -156,7 +156,8 @@ routing while the old workspace is still in front."
   "Tab visits all controls.  The workspace shortcuts stay on thumbnails.
 Return or Space chooses the focused control.  Escape gives up, and
 any other key closes the panel and goes on to Emacs."
-  (let ((tabs (mapcar (lambda (name) `(tab (name . ,name))) '("A" "B" "C" "D" "E" "F")))
+  (let ((lispm-desktop-workspace--registry nil)
+        (tabs (mapcar (lambda (name) `(tab (name . ,name))) '("A" "B" "C" "D" "E" "F")))
         (lispm-desktop-workspaces-columns 4))
     (cl-letf (((symbol-function 'lispm-desktop-editor-frame) #'selected-frame)
               ((symbol-function 'lispm-desktop-apps-hidden-p) #'ignore)

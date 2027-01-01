@@ -68,9 +68,13 @@
 (defun lispm-desktop-workspaces-select (name)
   "Bring the editor in front with workspace NAME."
   (lispm-desktop-editor--focus)
-  (with-selected-frame (lispm-desktop-editor-frame)
-    (unless (equal name (lispm-desktop-editor--current-workspace))
-      (tab-bar-switch-to-tab name))))
+  (let ((frame (lispm-desktop-editor-frame)))
+    (with-selected-frame frame
+      (unless (equal name (lispm-desktop-editor--current-workspace))
+        (if (and (boundp 'lispm-desktop-workspace--registry)
+                 lispm-desktop-workspace--registry)
+            (lispm-desktop-workspace-activate name nil frame)
+          (tab-bar-switch-to-tab name))))))
 
 (defun lispm-desktop-workspaces--step (step)
   "Go STEP workspaces on from the one in front, wrapping around."
@@ -467,6 +471,15 @@ and the pressed command when either changes."
                 (push event unread-command-events)
                 (throw 'done nil))))))))))
 
+(defun lispm-desktop-workspaces--workspace-layout (ws active frame)
+  "Return (WIDTH HEIGHT . BOXES) for first-class workspace WS on FRAME."
+  (if (eq ws active)
+      (lispm-desktop-workspaces--live-layout frame)
+    (when-let* ((root (cdr (lispm-desktop-workspace-layout ws))))
+      (cl-list* (alist-get 'pixel-width (cdr root))
+                (alist-get 'pixel-height (cdr root))
+                (lispm-desktop-workspaces--state-boxes root 0 0)))))
+
 (defun lispm-desktop-workspaces-choose (&optional step x y)
   "Show the workspaces' panel and return what was chosen, or nil.
 The value is (workspace . NAME) or (action . COMMAND).  The workspace
@@ -475,10 +488,22 @@ X, Y of the screen frame, or stands over its upper middle."
   (let* ((frame (lispm-desktop-editor-frame))
          ;; Over the screen, or with the desktop hidden, over the window out.
          (screen (if (lispm-desktop-apps-hidden-p) frame (lispm-desktop-apps-screen)))
-         (tabs (seq-filter #'lispm-desktop-editor--workspace-tab-p (funcall tab-bar-tabs-function frame)))
-         (names (mapcar (lambda (tab) (alist-get 'name tab)) tabs))
-         (layouts (mapcar (lambda (tab) (or (lispm-desktop-workspaces--layout tab frame) '(1 1)))
-                          tabs))
+         (use-registry (and (boundp 'lispm-desktop-workspace--registry)
+                            lispm-desktop-workspace--registry))
+         (tabs (unless use-registry
+                 (seq-filter #'lispm-desktop-editor--workspace-tab-p
+                             (funcall tab-bar-tabs-function frame))))
+         (names (if use-registry
+                    (lispm-desktop-workspace-names)
+                  (mapcar (lambda (tab) (alist-get 'name tab)) tabs)))
+         (layouts (if use-registry
+                      (let ((active (lispm-desktop-workspace-current)))
+                        (mapcar (lambda (ws)
+                                  (or (lispm-desktop-workspaces--workspace-layout ws active frame)
+                                      '(1 1)))
+                                lispm-desktop-workspace--registry))
+                    (mapcar (lambda (tab) (or (lispm-desktop-workspaces--layout tab frame) '(1 1)))
+                            tabs)))
          (current (lispm-desktop-editor--current-workspace))
          (count (length names))
          (selected (lispm-ui-modal-cycle (or (seq-position names current) 0) (or step 0)
