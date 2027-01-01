@@ -253,7 +253,7 @@ any other key closes the panel and goes on to Emacs."
           (should-not (read-panel (down 4) (up 3) (up 4)))
           (should-not (read-panel (down 7) (up 3)))
           (should-not (read-panel (down 3) (move 7) (up 7) (up 3)))
-          (should (equal paints '((0 nil) (0 tabspaces-close-workspace))))
+          (should (equal paints '((0 nil) (0 lispm-desktop-workspace-close))))
           (should-not (read-panel (down 3) 'lispm-ui-touch-cancel (up 3)))
           (should-not (read-panel (down 3) '(switch-frame (other)) (up 3)))
           (should-not (read-panel (down 3) 'escape (up 3)))
