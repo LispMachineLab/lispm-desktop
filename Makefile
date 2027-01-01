@@ -61,6 +61,7 @@ test:
 	  -l test/lispm-desktop-early-test.el \
 	  -l test/lispm-desktop-agent-optional-test.el \
 	  -l test/lispm-desktop-boundaries-test.el \
+	  -l test/lispm-desktop-app-ui-ownership-test.el \
 	  -l test/lispm-desktop-workspace-test.el \
 	  -f ert-run-tests-batch-and-exit
 	$(EMACS) -Q --batch $(TEST_PROFILE) --eval '(setq native-comp-enable-subr-trampolines nil)' \

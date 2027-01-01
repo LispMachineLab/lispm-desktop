@@ -446,7 +446,7 @@ collapses; a window collapses only when another shares its column."
                    (window-right-divider-width window)
                    (window-scroll-bar-width window)))
          (icon (lispm-desktop-platinum--buffer-icon buffer))
-         (title (lispm-desktop-platinum-buffer-title buffer))
+         (title (lispm-desktop-platinum-window-title window))
          (modified (and (buffer-file-name buffer) (buffer-modified-p buffer)))
          (controls (lispm-desktop-platinum-window-controls window))
          ;; What its program says it is doing, as a terminal's does.

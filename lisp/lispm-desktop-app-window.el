@@ -110,6 +110,11 @@ A kind not defined is an installed application's window.  PROPERTIES:
 :after-make a function called with the window's frame once it is made.
 :documents  `keep' when documents opened from the window stay in it, as an
             application's do; see lispm-desktop-editor.el.
+:app-ui     explicit App UI authorization for this window: a symbol naming
+            the app, t to use ID, or nil when this window is not dressed by
+            `lispm-desktop-app-ui' (such as settings forms and dialogs).
+:pool       non-nil (the default) when closing this window may park its
+            frame in the hidden frame pool; nil deletes the frame on close.
 :close      a function closing a window of its frame from the window's
             close box when the window's buffer names none, as an
             application's does with `lispm-desktop-app-window-close-box';
@@ -133,7 +138,7 @@ A kind not defined is an installed application's window.  PROPERTIES:
   id)
 
 (defconst lispm-desktop-app-window-application
-  '(:documents keep :close lispm-desktop-app-window-close-box)
+  '(:documents keep :app-ui t :pool t :close lispm-desktop-app-window-close-box)
   "The properties of an installed application's window, of a kind not
 defined; see `lispm-desktop-app-window-define'.")
 
@@ -147,6 +152,11 @@ defined; see `lispm-desktop-app-window-define'.")
 (defun lispm-desktop-app-window--app (id)
   "Return the application the window of kind ID puts in front."
   (lispm-desktop-app-window--get id :app id))
+
+(defun lispm-desktop-app-window--app-ui (id)
+  "Return the App UI identity authorized for kind ID, or nil."
+  (let ((ui (lispm-desktop-app-window--get id :app-ui)))
+    (if (eq ui t) id ui)))
 
 (defun lispm-desktop-app-window-frame (id)
   "Return the window of kind ID while it is open."
@@ -214,10 +224,38 @@ else its kind's :name in the language LispM speaks, else ID's name."
         (lispm-desktop-tr english))
       (symbol-name id)))
 
+(defun lispm-desktop-app-window--bump-generation (frame)
+  "Increment and return FRAME's App UI lifecycle generation token."
+  (let ((gen (1+ (or (frame-parameter frame 'lispm-desktop-app-ui-generation) 0))))
+    (set-frame-parameter frame 'lispm-desktop-app-ui-generation gen)
+    gen))
+
+(defun lispm-desktop-app-window--park-frame (frame)
+  "Revoke active App UI state and isolate FRAME before pooling it.
+Bumps FRAME's generation token so pending async callbacks become no-ops,
+clears App UI authorization, and normalizes real frames to the blank buffer."
+  (lispm-desktop-app-window--bump-generation frame)
+  (set-frame-parameter frame 'lispm-desktop-pooled t)
+  (set-frame-parameter frame 'lispm-desktop-app-ui nil)
+  (set-frame-parameter frame 'lispm-desktop-app-ui-fitted nil)
+  (when (and (framep frame) (frame-live-p frame))
+    (when (cdr (ignore-errors (window-list frame 'never)))
+      (let ((ignore-window-parameters t))
+        (delete-other-windows (frame-selected-window frame))))
+    (let ((window (frame-root-window frame)))
+      (when (window-live-p window)
+        (set-window-dedicated-p window nil)
+        (dolist (param '(header-line-format mode-line-format
+                         lispm-desktop-platinum-window-title))
+          (set-window-parameter window param nil))
+        (set-window-buffer window (lispm-desktop-app-window-blank))
+        (set-window-dedicated-p window t)))))
+
 (defun lispm-desktop-app-window--poolable-p (id frame)
   "Return non-nil when FRAME of kind ID can be parked in the hidden frame pool."
   (and lispm-desktop-app-window-pool
        id
+       (lispm-desktop-app-window--get id :pool t)
        (not (memq id '(editor browser)))
        (frame-live-p frame)
        (ignore-errors (display-graphic-p frame))
@@ -232,7 +270,10 @@ else its kind's :name in the language LispM speaks, else ID's name."
              (eq (lispm-desktop-apps-window-screen pooled) screen)
              (not (lispm-desktop-apps-out-p pooled)))
         (progn
+          (lispm-desktop-app-window--bump-generation pooled)
           (set-frame-parameter pooled 'lispm-desktop-pooled nil)
+          (set-frame-parameter pooled 'lispm-desktop-app-ui
+                               (lispm-desktop-app-window--app-ui id))
           (set-frame-parameter pooled 'lispm-desktop-warm-pooled t)
           (let ((title (lispm-desktop-app-window--name id name)))
             (unless (equal (frame-parameter pooled 'name) title)
@@ -270,6 +311,9 @@ it first.  NAME and SIZE stand in for the kind's :name and :size."
                           (lispm-desktop-window-kind . ,id)
                           ,@(when (eq (lispm-desktop-app-window--get id :documents) 'keep)
                               `((lispm-desktop-app-window . ,id)))
+                          ,@(when-let* ((app-ui (lispm-desktop-app-window--app-ui id)))
+                              `((lispm-desktop-app-ui . ,app-ui)))
+                          (lispm-desktop-app-ui-generation . 1)
                           ,@(when-let* ((close (lispm-desktop-app-window--get id :close)))
                               `((lispm-desktop-close-function . ,close)))
                           ,@(lispm-desktop-app-window--get id :params)
@@ -528,7 +572,7 @@ only when ID's application was."
           (setq lispm-desktop-app-window--pool
                 (cons (cons id frame)
                       (assq-delete-all id lispm-desktop-app-window--pool)))
-          (set-frame-parameter frame 'lispm-desktop-pooled t)
+          (lispm-desktop-app-window--park-frame frame)
           (lispm-desktop-platinum-hide-window frame)
           (when (integerp lispm-desktop-app-window-pool-max)
             (while (> (length lispm-desktop-app-window--pool)
