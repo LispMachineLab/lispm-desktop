@@ -441,13 +441,14 @@ text colours; the underline still identifies the selected row."
                       :foreground (lispm-desktop-platinum-secondary-ink lispm-ui-current-palette)
                       :box nil :overline 'unspecified :underline 'unspecified
                       :height 'unspecified)
-  ;; Lists as Finder's list view drew them: rows lighter than the
-  ;; platinum, the column sorted by in platinum, a lit line atop
-  ;; each row.
-  (set-face-attribute 'lispm-desktop-platinum-sorted nil
-                      :background (lispm-ui-grey lispm-ui-current-palette #xDD)
-                      :extend t)
-  (set-face-attribute 'lispm-desktop-platinum-row-group nil :background 'unspecified)
+  ;; Platinum keeps the project heading darker than the sorted column.
+  ;; Other palettes let headings inherit the column's background.
+  (let ((sorted (and (eq lispm-desktop-look 'platinum) (lispm-ui-color :sorted-column))))
+    (set-face-attribute 'lispm-desktop-platinum-sorted nil
+                        :background (or sorted (lispm-ui-grey lispm-ui-current-palette #xDD))
+                        :extend t)
+    (set-face-attribute 'lispm-desktop-platinum-row-group nil
+                        :background (if sorted chrome 'unspecified)))
   (set-face-attribute 'lispm-desktop-platinum-list-body nil
                       :inherit 'lispm-ui-list
                       :background (lispm-ui-grey lispm-ui-current-palette #xEE))

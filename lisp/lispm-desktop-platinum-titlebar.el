@@ -111,7 +111,8 @@ set, a box without a function is drawn disabled.")
 (defvar-local lispm-desktop-platinum-active-function nil
   "Function deciding whether this buffer's title bar is drawn active, or nil.
 Called with the window, it lets chrome look active along with what it
-frames, as the editor's title strip does while the editor is in front.")
+frames.  The active full-screen editor strip returns `workspace' to let
+the look distinguish it from the active document in both title caches.")
 
 (defun lispm-desktop-platinum--box-function (window box)
   "Return the function WINDOW's buffer gives title bar BOX, or nil.
@@ -435,12 +436,12 @@ collapses; a window collapses only when another shares its column."
   (let* ((buffer (window-buffer window))
          ;; Chrome wearing another window's title bar, as the browser's
          ;; address window wears the page's, is active with that window.
-         (active (or (mode-line-window-selected-p)
-                     (eq (window-parameter window 'lispm-desktop-platinum-title-for)
-                         (old-selected-window))
-                     (when-let* ((active (buffer-local-value 'lispm-desktop-platinum-active-function
+         (active (or (when-let* ((active (buffer-local-value 'lispm-desktop-platinum-active-function
                                                              buffer)))
-                       (funcall active window))))
+                       (funcall active window))
+                     (mode-line-window-selected-p)
+                     (eq (window-parameter window 'lispm-desktop-platinum-title-for)
+                         (old-selected-window))))
          (pressed (window-parameter window 'lispm-ui-pressed))
          (width (- (window-pixel-width window)
                    (window-right-divider-width window)

@@ -180,6 +180,7 @@
                                      :strip-shade ,dark-grey :strip-dark ,dark-grey
                                      ;; Captions, borders and menus.
                                      :title ,navy :title-text ,white
+                                     :workspace-title-text ,navy
                                      :title-inactive ,white :title-inactive-text ,black
                                      :border ,grey :border-inactive ,grey
                                      :menu ,white :menu-text ,black

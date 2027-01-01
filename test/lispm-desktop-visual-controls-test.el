@@ -166,9 +166,11 @@
 
 (ert-deftest lispm-desktop-visual-controls-system-icons ()
   "Each look resolves crisp, native-sized system icons before the fallback."
-  (pcase-dolist (`(,look ,name) '((win3 "app-store") (genera "folder") (genera "folder-git")))
+  (pcase-dolist (`(,look ,name) '((win3 "app-store") (genera "folder") (genera "folder-git")
+                                  (genera "document") (genera "document-org") (genera "document-lisp")
+                                  (genera "document-image") (genera "document-code")
+                                  (genera "document-markdown") (genera "document-pdf")))
     (let ((lispm-desktop-look look))
-      (should (string-suffix-p "/icons/os9/netscape.svg" (lispm-ui-icon-file "netscape")))
       (dolist (size '(16 32))
         (let* ((icon (if (= size 32) (concat name "-32") name))
                (file (lispm-ui-icon-file icon)))
@@ -191,6 +193,28 @@
               (if (eq look 'genera)
                   (should (= (length colors) 3))
                 (should (<= 4 (length colors) 6))))))))))
+
+(ert-deftest lispm-desktop-visual-controls-win3-application-icons ()
+  "Use a limited desktop palette on Windows and restore the other looks."
+  (let ((editor (alist-get 'editor lispm-desktop-items))
+        (browser (alist-get 'browser lispm-desktop-items)))
+    (dolist (look '(platinum win3 genera win3 os2))
+      (let* ((lispm-desktop-look look)
+             (emacs (lispm-desktop--item-icon editor))
+             (web (lispm-desktop--item-icon browser)))
+        (if (eq look 'win3)
+            (pcase-dolist (`(,icon ,name) `((,emacs "emacs") (,web "netscape")))
+              (let ((file (lispm-ui-icon-file icon)))
+                (should (string-suffix-p (format "/icons/win3/%s.svg" name) file))
+                (should (= 32 (lispm-ui-raster-pixel-size file)))
+                (when (fboundp 'libxml-parse-xml-region)
+                  (let* ((pixels (lispm-ui-raster file 32))
+                         (colors (seq-uniq (seq-mapcat (lambda (row) (append row nil)) pixels))))
+                    (should (member "#000000" colors))
+                    (should (member "#ffffff" colors))
+                    (should (<= 4 (length colors) 6))))))
+          (should (eq emacs 'emacs))
+          (should (string-suffix-p "/icons/os9/netscape.svg" (lispm-ui-icon-file web))))))))
 
 (provide 'lispm-desktop-visual-controls-test)
 ;;; lispm-desktop-visual-controls-test.el ends here

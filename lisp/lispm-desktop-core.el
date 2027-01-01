@@ -230,7 +230,7 @@ See `lispm-desktop-themes' for the supported properties.  Return NAME."
   :note (lispm-desktop-tr-noop "Mac OS 9's greys")
   :assistant (list :order 2 :key ?m :label (lispm-desktop-tr-noop "Classic Mac OS")
                    :text (lispm-desktop-tr-noop "Mac OS 9's greys, black on white."))
-  :preview '(:code ("#3163FF" "#427B7B" "#316331" "#CE3131" "#000000")))
+  :preview '(:code ("#3163FF" "#427B7B" "#316331" "#945457" "#000000")))
 
 (lispm-desktop-define-theme 'win3
   :label "Windows 3.2"

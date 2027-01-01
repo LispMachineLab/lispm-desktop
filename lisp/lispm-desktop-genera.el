@@ -744,9 +744,9 @@ display property so scrolling buffer text never moves the bottom chrome."
 (add-hook 'lispm-desktop-mode-hook #'lispm-desktop-genera-sync-who-line)
 
 (cl-defmethod lispm-desktop-platinum-apply-look-faces (palette &context (lispm-desktop-look (lispm-desktop-genera-look genera)))
-  "Set the faces the `genera' look draws in PALETTE: 1px black-outlined
-buttons, paper-white list bodies and placards, crisp 1px dividers, and
-the white-ground Who-Line."
+  "Apply PALETTE to the Genera faces of LISPM-DESKTOP-LOOK.
+Use outlined buttons, paper-white list bodies and placards, double-rule
+dividers and the white-ground Who-Line."
   (let ((bg (plist-get palette :content))
         (fg (plist-get palette :outline)))
     (set-face-attribute 'lispm-desktop-platinum-list-body nil :background bg)
@@ -764,7 +764,8 @@ the white-ground Who-Line."
                         :box `(:line-width (1 . 1) :color ,fg))
     (set-face-attribute 'tooltip nil :background bg :foreground fg)
     (set-face-attribute 'child-frame-border nil :background fg)
-    (set-face-attribute 'window-divider nil :foreground fg)
+    ;; Keep the five-pixel drag target.  Only the two edge pixels carry ink.
+    (set-face-attribute 'window-divider nil :foreground bg)
     (set-face-attribute 'window-divider-first-pixel nil :foreground fg)
     (set-face-attribute 'window-divider-last-pixel nil :foreground fg)
     (set-face-attribute 'lispm-desktop-genera-who-line nil

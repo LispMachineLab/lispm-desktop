@@ -324,8 +324,12 @@ of stay Mac OS 9's."
     (should (string-match-p "/icons/os9/trash-32\\.svg\\'" (lispm-ui-icon-file "trash-32"))))
   (dolist (look '(win3 os2))
     (dolist (file (directory-files (expand-file-name (format "icons/%s" look) lispm-desktop-directory) t "\\.svg\\'"))
-      (should (file-exists-p (expand-file-name (concat "icons/os9/" (file-name-nondirectory file))
-                                               lispm-desktop-directory))))))
+      (let ((lispm-desktop-look 'platinum))
+        ;; The editor falls back to the icon shipped with Emacs itself.
+        (if (equal (file-name-base file) "emacs")
+            (should (eq (lispm-desktop--item-icon (alist-get 'editor lispm-desktop-items)) 'emacs))
+          (should (file-exists-p (expand-file-name (concat "icons/os9/" (file-name-nondirectory file))
+                                                   lispm-desktop-directory))))))))
 
 (ert-deftest lispm-desktop-test-look-scroll-bars ()
   "Windows 3.2 and OS/2 2.0 put a scroll bar's arrows at its two ends, the

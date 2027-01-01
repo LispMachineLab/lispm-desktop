@@ -527,15 +527,39 @@ sessions are still being read."
     (put-text-property start (point) 'lispm-desktop-agent-list-project
                        (plist-get group :key))))
 
-(defun lispm-desktop-agent-list--empty-button (key label action width)
-  "Insert an empty list ACTION with KEY and LABEL fitting WIDTH.
-Use a text link in narrow windows and on character terminals."
-  (let ((start (point))
-        (room (max 1 (- width (* 2 (frame-char-width))))))
+(defun lispm-desktop-agent-list--empty-action (entry)
+  "Return the row key, translated label and start action for agent ENTRY."
+  (pcase-let* ((`(,agent . ,props) entry)
+               (command (plist-get props :command)))
+    (when (functionp command)
+      (list (cons 'create agent)
+            (lispm-desktop-tr "New %s Session" (plist-get props :name))
+            (lambda ()
+              (setf (alist-get agent lispm-desktop-agent-list--last-used) (float-time))
+              (if (commandp command) (call-interactively command) (funcall command)))))))
+
+(defun lispm-desktop-agent-list--start-button (label action width)
+  "Insert a button for ACTION, centering LABEL within the shared WIDTH."
+  (cl-flet ((image (state &optional focused)
+              (lispm-ui-look-image
+               (list 'agent-start label width state focused)
+               (lambda ()
+                 (lispm-ui-draw-push-button
+                  lispm-ui-current-palette label width :pad 2 :state state :focused focused)))))
+    (let ((plain (image nil)))
+      (insert-text-button
+       " " 'display plain 'lispm-ui-plain plain
+       'lispm-ui-focused (image nil t) 'lispm-ui-pressed (image 'pressed)
+       'action (lambda (_) (let ((lispm-ui-in-gui-action t)) (funcall action)))
+       'lispm-ui-label label 'help-echo label 'face nil 'keymap lispm-ui-push-button-map))))
+
+(defun lispm-desktop-agent-list--empty-button (key label action room width)
+  "Insert the row with KEY, LABEL and ACTION within ROOM pixels.
+WIDTH is the group's common button width, or nil for text links."
+  (let ((start (point)))
     (insert " ")
-    (if (and (not (lispm-desktop-tty-p))
-             (<= (+ 4 (lispm-ui-push-button-width label)) room))
-        (lispm-ui-insert-push-button label action)
+    (if width
+        (lispm-desktop-agent-list--start-button label action width)
       (insert-text-button
        (lispm-desktop-platinum-fit (propertize label 'face 'button) room)
        'action (lambda (_) (funcall action)) 'follow-link t
@@ -545,27 +569,25 @@ Use a text link in narrow windows and on character terminals."
 
 (defun lispm-desktop-agent-list--empty (model)
   "Offer a direct new session action for each available agent in MODEL."
-  (let* ((width (lispm-desktop-sidebar-track-width))
-         (agents (seq-filter (lambda (entry) (functionp (plist-get (cdr entry) :command)))
-                             (lispm-desktop-agent-list--model-agents model)))
+  (let* ((room (max 1 (- (lispm-desktop-sidebar-track-width) (* 2 (frame-char-width)))))
+         (actions (or (seq-keep #'lispm-desktop-agent-list--empty-action
+                                (lispm-desktop-agent-list--model-agents model))
+                      (list (list 'settings (lispm-desktop-tr "Control Panels")
+                                  #'lispm-desktop-settings-open-folder))))
+         ;; Reserve the two-pixel ring on both sides, even without focus.
+         (width (unless (lispm-desktop-tty-p)
+                  (let ((widest (cl-loop for (_ label) in actions
+                                         maximize (lispm-ui-push-button-width label))))
+                    (and (<= (+ 4 widest) room) widest))))
          (reading (plist-get (lispm-desktop-agent-list--model-counts model) :reading)))
+    (setq lispm-ui-focus nil)
     ;; Leave the first line inert if a previously selected session disappeared.
     (insert " " (propertize (if reading (lispm-desktop-tr "still reading…")
                               (lispm-desktop-tr "Agent sessions"))
                             'face 'shadow)
             "\n")
-    (if agents
-        (pcase-dolist (`(,agent . ,props) agents)
-          (let ((command (plist-get props :command)))
-            (lispm-desktop-agent-list--empty-button
-             (cons 'create agent)
-             (lispm-desktop-tr "New %s Session" (plist-get props :name))
-             (lambda ()
-               (setf (alist-get agent lispm-desktop-agent-list--last-used) (float-time))
-               (if (commandp command) (call-interactively command) (funcall command)))
-             width)))
-      (lispm-desktop-agent-list--empty-button
-       'settings (lispm-desktop-tr "Control Panels") #'lispm-desktop-settings-open-folder width))))
+    (pcase-dolist (`(,key ,label ,action) actions)
+      (lispm-desktop-agent-list--empty-button key label action room width))))
 
 (defun lispm-desktop-agent-list--status-samples ()
   "Return the localized status labels that must fit in a session row."
@@ -787,7 +809,8 @@ A session that started none is said to have."
   "Sidebar listing the agents' running and recorded sessions.
 Each agent adds the key starting it, see `lispm-agents-define'.
 \\{lispm-desktop-agent-list-mode-map}"
-  (lispm-desktop-sidebar-setup-buffer))
+  (lispm-desktop-sidebar-setup-buffer)
+  (add-hook 'post-command-hook #'lispm-ui-show-focus nil t))
 
 (defun lispm-desktop-agent-list--main-buffer-p (buffer)
   "Return non-nil when BUFFER is an agent session or work view."

@@ -106,10 +106,15 @@ A workspace's main area shows it where it holds nothing else.")
   "Return non-nil when the embedded browser can run in this Emacs."
   (and (fboundp 'lispm-browser-available-p) (lispm-browser-available-p)))
 
+(defun lispm-desktop--editor-icon ()
+  "Return the current look's desktop icon for Emacs, or Emacs's own."
+  ;; LispM UI resolves the symbol directly from Emacs's data directory.
+  (or (lispm-desktop-platinum-resolve-icon "emacs") 'emacs))
+
 (defvar lispm-desktop-items
   `((home :label ,(lispm-desktop-tr-noop "Home") :icon "hard-disk-32" :command lispm-desktop-finder-home
           :help ,(lispm-desktop-tr-noop "Your home folder, in a Finder window"))
-    (editor :label "Emacs" :icon emacs :command lispm-desktop-editor-activate
+    (editor :label "Emacs" :icon-function lispm-desktop--editor-icon :command lispm-desktop-editor-activate
             :help ,(lispm-desktop-tr-noop "The editor: your projects, agents and shells"))
     (browser :label ,(lispm-desktop-tr-noop "Browser") :icon "netscape" :command lispm-desktop-browser-show
              :visible lispm-desktop--browser-p :help ,(lispm-desktop-tr-noop "The web browser"))
