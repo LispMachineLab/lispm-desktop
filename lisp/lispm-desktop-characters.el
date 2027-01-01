@@ -717,12 +717,15 @@ chat does, where a character's window shows it."
                                      :name (lispm-desktop-tr-noop "Characters")
                                      :size '(600 . 620)
                                      :documents 'keep
+                                     :app-ui 'characters
                                      :close #'lispm-desktop-app-window-close-box)
     (lispm-desktop-app-window-define 'character-form
                                      :app 'characters
                                      :name (lispm-desktop-tr-noop "Character")
                                      :size '(560 . 720)
                                      :documents 'keep
+                                     :app-ui nil
+                                     :pool nil
                                      :close #'lispm-desktop-app-window-close-box)
     (lispm-desktop-define-app 'characters
                               :name (lispm-desktop-tr-noop "Characters")

@@ -660,6 +660,8 @@ cascaded windows."
   :name (lispm-desktop-tr-noop "Backend")
   :size '(560 . 680)
   :documents 'keep
+  :app-ui nil
+  :pool nil
   :close #'lispm-desktop-app-window-close-box)
 
 (defun lispm-desktop-settings-show (&optional panel)

@@ -175,7 +175,9 @@ narrower than Emacs's own, so its fields widen."
               lispm-ui-form-width (if lispm-desktop-form--prompt 36 44)
               line-spacing 6
               display-line-numbers nil
-              completion-at-point-functions nil)
+              completion-at-point-functions nil
+              lispm-desktop-platinum-window-title #'lispm-desktop-form--title)
+  (lispm-desktop-form--wrap)
   (when (boundp 'corfu-auto)
     (set (make-local-variable 'corfu-auto) nil))
   (when (and (boundp 'corfu-mode) (symbol-value 'corfu-mode) (fboundp 'corfu-mode))
@@ -406,6 +408,8 @@ CONFIGURE-WIN configures `(WIN . FRAME)' before display."
   (lispm-desktop-app-window-define 'prompt
                                    :size '(520 . 220)
                                    :documents 'keep
+                                   :app-ui nil
+                                   :pool nil
                                    :close #'lispm-desktop-app-window-close-box)
   (setq lispm-ui-form-choose-function #'lispm-desktop-form-choose
         lispm-ui-form-modal-show-function #'lispm-desktop-form--modal-show

@@ -152,6 +152,16 @@ window to its board; WINDOW is an application's."
     (when (lispm-desktop-app-ui-app window)
       (lispm-desktop-app-ui--fit-frame window))))
 
+(defun lispm-desktop-app-ui--fit-if-current (window generation)
+  "Fit WINDOW only when its frame is still active at GENERATION."
+  (when (and (window-live-p window)
+             (let ((frame (window-frame window)))
+               (and (frame-live-p frame)
+                    (not (frame-parameter frame 'lispm-desktop-pooled))
+                    (eql (frame-parameter frame 'lispm-desktop-app-ui-generation)
+                         generation))))
+    (lispm-desktop-app-ui-fit window)))
+
 (defun lispm-desktop-app-ui--fit-board (buffer)
   "Fit the windows showing BUFFER's board, drawn at another size, when
 their application's windows fit what they show.
@@ -159,7 +169,9 @@ This is one of `lispm-desktop-app-board-resized-functions'."
   (dolist (window (get-buffer-window-list buffer 'never t))
     (when (and (lispm-desktop-app-ui-app window)
                (with-current-buffer buffer (lispm-desktop-app-ui-fit-p)))
-      (run-at-time 0 nil #'lispm-desktop-app-ui-fit window))))
+      (let ((gen (frame-parameter (window-frame window)
+                                  'lispm-desktop-app-ui-generation)))
+        (run-at-time 0 nil #'lispm-desktop-app-ui--fit-if-current window gen)))))
 
 ;;;; Pages while there is nothing to show
 
@@ -361,13 +373,47 @@ plus `:empty' page button keys and strip actions."
     (keymap-set map "M-RET" #'lispm-desktop-app-ui-actions)
     map))
 
+(defvar-local lispm-desktop-app-ui--saved-locals nil
+  "Saved buffer-local state recorded before `lispm-desktop-app-ui-mode' setup.
+Each entry is `(VAR LOCAL-P VALUE)' so teardown restores exact prior state.")
+
+(defvar-local lispm-desktop-app-ui--face-remaps nil
+  "Face-remap cookies installed by `lispm-desktop-app-ui-mode'.")
+
+(defun lispm-desktop-app-ui--save-local (var)
+  "Record VAR's current buffer-local binding once before App UI mutates it."
+  (unless (assq var lispm-desktop-app-ui--saved-locals)
+    (push (list var (local-variable-p var) (and (boundp var) (symbol-value var)))
+          lispm-desktop-app-ui--saved-locals)))
+
+(defun lispm-desktop-app-ui--teardown-buffer ()
+  "Revert buffer-local state, hooks, overlays, and remaps installed by App UI."
+  (remove-hook 'post-command-hook #'lispm-desktop-app-ui--refresh-page t)
+  (remove-hook 'after-change-functions #'lispm-desktop-app-ui--page-changed t)
+  (when lispm-desktop-app-ui--page
+    (delete-overlay lispm-desktop-app-ui--page)
+    (setq lispm-desktop-app-ui--page nil))
+  (dolist (cookie lispm-desktop-app-ui--face-remaps)
+    (face-remap-remove-relative cookie))
+  (setq lispm-desktop-app-ui--face-remaps nil)
+  (setq-local minor-mode-overriding-map-alist
+              (assq-delete-all 'lispm-desktop-app-ui-mode
+                               (copy-sequence minor-mode-overriding-map-alist)))
+  (pcase-dolist (`(,var ,was-local ,old-val) lispm-desktop-app-ui--saved-locals)
+    (if was-local
+        (set (make-local-variable var) old-val)
+      (kill-local-variable var)))
+  (setq lispm-desktop-app-ui--saved-locals nil
+        lispm-desktop-app-ui--app nil))
+
 (define-minor-mode lispm-desktop-app-ui-mode
   "The interface of an application's buffer in its window on the desktop.
 See lispm-desktop-app-ui.el.  It is turned on in each buffer an
-installed application's window shows."
+installed application's window owns."
   :lighter nil
-  (when lispm-desktop-app-ui-mode
-    (lispm-desktop-app-ui--set-up-buffer)))
+  (if lispm-desktop-app-ui-mode
+      (lispm-desktop-app-ui--set-up-buffer)
+    (lispm-desktop-app-ui--teardown-buffer)))
 
 (defun lispm-desktop-app-ui--list-header ()
   "Name a tabulated list's columns in its buffer, as Emacs does where it
@@ -388,31 +434,51 @@ windows on its first line left there; one printed later prints them."
           (when (= (window-point window) (point-min))
             (set-window-point window first)))))))
 
+(defun lispm-desktop-app-ui--resolve-title (app buffer)
+  "Return the presentation title for BUFFER in App UI application APP."
+  (with-current-buffer buffer
+    (let* ((skin (or (lispm-desktop-app-ui-skin buffer)
+                     (lispm-desktop-app-ui--app-skin app)))
+           (title (plist-get skin :title)))
+      (cond ((functionp title)
+             (or (lispm-desktop-app-ui--safely title)
+                 (lispm-desktop-app-ui-name app)))
+            (title (lispm-desktop-tr title))
+            (t (lispm-desktop-app-ui-name app))))))
+
 (defun lispm-desktop-app-ui--set-up-buffer ()
-  "Give the current buffer its application's interface."
+  "Give the current owned buffer its application's content interface."
   (when (bound-and-true-p display-line-numbers-mode)
     (display-line-numbers-mode -1))
-  (setq-local lispm-desktop-platinum-window-title (let ((title (lispm-desktop-app-ui-get :title)))
-                                                    (lambda ()
-                                                      (cond ((functionp title)
-                                                             ;; One failing names the application.
-                                                             (or (lispm-desktop-app-ui--safely title)
-                                                                 (lispm-desktop-app-ui-name)))
-                                                            (title (lispm-desktop-tr title))
-                                                            (t (lispm-desktop-app-ui-name)))))
-              lispm-desktop-platinum-window-icon (when-let* ((icon (lispm-desktop-app-ui--app-property
-                                               lispm-desktop-app-ui--app :icon)))
-                              (lispm-ui-icon icon))
-              lispm-desktop-platinum-info #'lispm-desktop-app-ui-status
-              show-trailing-whitespace nil
-              indicate-empty-lines nil
-              minor-mode-overriding-map-alist
-              (cons (cons 'lispm-desktop-app-ui-mode (lispm-desktop-app-ui--letters-map))
-                    (assq-delete-all 'lispm-desktop-app-ui-mode
-                                     (copy-sequence minor-mode-overriding-map-alist))))
+  (dolist (var '(lispm-desktop-platinum-window-title
+                 lispm-desktop-platinum-window-icon
+                 lispm-desktop-platinum-info
+                 show-trailing-whitespace
+                 indicate-empty-lines
+                 truncate-lines
+                 line-spacing
+                 word-wrap-by-category
+                 cursor-type
+                 evil-emacs-state-cursor
+                 evil-normal-state-cursor))
+    (lispm-desktop-app-ui--save-local var))
+  (let ((app lispm-desktop-app-ui--app))
+    (setq-local lispm-desktop-platinum-window-title
+                (lambda () (lispm-desktop-app-ui--resolve-title app (current-buffer)))
+                lispm-desktop-platinum-window-icon
+                (when-let* ((icon (lispm-desktop-app-ui--app-property app :icon)))
+                  (lispm-ui-icon icon))
+                lispm-desktop-platinum-info #'lispm-desktop-app-ui-status
+                show-trailing-whitespace nil
+                indicate-empty-lines nil
+                minor-mode-overriding-map-alist
+                (cons (cons 'lispm-desktop-app-ui-mode (lispm-desktop-app-ui--letters-map))
+                      (assq-delete-all 'lispm-desktop-app-ui-mode
+                                       (copy-sequence minor-mode-overriding-map-alist)))))
   (cond ((lispm-desktop-app-ui-get :prose)
          (visual-line-mode 1)
-         (face-remap-add-relative 'default 'variable-pitch)
+         (push (face-remap-add-relative 'default 'variable-pitch)
+               lispm-desktop-app-ui--face-remaps)
          ;; Lines of Chinese and Japanese break between characters.
          (setq-local line-spacing 0.3
                      word-wrap-by-category t))
@@ -420,7 +486,8 @@ windows on its first line left there; one printed later prints them."
          (visual-line-mode -1)
          (setq-local truncate-lines t)))
   (when (lispm-desktop-app-ui-get :list)
-    (face-remap-add-relative 'default 'lispm-ui-list)
+    (push (face-remap-add-relative 'default 'lispm-ui-list)
+          lispm-desktop-app-ui--face-remaps)
     (setq-local line-spacing 4)
     (hl-line-mode 1))
   (lispm-desktop-app-ui--list-header)
@@ -437,45 +504,69 @@ windows on its first line left there; one printed later prints them."
   (when-let* ((setup (lispm-desktop-app-ui-get :setup)))
     (funcall setup)))
 
+(defun lispm-desktop-app-ui--dress-window-presentation (window app owned)
+  "Apply window-scoped presentation for APP on WINDOW.
+Does not mutate foreign buffers when OWNED is nil."
+  (let* ((frame (window-frame window))
+         (buffer (window-buffer window)))
+    (set-window-fringes window 0 0)
+    (set-window-parameter
+     window 'lispm-desktop-platinum-window-title
+     (if owned
+         (lambda (win)
+           (when (window-live-p win)
+             (lispm-desktop-app-ui--resolve-title app (window-buffer win))))
+       nil))
+    (with-current-buffer buffer
+      (set-window-parameter window 'mode-line-format
+                            (if (and owned (lispm-desktop-app-ui--bottom-p))
+                                lispm-desktop-app-ui-bottom
+                              'none))
+      (set-window-parameter window 'header-line-format
+                            (and owned (lispm-desktop-app-ui--strip-p)
+                                 '(:eval (lispm-desktop-app-ui-strip))))
+      (when (and owned (lispm-desktop-app-ui-get :prose))
+        (set-window-margins window 2 2))
+      (when (and owned (lispm-desktop-app-ui-fit-p)
+                 (not (frame-parameter frame 'lispm-desktop-app-ui-fitted)))
+        (set-frame-parameter frame 'lispm-desktop-app-ui-fitted t)
+        (let ((gen (frame-parameter frame 'lispm-desktop-app-ui-generation)))
+          (run-at-time 0 nil #'lispm-desktop-app-ui--fit-if-current window gen))))))
+
 (defun lispm-desktop-app-ui-dress (window)
-  "Give WINDOW, of an installed application's window, the application's
-interface: its buffer, and the window its strip and bottom, kept even
-where its mode sets its own mode line, as Calendar's does."
+  "Reconcile App UI presentation on WINDOW and dress its buffer only if owned.
+Foreign buffers displayed in an app frame are never claimed or mutated."
   (when-let* ((app (lispm-desktop-app-ui-app window))
               ((not (window-minibuffer-p window)))
-              ((not (eq (window-buffer window) (lispm-desktop-app-window-blank)))))
-    (with-current-buffer (window-buffer window)
-      (unless (and lispm-desktop-app-ui-mode (eq lispm-desktop-app-ui--app app))
-        (setq lispm-desktop-app-ui--app app)
-        (lispm-desktop-app-ui-mode 1))
-      (let* ((frame (window-frame window))
-             (windows (window-list frame 'never)))
-        (when (cdr windows)
-          (cl-pushnew app lispm-desktop-app-ui--panes))
-        (when (and (eq window (frame-selected-window frame))
-                   (or (not (window-dedicated-p window))
-                       (seq-every-p #'window-dedicated-p windows)))
-          (setf (alist-get app lispm-desktop-app-ui--buffers) (current-buffer))))
-      ;; The global mode numbering lines turns it on again with every
-      ;; major mode, after this buffer's set up.
-      (when (bound-and-true-p display-line-numbers-mode)
-        (display-line-numbers-mode -1))
-      (set-window-fringes window 0 0)
-      (set-window-parameter window 'mode-line-format
-                            (if (lispm-desktop-app-ui--bottom-p) lispm-desktop-app-ui-bottom 'none))
-      (set-window-parameter window 'header-line-format
-                            (and (lispm-desktop-app-ui--strip-p) '(:eval (lispm-desktop-app-ui-strip))))
-      (when (lispm-desktop-app-ui-get :prose)
-        (set-window-margins window 2 2))
-      (when (and (lispm-desktop-app-ui-fit-p)
-                 (not (frame-parameter (window-frame window) 'lispm-desktop-app-ui-fitted)))
-        (set-frame-parameter (window-frame window) 'lispm-desktop-app-ui-fitted t)
-        (run-at-time 0 nil #'lispm-desktop-app-ui-fit window)))))
+              (buffer (window-buffer window))
+              ((not (eq buffer (lispm-desktop-app-window-blank)))))
+    (let ((owned (lispm-desktop-app-ui-buffer-owned-p buffer app)))
+      (when owned
+        (with-current-buffer buffer
+          (unless (and lispm-desktop-app-ui-mode (eq lispm-desktop-app-ui--app app))
+            (setq lispm-desktop-app-ui--app app)
+            (lispm-desktop-app-ui-mode 1))
+          (let* ((frame (window-frame window))
+                 (windows (window-list frame 'never)))
+            (when (cdr windows)
+              (cl-pushnew app lispm-desktop-app-ui--panes))
+            (when (and (eq window (frame-selected-window frame))
+                       (or (not (window-dedicated-p window))
+                           (seq-every-p #'window-dedicated-p windows)))
+              (setf (alist-get app lispm-desktop-app-ui--buffers) buffer)))
+          ;; The global mode numbering lines turns it on again with every
+          ;; major mode, after this buffer's set up.
+          (when (bound-and-true-p display-line-numbers-mode)
+            (display-line-numbers-mode -1))))
+      (lispm-desktop-app-ui--dress-window-presentation window app owned))))
 
 (defun lispm-desktop-app-ui--dress-frame (frame)
-  "Give the windows of FRAME, when an installed application's window, its
-interface.  This is one of `window-buffer-change-functions'."
-  (when (and (frame-live-p frame) (frame-parameter frame 'lispm-desktop-app-window))
+  "Reconcile App UI presentation on FRAME when it is an active App UI frame.
+Pooled frames and frames without `lispm-desktop-app-ui' are ignored.
+This is one of `window-buffer-change-functions'."
+  (when (and (frame-live-p frame)
+             (not (frame-parameter frame 'lispm-desktop-pooled))
+             (frame-parameter frame 'lispm-desktop-app-ui))
     (dolist (window (window-list frame 'never))
       (lispm-desktop-app-ui-dress window))))
 
@@ -634,7 +725,8 @@ buffer so the application's frame can close."
                     ((plist-get skin :run)
                      (funcall (plist-get skin :run)))
                     ((commandp command)
-                     (call-interactively command))))
+                     (call-interactively command)))
+              (lispm-desktop-app-ui-own-buffer (current-buffer) app))
             (when (window-live-p window)
               (lispm-desktop-app-ui-dress window)))))
       t))))
@@ -664,7 +756,11 @@ panes come back.  What it needs and lacks is offered first."
            (switch-to-buffer buffer))
           ((plist-get skin :run)
            (funcall (plist-get skin :run)))
-          (t (call-interactively command)))))
+          (t (call-interactively command)))
+    (dolist (win (window-list (selected-frame) 'never))
+      (let ((buf (window-buffer win)))
+        (unless (eq buf (lispm-desktop-app-window-blank))
+          (lispm-desktop-app-ui-own-buffer buf app))))))
 
 ;;;; Auditing the applications
 

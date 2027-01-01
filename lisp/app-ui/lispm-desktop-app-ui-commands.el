@@ -94,6 +94,9 @@ shown; a function may return them translated already:
 (defvar-local lispm-desktop-app-ui--app nil
   "The application whose window shows this buffer, once it has its interface.")
 
+(defvar-local lispm-desktop-app-ui--owner nil
+  "Application explicitly owning this buffer, or nil for foreign buffers.")
+
 (defvar lispm-desktop-app-ui--buffers nil
   "The buffer each application's window showed last: (APP . BUFFER).")
 
@@ -101,16 +104,65 @@ shown; a function may return them translated already:
   "Applications whose window held more than one pane when shown.")
 
 (defun lispm-desktop-app-ui-app (&optional window)
-  "Return the key of the installed application whose window WINDOW, by
-default the selected one, belongs to, or nil."
-  (frame-parameter (window-frame window) 'lispm-desktop-app-window))
+  "Return the App UI key authorized for WINDOW's frame, or nil.
+Pooled frames and frames without explicit `lispm-desktop-app-ui'
+authorization always return nil."
+  (let ((frame (window-frame window)))
+    (when (and (frame-live-p frame)
+               (not (frame-parameter frame 'lispm-desktop-pooled)))
+      (frame-parameter frame 'lispm-desktop-app-ui))))
+
+(defun lispm-desktop-app-ui--foreign-buffer-p (buffer)
+  "Return non-nil when BUFFER is a shared, system, or editor-owned buffer."
+  (or (not (buffer-live-p buffer))
+      (minibufferp buffer)
+      (let ((name (buffer-name buffer)))
+        (or (string-prefix-p " " name)
+            (member name '("*scratch*" "*Messages*" "*Agents*" "*Shells*"
+                           "*GNU Emacs*" "*Completions*"))))
+      (buffer-local-value 'lispm-desktop-conversation-buffer buffer)
+      (with-current-buffer buffer
+        (derived-mode-p 'lispm-chat-mode
+                        'lispm-agents-work-mode
+                        'lispm-desktop-agent-list-mode
+                        'lispm-desktop-shells-mode
+                        'lispm-desktop-editor-strip-mode
+                        'lispm-ui-form-mode))))
+
+(defun lispm-desktop-app-ui-own-buffer (buffer app)
+  "Register BUFFER as explicitly owned by App UI application APP.
+Foreign shared buffers (such as agent sessions or scratch buffers) are
+never claimed."
+  (when (and app (buffer-live-p buffer)
+             (not (lispm-desktop-app-ui--foreign-buffer-p buffer)))
+    (with-current-buffer buffer
+      (setq lispm-desktop-app-ui--owner app))
+    buffer))
+
+(defun lispm-desktop-app-ui-buffer-owned-p (buffer app)
+  "Return non-nil when BUFFER is owned by or belongs to App UI APP."
+  (and app (buffer-live-p buffer)
+       (not (lispm-desktop-app-ui--foreign-buffer-p buffer))
+       (or (eq (buffer-local-value 'lispm-desktop-app-ui--owner buffer) app)
+           (eq (buffer-local-value 'lispm-desktop-app-ui--app buffer) app)
+           (let ((mode (lispm-desktop-app-ui--app-property app :mode)))
+             (and mode (with-current-buffer buffer (derived-mode-p mode))))
+           (with-current-buffer buffer
+             (seq-some (lambda (skin)
+                         (and (provided-mode-derived-p major-mode (car skin))
+                              (or (eq (car skin) app)
+                                  (memq app (ensure-list (plist-get (cdr skin) :app))))))
+                       lispm-desktop-app-ui-skins)))))
 
 (defun lispm-desktop-app-ui--buffer-app (&optional buffer)
   "Return the application BUFFER, by default the current one, belongs to."
   (let ((buffer (or buffer (current-buffer))))
-    (or (buffer-local-value 'lispm-desktop-app-ui--app buffer)
-        (seq-some #'lispm-desktop-app-ui-app (get-buffer-window-list buffer 'never t))
-        (and (eq (window-buffer) buffer) (lispm-desktop-app-ui-app)))))
+    (or (buffer-local-value 'lispm-desktop-app-ui--owner buffer)
+        (buffer-local-value 'lispm-desktop-app-ui--app buffer)
+        (seq-some (lambda (win)
+                    (let ((app (lispm-desktop-app-ui-app win)))
+                      (and (lispm-desktop-app-ui-buffer-owned-p buffer app) app)))
+                  (get-buffer-window-list buffer 'never t)))))
 
 (defun lispm-desktop-app-ui-skin (&optional buffer)
   "Return what is said of BUFFER's application, see `lispm-desktop-app-ui-define'."
