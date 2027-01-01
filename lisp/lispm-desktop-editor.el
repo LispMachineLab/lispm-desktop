@@ -58,6 +58,7 @@
 (require 'lispm-desktop-platinum)
 (require 'lispm-desktop-apps)
 (require 'lispm-desktop-app-window)
+(require 'lispm-desktop-workspace)
 (require 'lispm-desktop-surface)
 (require 'lispm-desktop-i18n)
 
@@ -123,9 +124,11 @@ workspace."
 
 (defun lispm-desktop-editor-workspaces ()
   "Return the names of the editor's workspaces, in order."
-  (mapcar (lambda (tab) (alist-get 'name tab))
-          (seq-filter #'lispm-desktop-editor--workspace-tab-p
-                      (funcall tab-bar-tabs-function (lispm-desktop-editor-frame)))))
+  (if lispm-desktop-workspace--registry
+      (lispm-desktop-workspace-names)
+    (mapcar (lambda (tab) (alist-get 'name tab))
+            (seq-filter #'lispm-desktop-editor--workspace-tab-p
+                        (funcall tab-bar-tabs-function (lispm-desktop-editor-frame))))))
 
 (defun lispm-desktop-editor--frame-p (frame)
   "Return non-nil when FRAME draws the editor: its floating window, or the
@@ -144,7 +147,9 @@ are no application's window, go with the editor."
   "Return the name of the editor's workspace in front, or nil."
   (let ((frame (lispm-desktop-editor-frame)))
     (when (lispm-desktop-editor--in-workspace-p frame)
-      (alist-get 'name (tab-bar--current-tab nil frame)))))
+      (if lispm-desktop-workspace--active
+          (lispm-desktop-workspace-current-name)
+        (alist-get 'name (tab-bar--current-tab nil frame))))))
 
 (defun lispm-desktop-editor-workspace-title (name)
   "Return the title workspace NAME shows under: its name, the first
@@ -922,6 +927,9 @@ listed an application's windows."
   (add-hook 'tab-bar-tab-post-select-functions #'lispm-desktop-editor--remember-workspace)
   (add-hook 'tab-bar-tab-post-select-functions
             (lambda (&rest _) (lispm-desktop-editor--render-strip)) 90)
+  (add-hook 'lispm-desktop-workspace-after-switch-functions
+            (lambda (&rest _) (lispm-desktop-editor--render-strip)) 90)
+  (add-hook 'window-buffer-change-functions #'lispm-desktop-workspace-track-frame)
   (add-hook 'lispm-desktop-activate-hook #'lispm-desktop-editor--show-with-desktop)
   (add-to-list 'display-buffer-alist '(lispm-desktop-editor--astray-p lispm-desktop-editor-display)))
 

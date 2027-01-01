@@ -621,5 +621,16 @@ falling back to `lispm-desktop-platinum-buffer-title' on WINDOW's buffer."
     (or override
         (lispm-desktop-platinum-buffer-title (window-buffer window)))))
 
+(defun lispm-desktop-platinum--frame-buffers (frame)
+  "Return the buffer list scoped to FRAME's active workspace."
+  (cond
+   ((and (bound-and-true-p lispm-desktop-workspace--active)
+         (fboundp 'lispm-desktop-workspace-buffers)
+         (eq (frame-parameter frame 'lispm-desktop-app) 'editor))
+    (lispm-desktop-workspace-buffers))
+   ((bound-and-true-p tabspaces-mode)
+    (tabspaces--buffer-list frame))
+   (t (buffer-list frame))))
+
 (provide 'lispm-desktop-platinum)
 ;;; lispm-desktop-platinum.el ends here

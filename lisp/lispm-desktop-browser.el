@@ -103,8 +103,13 @@
 (defvar lispm-desktop-platinum-box-functions)
 (defvar lispm-desktop-platinum-active-function)
 
+(defvar lispm-desktop-workspace-shell-names)
+
 (defconst lispm-desktop-browser-workspace-name "Browser"
   "Name of the workspace holding the embedded browser.")
+(with-eval-after-load 'lispm-desktop-workspace
+  (cl-pushnew lispm-desktop-browser-workspace-name
+              lispm-desktop-workspace-shell-names :test #'equal))
 
 (defconst lispm-desktop-browser-address-buffer-name " *Browser Address*"
   "Name of the address window's buffer; the leading space keeps it unlisted.")
