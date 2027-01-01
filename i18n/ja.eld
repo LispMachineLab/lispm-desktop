@@ -1720,4 +1720,6 @@ Rust のパッケージマネージャ Cargo が
   ("Restore the previous version and restart LispM" . "前のバージョンに戻して LispM を再起動します")
   ("Roll back to the previous LispM version and restart?" . "前の LispM バージョンにロールバックして再起動しますか？")
   ("Receive beta updates" . "ベータアップデートを受け取る")
-  ("pre-releases before stable" . "安定版より前のプレリリース")))
+  ("pre-releases before stable" . "安定版より前のプレリリース")
+  ("effort" . "思考強度")
+  ))
