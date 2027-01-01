@@ -810,6 +810,8 @@ A session that started none is said to have."
 Each agent adds the key starting it, see `lispm-agents-define'.
 \\{lispm-desktop-agent-list-mode-map}"
   (lispm-desktop-sidebar-setup-buffer)
+  ;; An asynchronous refit redraws the buttons outside the command loop.
+  (add-hook 'lispm-desktop-sidebar-after-restore-hook #'lispm-ui-show-focus nil t)
   (add-hook 'post-command-hook #'lispm-ui-show-focus nil t))
 
 (defun lispm-desktop-agent-list--main-buffer-p (buffer)

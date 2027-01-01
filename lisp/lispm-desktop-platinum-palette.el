@@ -61,6 +61,12 @@ does; users rarely need to."
 one of `lispm-ui-palette-functions'."
   (let ((overrides (lispm-desktop-theme-get :colors))
         (result (copy-sequence lispm-desktop-platinum-colors)))
+    ;; These two accents rely on the original VGA and Platinum greys.
+    ;; Custom palettes keep their normal captions and adaptive column
+    ;; shading unless they explicitly supply the matching accent.
+    (when overrides
+      (cl-remf result :workspace-title-text)
+      (cl-remf result :sorted-column))
     (cl-loop for (key value) on overrides by #'cddr
              do (setq result (plist-put result key value)))
     result))

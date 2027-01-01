@@ -634,6 +634,27 @@
             (cl-letf (((symbol-function 'lispm-desktop-tty-p) #'always))
               (lispm-desktop-sidebar-test--empty-buttons model fit nil))))))))
 
+(ert-deftest lispm-desktop-sidebar-interaction-empty-refit-restores-button-focus ()
+  "Redraw the focused image at the restored row without a keyboard command."
+  (with-temp-buffer
+    (lispm-desktop-agent-list-mode)
+    (let* ((agents '((a :name "LispM" :command ignore) (b :name "Codex" :command ignore)))
+           (lispm-desktop-agent-list--model
+            (lispm-desktop-agent-list--make-model :agents agents)))
+      (cl-letf (((symbol-function 'lispm-desktop-sidebar--row-width) (lambda () 400))
+                ((symbol-function 'lispm-ui-look-image) (lambda (key _draw) key))
+                ((symbol-function 'lispm-desktop-agent-list--mark-working) #'ignore))
+        (lispm-desktop-agent-list--refit)
+        (goto-char (point-min))
+        (forward-button 2)
+        (lispm-ui-show-focus)
+        (setf (lispm-desktop-agent-list--model-agents lispm-desktop-agent-list--model) (cdr agents))
+        (lispm-desktop-sidebar-preserve-rows #'lispm-desktop-agent-list--refit)
+        (should (equal (get-text-property (point) 'lispm-desktop-sidebar-row-key) '(create . b)))
+        (should (eql lispm-ui-focus (point)))
+        (should (eq (get-text-property (point) 'display)
+                    (get-text-property (point) 'lispm-ui-focused)))))))
+
 (ert-deftest lispm-desktop-sidebar-interaction-empty-no-provider-offers-controls ()
   "A user without any installed providers gets a working settings action."
   (let ((lispm-agents-defined nil)

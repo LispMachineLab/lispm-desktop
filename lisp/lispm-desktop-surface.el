@@ -165,6 +165,17 @@ language LispM speaks."
 (defconst lispm-desktop-gap 18
   "Pixels between an icon's name and the next icon.")
 
+(defun lispm-desktop-left-column-edge ()
+  "Return the right edge of the left icon column, including wide labels.
+Use the standard cell until the desktop has been drawn."
+  (let ((edge (+ lispm-desktop-margin lispm-desktop-column))
+        (center (+ lispm-desktop-margin (/ lispm-desktop-column 2))))
+    (when-let* ((buffer (get-buffer lispm-desktop-buffer-name)))
+      (pcase-dolist (`(,_ ,left ,_ ,right ,_) (buffer-local-value 'lispm-desktop--hits buffer))
+        (when (<= left center right)
+          (setq edge (max edge right)))))
+    edge))
+
 ;;;; Commands the icons run
 
 (defun lispm-desktop--trash-directory ()

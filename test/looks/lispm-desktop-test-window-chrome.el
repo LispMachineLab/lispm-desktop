@@ -29,7 +29,8 @@
 
 (ert-deftest lispm-desktop-test-finder-first-frame-clears-left-icon-column ()
   "Keep a margin outside the frame when the desktop has room for it."
-  (let ((room 1200))
+  (let ((room 1200)
+        (lispm-desktop-buffer-name (generate-new-buffer-name " *Undrawn Desktop*")))
     (cl-letf (((symbol-function 'frame-inner-width) (lambda (_) room))
               ((symbol-function 'frame-inner-height) (lambda (_) 740))
               ((symbol-function 'lispm-desktop-app-window-menu-bar-height) (lambda (_) 0)))
@@ -42,6 +43,20 @@
           (should (equal (list y w h) '(30 660 444))))
         (setq room 240)
         (should (equal (lispm-desktop-finder--default-geometry 'screen) '(40 30 132 444)))))))
+
+(ert-deftest lispm-desktop-test-finder-clears-wide-first-column-labels ()
+  "Allow a translated name to extend beyond its cell without counting other columns."
+  (with-temp-buffer
+    (let ((lispm-desktop-buffer-name (buffer-name))
+          (lispm-desktop-look 'win3))
+      (setq-local lispm-desktop--hits '((home 20 12 84 70)
+                                       (settings 2 90 138 148)
+                                       (alias 165 12 259 70)))
+      (cl-letf (((symbol-function 'frame-inner-width) (lambda (_) 1200))
+                ((symbol-function 'frame-inner-height) (lambda (_) 740))
+                ((symbol-function 'lispm-desktop-app-window-menu-bar-height) (lambda (_) 0)))
+        (let ((x (car (lispm-desktop-finder--default-geometry 'screen))))
+          (should (= (- x (car lispm-desktop-platinum-frame-inset)) 150)))))))
 
 (ert-deftest lispm-desktop-test-win3-workspace-caption-is-distinct ()
   "Only the full-screen workspace yields its navy bar to the document."
@@ -78,6 +93,26 @@
             (let ((lispm-desktop-platinum-active-function nil))
               (should (equal (colours) '("#000080" "#FFFFFF"))))
             (should (= (hash-table-count images) 2))))))))
+
+(ert-deftest lispm-desktop-test-custom-palettes-choose-their-own-accents ()
+  "Inherit the original caption and column treatment on custom palettes."
+  (pcase-dolist (`(,look ,accent ,overrides ,replacement)
+                 '((win3 :workspace-title-text (:chrome "#000080" :text "#FFFFFF") "#FFFF00")
+                   (platinum :sorted-column (:chrome "#202020" :light "#303030" :dim "#E6E6E6")
+                             "#282828")))
+    (let* ((lispm-desktop-platinum-colors (lispm-desktop-test--theme-palette look))
+           (original (plist-get lispm-desktop-platinum-colors accent))
+           (lispm-desktop--loading-theme 'night)
+           (lispm-desktop-themes
+            (list (list 'night :look look :emacs-theme look :colors overrides)))
+           (custom (lispm-desktop-platinum-named-colors)))
+      (should original)
+      (should-not (plist-get custom accent))
+      (should (equal (plist-get custom :chrome) (plist-get overrides :chrome)))
+      (should (equal (plist-get lispm-desktop-platinum-colors accent) original))
+      (lispm-desktop-define-theme 'night
+        :look look :emacs-theme look :colors (append overrides (list accent replacement)))
+      (should (equal (plist-get (lispm-desktop-platinum-named-colors) accent) replacement)))))
 
 (ert-deftest lispm-desktop-test-platinum-list-and-comment-colours ()
   "Use distinct greys for headings, the sorted column and rows.
