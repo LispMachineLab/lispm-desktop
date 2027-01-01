@@ -448,22 +448,39 @@ Application menu, see `lispm-desktop-apps-application-items'."
 (with-eval-after-load 'lispm-settings
   (add-hook 'lispm-settings-change-hook #'lispm-desktop-lispm--invalidate-status-cache))
 
+(with-eval-after-load 'lispm-util
+  (add-hook 'lispm-model-change-functions #'lispm-desktop-lispm--invalidate-status-cache))
+
 (with-eval-after-load 'lispm-auth
   (add-hook 'lispm-auth-lock-hook #'lispm-desktop-lispm--invalidate-status-cache)
   (add-hook 'lispm-auth-auto-lock-hook #'lispm-desktop-lispm--invalidate-status-cache))
 
 (defun lispm-desktop-lispm-chat-status ()
   "Return the status placards at the bottom of LispM Agent's window."
-  (when (fboundp 'lispm-model-status)
-    (let* ((status (lispm-desktop-lispm--model-status))
-           (backend (plist-get status :backend))
-           (model (plist-get status :model))
-           (msg (plist-get status :message)))
-      (delq nil
-            (list (if (and backend model)
-                      (format "%s · %s" backend model)
-                    (lispm-desktop-tr "No model configured"))
-                  msg)))))
+  (let ((agent (and (fboundp 'lispm-agent-p)
+                    (or (and (boundp 'lispm-chat-agent) lispm-chat-agent)
+                        (and (boundp 'lispm-session-agent) lispm-session-agent)))))
+    (if (and agent (fboundp 'lispm-backend-name) (lispm-backend-name agent))
+        (let* ((bname (lispm-backend-name agent))
+               (model (or (and (fboundp 'lispm-agent-model*) (lispm-agent-model* agent)) "?"))
+               (eff (and (fboundp 'lispm-api-effective-effort) (fboundp 'lispm-backend)
+                         (lispm-api-effective-effort (lispm-backend bname)
+                                                     (and (fboundp 'lispm-agent-effort*)
+                                                          (lispm-agent-effort* agent))
+                                                     model))))
+          (delq nil
+                (list (format "%s · %s" bname model)
+                      (when eff (format "%s: %s" (lispm-desktop-tr "effort") eff)))))
+      (when (fboundp 'lispm-model-status)
+        (let* ((status (lispm-desktop-lispm--model-status))
+               (backend (plist-get status :backend))
+               (model (plist-get status :model))
+               (msg (plist-get status :message)))
+          (delq nil
+                (list (if (and backend model)
+                          (format "%s · %s" backend model)
+                        (lispm-desktop-tr "No model configured"))
+                      msg)))))))
 
 (defun lispm-desktop-lispm-open ()
   "Open LispM's own conversation in its application window."

@@ -1720,4 +1720,6 @@ Rust 的包管理器 Cargo 会在安装器中
   ("Restore the previous version and restart LispM" . "恢复到上一版本并重启 LispM")
   ("Roll back to the previous LispM version and restart?" . "要回退到上一个 LispM 版本并重启吗？")
   ("Receive beta updates" . "接收测试版更新")
-  ("pre-releases before stable" . "先于稳定版接收测试版")))
+  ("pre-releases before stable" . "先于稳定版接收测试版")
+  ("effort" . "思考强度")
+  ))
