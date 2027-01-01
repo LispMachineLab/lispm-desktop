@@ -225,6 +225,7 @@ already on the default buffer."
               (sub-buf (get-buffer-create " *test-elfeed-entry*")))
           (set-frame-parameter frame 'lispm-desktop-window-kind 'elfeed)
           (set-frame-parameter frame 'lispm-desktop-app-window 'elfeed)
+          (set-frame-parameter frame 'lispm-desktop-app-ui 'elfeed)
           (unwind-protect
               (progn
                 (with-current-buffer default-buf

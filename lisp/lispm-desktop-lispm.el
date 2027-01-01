@@ -495,6 +495,7 @@ Application menu, see `lispm-desktop-apps-application-items'."
                                    :size '(720 . 560)
                                    :params '((unsplittable . t))
                                    :documents 'keep
+                                   :app-ui 'lispm
                                    :close #'lispm-desktop-app-window-close-box)
   (lispm-desktop-define-app 'lispm
                             :name (lispm-desktop-tr-noop "LispM Agent")

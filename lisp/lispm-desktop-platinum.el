@@ -610,5 +610,16 @@ This is one of `lispm-desktop-platinum-scroll-bar-functions'."
   (keymap-global-set "C-c u" #'lispm-desktop-platinum-title-menu)
   (keymap-global-set "C-c W" #'lispm-desktop-window-menu))
 
+(defun lispm-desktop-platinum-window-title (window)
+  "Return the title of WINDOW, preferring window-scoped presentation.
+Checks the `lispm-desktop-platinum-window-title' window parameter before
+falling back to `lispm-desktop-platinum-buffer-title' on WINDOW's buffer."
+  (let* ((param (and (window-live-p window)
+                     (window-parameter window 'lispm-desktop-platinum-window-title)))
+         (override (cond ((functionp param) (funcall param window))
+                         ((stringp param) param))))
+    (or override
+        (lispm-desktop-platinum-buffer-title (window-buffer window)))))
+
 (provide 'lispm-desktop-platinum)
 ;;; lispm-desktop-platinum.el ends here
