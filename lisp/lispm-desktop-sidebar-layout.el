@@ -19,6 +19,9 @@
 (require 'lispm-desktop-platinum)
 (require 'lispm-desktop-workspace)
 
+(declare-function lispm-desktop-main-area--corrupted-p "lispm-desktop-interface" (&optional frame))
+(declare-function lispm-desktop-main-area-ensure "lispm-desktop-interface" (&optional frame fallback-buffer))
+
 (cl-defstruct (lispm-desktop-sidebar-layout
                (:constructor lispm-desktop-sidebar-layout--make))
   "Primary buffer and optional window state for a homogeneous split."
@@ -150,6 +153,9 @@ partial changes before falling back to one pane in that case."
 (defun lispm-desktop-sidebar-layout-transition (change restore-view)
   "Run CHANGE, restoring the layout and calling RESTORE-VIEW on failure.
 Protect the whole switch, including the first render in the new sidebar."
+  (when (and (fboundp 'lispm-desktop-main-area--corrupted-p)
+             (lispm-desktop-main-area--corrupted-p))
+    (lispm-desktop-main-area-ensure))
   (let* ((before (let ((window-persistent-parameters
                         (append '((window-atom . t) (lispm-stage . t) (lispm-ui-stage . t))
                                 window-persistent-parameters)))

@@ -46,6 +46,7 @@
 (defvar dirvish-quick-access-entries)
 
 (declare-function lispm-agents-buffer-label "lispm-agents" (&optional buffer))
+(declare-function lispm-desktop-sidebar-columns "lispm-desktop-sidebar" ())
 (declare-function hl-line-mode "hl-line" (&optional arg))
 
 (defun lispm-desktop-disable-display-line-numbers ()
@@ -132,13 +133,91 @@ This is one of `lispm-desktop-platinum-scroll-bar-functions'."
   (sort (copy-sequence windows)
         (lambda (a b) (> (window-use-time a) (window-use-time b)))))
 
+(defun lispm-desktop-main-area--corrupted-p (&optional frame)
+  "Return non-nil when FRAME lacks a main window or its root has `window-side'.
+A frame reduced to side windows breaks `window-state-put' (which recurses
+in `split-window') and causes subsequent `display-buffer-in-side-window'
+calls to stamp `window-side' onto the frame root."
+  (let ((frame (or frame (selected-frame))))
+    (or (null (lispm-desktop-main-area--windows frame))
+        (and (window-parameter (frame-root-window frame) 'window-side) t))))
+
+(defun lispm-desktop-main-area--fallback-buffer-p (buffer)
+  "Return non-nil when BUFFER is suitable as a recovered main-area buffer."
+  (and (buffer-live-p buffer)
+       (let ((name (buffer-name buffer)))
+         (and (not (string-prefix-p " " name))
+              (not (member name '("*Agents*" "*Shells*")))
+              (not (with-current-buffer buffer
+                     (or (derived-mode-p 'lispm-desktop-agent-list-mode
+                                         'lispm-desktop-shells-mode
+                                         'lispm-desktop-editor-strip-mode)
+                         (eq major-mode 'treemacs-mode))))))))
+
+(defun lispm-desktop-main-area--fallback-buffer (&optional frame)
+  "Return a live non-sidebar buffer for FRAME, falling back to `*scratch*'."
+  (or (seq-find #'lispm-desktop-main-area--fallback-buffer-p (buffer-list frame))
+      (get-buffer-create "*scratch*")))
+
+(defun lispm-desktop-main-area--left-side-window (frame)
+  "Return the live left side window on FRAME, or nil."
+  (seq-find (lambda (win)
+              (and (window-live-p win)
+                   (eq (window-parameter win 'window-side) 'left)))
+            (window-list frame 'no-mini)))
+
+;;; Post: (and (window-live-p result)
+;;;            (not (lispm-desktop-main-area--corrupted-p frame)))
+(defun lispm-desktop-main-area-ensure (&optional frame fallback-buffer)
+  "Ensure FRAME has a healthy non-side main window and return it.
+When FRAME has no main window or its root carries `window-side', reset
+the window tree to a single clean main window showing FALLBACK-BUFFER
+\(or a non-sidebar fallback), then re-attach any prior left sidebar."
+  (let ((frame (or frame (selected-frame))))
+    (if (not (lispm-desktop-main-area--corrupted-p frame))
+        (car (lispm-desktop-main-area--windows frame))
+      (with-selected-frame frame
+        (let* ((left-win (lispm-desktop-main-area--left-side-window frame))
+               (left-buf (and left-win (window-buffer left-win)))
+               (left-slot (and left-win (window-parameter left-win 'window-slot)))
+               (target (or (and (buffer-live-p fallback-buffer) fallback-buffer)
+                           (lispm-desktop-main-area--fallback-buffer frame)))
+               (win (frame-first-window frame))
+               (ignore-window-parameters t))
+          ;; Clear stale `window-side' across internal and leaf nodes first so
+          ;; `delete-other-windows' cannot trip `window--sides-check'.
+          (walk-window-tree
+           (lambda (w)
+             (set-window-parameter w 'window-side nil)
+             (set-window-parameter w 'window-slot nil))
+           frame t 'nomini)
+          (delete-other-windows win)
+          (dolist (param '(window-side window-slot no-delete-other-windows
+                           no-other-window window-atom lispm-desktop-chrome))
+            (set-window-parameter win param nil))
+          (set-window-dedicated-p win nil)
+          (set-window-buffer win target)
+          (select-window win)
+          (when (and (buffer-live-p left-buf) (not (eq left-buf target)))
+            (display-buffer-in-side-window
+             left-buf `((side . left)
+                        (slot . ,(or left-slot -1))
+                        (dedicated . t)
+                        ,@(when (fboundp 'lispm-desktop-sidebar-columns)
+                            `((window-width . ,(lispm-desktop-sidebar-columns))))
+                        (preserve-size . (t . nil))
+                        (window-parameters . ((no-delete-other-windows . t)
+                                              (no-other-window . t))))))
+          win)))))
+
 (defun lispm-desktop-main-area--session-window (buffer)
   "Return the window session BUFFER belongs in, and whether it is new.
 The value is (WINDOW . NEW).  A window showing BUFFER wins, then the
 session window used last; else the leftmost window, split off to the
 left of a file it shows."
-  (let* ((windows (lispm-desktop-main-area--windows))
-         (leftmost (or (car windows) (selected-window))))
+  (let* ((windows (or (lispm-desktop-main-area--windows)
+                      (list (lispm-desktop-main-area-ensure nil buffer))))
+         (leftmost (car windows)))
     (or (when-let* ((window (or (seq-find (lambda (window)
                                            (eq (window-buffer window) buffer))
                                          windows)
@@ -154,11 +233,12 @@ left of a file it shows."
 The value is (WINDOW . NEW).  The rightmost window showing a file wins,
 then the rightmost window showing no session; else the rightmost session
 window is split, and the file takes its right half."
-  (let ((windows (lispm-desktop-main-area--windows)))
+  (let ((windows (or (lispm-desktop-main-area--windows)
+                     (list (lispm-desktop-main-area-ensure)))))
     (if-let* ((window (or (car (last (seq-filter #'lispm-desktop-main-area--file-p windows)))
                           (car (last (seq-remove #'lispm-desktop-main-area--terminal-p windows))))))
         (cons window nil)
-      (cons (split-window (or (car (last windows)) (selected-window)) nil 'right) t))))
+      (cons (split-window (car (last windows)) nil 'right) t))))
 
 (defun lispm-desktop-main-area-display-session (buffer alist)
   "Display session BUFFER in the session column, per ALIST.
@@ -250,6 +330,8 @@ destroying chrome side windows."
   (if (lispm-desktop-workspace--shell-tab-p name)
       (when (and (bound-and-true-p tabspaces-mode)
                  (not (equal name (tabspaces--current-tab-name))))
+        (when (lispm-desktop-main-area--corrupted-p)
+          (lispm-desktop-main-area-ensure))
         (when (window-parameter (selected-window) 'window-side)
           (when-let* ((main (car (lispm-desktop-main-area--windows))))
             (select-window main)))
@@ -258,6 +340,8 @@ destroying chrome side windows."
           (when (and fresh directory)
             (tabspaces--remember-project-tab directory name))
           fresh))
+    (when (lispm-desktop-main-area--corrupted-p)
+      (lispm-desktop-main-area-ensure))
     (lispm-desktop-workspace-activate name directory)))
 
 (defun lispm-desktop-workspace-show-alone (buffer)
