@@ -269,8 +269,8 @@ LAYOUT is a value of `lispm-desktop-workspaces--layout'."
 
 (defconst lispm-desktop-workspaces--actions
   `((,(lispm-desktop-tr-noop "Open Project…") project-switch-project)
-    (,(lispm-desktop-tr-noop "New Workspace…") tabspaces-switch-or-create-workspace)
-    (,(lispm-desktop-tr-noop "Close Workspace") tabspaces-close-workspace))
+    (,(lispm-desktop-tr-noop "New Workspace…") lispm-desktop-workspace-create)
+    (,(lispm-desktop-tr-noop "Close Workspace") lispm-desktop-workspace-close))
   "The panel's buttons: (LABEL COMMAND), as the Project menu held them.
 LABEL is in English, translated where shown.")
 

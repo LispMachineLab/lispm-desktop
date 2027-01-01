@@ -296,8 +296,18 @@ Chrome side windows are preserved untouched."
     (lispm-desktop-workspace--apply-buffer-predicate frame ws)
     buffer))
 
+(defun lispm-desktop-workspace-create (name)
+  "Interactively switch to or create Editor workspace NAME."
+  (interactive
+   (list (completing-read "Select or create workspace: "
+                          (lispm-desktop-workspace-names) nil nil)))
+  (let ((trimmed (string-trim name)))
+    (unless (string-empty-p trimmed)
+      (lispm-desktop-workspace-activate trimmed))))
+
 (defun lispm-desktop-workspace-close (&optional name frame)
   "Close workspace NAME (defaulting to current) unless it is the last one."
+  (interactive)
   (let* ((frame (or frame (selected-frame)))
          (target (if name
                      (lispm-desktop-workspace-find name)
