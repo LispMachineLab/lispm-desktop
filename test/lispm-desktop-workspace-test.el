@@ -231,5 +231,20 @@
         (should-not (advice-member-p #'lispm-desktop-workspace--on-project-switch
                                      'project-switch-project))))))
 
+(ert-deftest lispm-desktop-test-workspace-import-backfills-root-before-disambiguation ()
+  "Imported rootless tab binds its first project root so later same-name projects split."
+  (lispm-desktop-test--with-clean-workspaces
+    (let ((lispm-desktop-workspace-shell-names nil)
+          (lispm-desktop-tab-name "Desktop")
+          (tab-bar-tabs-function (lambda (&optional _) '((tab (name . "app"))))))
+      (lispm-desktop-workspace-import-tabs)
+      (pcase-let* ((`(,ws1 . ,fresh1) (lispm-desktop-workspace-ensure "app" "/tmp/work/app"))
+                   (`(,ws2 . ,fresh2) (lispm-desktop-workspace-ensure "app" "/tmp/personal/app")))
+        (should-not fresh1)
+        (should fresh2)
+        (should (equal (lispm-desktop-workspace-project-root ws1) "/tmp/work/app"))
+        (should (equal (lispm-desktop-workspace-project-root ws2) "/tmp/personal/app"))
+        (should (equal (lispm-desktop-workspace-name ws2) "personal/app"))))))
+
 (provide 'lispm-desktop-workspace-test)
 ;;; lispm-desktop-workspace-test.el ends here

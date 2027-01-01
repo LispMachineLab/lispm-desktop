@@ -151,17 +151,20 @@ project root."
 (defun lispm-desktop-workspace-ensure (name &optional directory)
   "Return `(WORKSPACE . FRESH-P)' for NAME and optional DIRECTORY."
   (lispm-desktop-workspace--ensure-default)
-  (if-let* ((existing (lispm-desktop-workspace-find name directory)))
-      (cons existing nil)
-    (let* ((root (lispm-desktop-workspace--normalize-root directory))
-           (unique (lispm-desktop-workspace--unique-name name root))
-           (ws (lispm-desktop-workspace--make
-                :id (lispm-desktop-workspace--new-id)
-                :name unique
-                :project-root root)))
-      (setq lispm-desktop-workspace--registry
-            (append lispm-desktop-workspace--registry (list ws)))
-      (cons ws t))))
+  (let ((root (lispm-desktop-workspace--normalize-root directory)))
+    (if-let* ((existing (lispm-desktop-workspace-find name directory)))
+        (progn
+          (when (and root (null (lispm-desktop-workspace-project-root existing)))
+            (setf (lispm-desktop-workspace-project-root existing) root))
+          (cons existing nil))
+      (let* ((unique (lispm-desktop-workspace--unique-name name root))
+             (ws (lispm-desktop-workspace--make
+                  :id (lispm-desktop-workspace--new-id)
+                  :name unique
+                  :project-root root)))
+        (setq lispm-desktop-workspace--registry
+              (append lispm-desktop-workspace--registry (list ws)))
+        (cons ws t)))))
 
 (defun lispm-desktop-workspace--member-buffer-p (buffer)
   "Return non-nil when BUFFER is eligible for workspace membership."
@@ -234,24 +237,25 @@ Returns non-nil on success, or nil if restoration failed."
 (defun lispm-desktop-workspace-snapshot (&optional ws frame)
   "Capture FRAME's main-area layout and buffers into workspace WS."
   (let* ((target (or ws (lispm-desktop-workspace-current)))
-         (frame (or frame (selected-frame)))
-         (main (window-main-window frame))
-         (panes (lispm-desktop-workspace--main-windows frame)))
-    (when (and panes (lispm-desktop-workspace--valid-main-root-p main))
-      (let* ((primary (if (memq (selected-window) panes)
-                          (selected-window)
-                        (car (sort (copy-sequence panes)
-                                   (lambda (a b)
-                                     (> (window-use-time a) (window-use-time b)))))))
-             (state (lispm-desktop-workspace-capture-main-state frame primary)))
-        (setf (lispm-desktop-workspace-layout target) state
-              (lispm-desktop-workspace-primary-buffer target) (window-buffer primary)
-              (lispm-desktop-workspace-view target)
-              (when (fboundp 'lispm-desktop-sidebar-current-view)
-                (with-selected-frame frame
-                  (lispm-desktop-sidebar-current-view))))
-        (dolist (pane panes)
-          (lispm-desktop-workspace-add-buffer (window-buffer pane) target))))
+         (frame (or frame (selected-frame))))
+    (when (frame-live-p frame)
+      (with-selected-frame frame
+        (let ((main (window-main-window frame))
+              (panes (lispm-desktop-workspace--main-windows frame)))
+          (when (and panes (lispm-desktop-workspace--valid-main-root-p main))
+            (let* ((primary (if (memq (selected-window) panes)
+                                (selected-window)
+                              (car (sort (copy-sequence panes)
+                                         (lambda (a b)
+                                           (> (window-use-time a) (window-use-time b)))))))
+                   (state (lispm-desktop-workspace-capture-main-state frame primary)))
+              (setf (lispm-desktop-workspace-layout target) state
+                    (lispm-desktop-workspace-primary-buffer target) (window-buffer primary)
+                    (lispm-desktop-workspace-view target)
+                    (when (fboundp 'lispm-desktop-sidebar-current-view)
+                      (lispm-desktop-sidebar-current-view)))
+              (dolist (pane panes)
+                (lispm-desktop-workspace-add-buffer (window-buffer pane) target)))))))
     target))
 
 (defun lispm-desktop-workspace--recover-main-leaf (frame)
@@ -301,21 +305,22 @@ main windows, recovers a clean non-side leaf."
   "Restore WS's main-area layout into FRAME without touching chrome windows.
 Preserves focus when the selected window is a side window; otherwise lets
 `window-state-put' select the workspace's saved primary pane."
-  (let* ((frame (or frame (selected-frame)))
-         (keep-side-focus (and (window-parameter (selected-window) 'window-side) t))
-         (main-leaf (lispm-desktop-workspace--converge-main-leaf frame))
-         (layout (lispm-desktop-workspace-layout ws))
-         (restored (and layout
-                        (lispm-desktop-workspace-restore-main-state
-                         layout main-leaf keep-side-focus))))
-    (unless restored
-      (let ((leaf (if (window-live-p main-leaf)
-                      main-leaf
-                    (car (lispm-desktop-workspace--main-windows frame)))))
-        (when (window-live-p leaf)
-          (set-window-dedicated-p leaf nil)
-          (set-window-buffer leaf (lispm-desktop-workspace--fallback-buffer ws)))))
-    (car (lispm-desktop-workspace--main-windows frame))))
+  (let ((frame (or frame (selected-frame))))
+    (with-selected-frame frame
+      (let* ((keep-side-focus (and (window-parameter (selected-window) 'window-side) t))
+             (main-leaf (lispm-desktop-workspace--converge-main-leaf frame))
+             (layout (lispm-desktop-workspace-layout ws))
+             (restored (and layout
+                            (lispm-desktop-workspace-restore-main-state
+                             layout main-leaf keep-side-focus))))
+        (unless restored
+          (let ((leaf (if (window-live-p main-leaf)
+                          main-leaf
+                        (car (lispm-desktop-workspace--main-windows frame)))))
+            (when (window-live-p leaf)
+              (set-window-dedicated-p leaf nil)
+              (set-window-buffer leaf (lispm-desktop-workspace--fallback-buffer ws)))))
+        (car (lispm-desktop-workspace--main-windows frame))))))
 
 (defun lispm-desktop-workspace-mount (&optional frame)
   "Mount the active workspace's main area onto Editor host FRAME.
