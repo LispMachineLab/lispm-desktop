@@ -165,6 +165,34 @@
        (not (window-parameter win 'window-side))
        (not (window-parameter win 'lispm-desktop-chrome))))
 
+(defun lispm-desktop-workspace-capture-main-state (frame primary)
+  "Return a `window-state-get' of FRAME's main subtree with PRIMARY focused.
+Returns nil if FRAME's main root is invalid or carries `window-side'."
+  (let ((main (window-main-window frame)))
+    (when (and (window-live-p primary)
+               (lispm-desktop-workspace--valid-main-root-p main))
+      (with-selected-window primary
+        (let ((window-persistent-parameters '((window-atom . t))))
+          (window-state-get main))))))
+
+(defun lispm-desktop-workspace-restore-main-state (state window &optional preserve-focus)
+  "Restore main-area STATE into explicit live non-side leaf WINDOW.
+When PRESERVE-FOCUS is non-nil, restores the prior selected window.
+Returns non-nil on success, or nil if restoration failed."
+  (when (and state (window-live-p window)
+             (not (window-parameter window 'window-side)))
+    (let ((before (current-window-configuration)))
+      (condition-case nil
+          (progn
+            (if preserve-focus
+                (save-selected-window
+                  (window-state-put state window 'safe))
+              (window-state-put state window 'safe))
+            t)
+        (error
+         (set-window-configuration before)
+         nil)))))
+
 ;;; Post: result never contains side windows or chrome buffers.
 (defun lispm-desktop-workspace-snapshot (&optional ws frame)
   "Capture FRAME's main-area layout and buffers into workspace WS."
@@ -178,9 +206,7 @@
                         (car (sort (copy-sequence panes)
                                    (lambda (a b)
                                      (> (window-use-time a) (window-use-time b)))))))
-             (state (with-selected-window primary
-                      (let ((window-persistent-parameters '((window-atom . t))))
-                        (window-state-get main)))))
+             (state (lispm-desktop-workspace-capture-main-state frame primary)))
         (setf (lispm-desktop-workspace-layout target) state
               (lispm-desktop-workspace-primary-buffer target) (window-buffer primary))
         (dolist (pane panes)
@@ -238,16 +264,9 @@ Preserves focus when the selected window is a side window; otherwise lets
          (keep-side-focus (and (window-parameter (selected-window) 'window-side) t))
          (main-leaf (lispm-desktop-workspace--converge-main-leaf frame))
          (layout (lispm-desktop-workspace-layout ws))
-         (restored nil))
-    (when layout
-      (condition-case nil
-          (progn
-            (if keep-side-focus
-                (save-selected-window
-                  (window-state-put layout main-leaf 'safe))
-              (window-state-put layout main-leaf 'safe))
-            (setq restored t))
-        (error (setq restored nil))))
+         (restored (and layout
+                        (lispm-desktop-workspace-restore-main-state
+                         layout main-leaf keep-side-focus))))
     (unless restored
       (let ((leaf (if (window-live-p main-leaf)
                       main-leaf
@@ -256,6 +275,42 @@ Preserves focus when the selected window is a side window; otherwise lets
           (set-window-dedicated-p leaf nil)
           (set-window-buffer leaf (lispm-desktop-workspace--fallback-buffer ws)))))
     (car (lispm-desktop-workspace--main-windows frame))))
+
+(defun lispm-desktop-workspace-mount (&optional frame)
+  "Mount the active workspace's main area onto Editor host FRAME.
+Used during floating/fullscreen host transitions without moving inactive
+workspaces."
+  (let ((frame (or frame (selected-frame)))
+        (ws (lispm-desktop-workspace-current)))
+    (when (frame-live-p frame)
+      (with-selected-frame frame
+        (let ((lispm-desktop-workspace--switching t))
+          (lispm-desktop-workspace--restore-main ws frame)
+          (lispm-desktop-workspace--apply-buffer-predicate frame ws))))
+    ws))
+
+(defun lispm-desktop-workspace-import-tabs (&optional frame)
+  "Import any legacy non-shell `tab-bar' tabs on FRAME into the registry once."
+  (when (and (boundp 'tab-bar-tabs-function) (functionp tab-bar-tabs-function))
+    (let ((shell-names (cons (bound-and-true-p lispm-desktop-tab-name)
+                             lispm-desktop-workspace-shell-names)))
+      (dolist (tab (funcall tab-bar-tabs-function frame))
+        (let ((name (alist-get 'name tab)))
+          (when (and (stringp name)
+                     (not (string-empty-p name))
+                     (not (member name shell-names)))
+            (lispm-desktop-workspace-ensure name)))))))
+
+(defun lispm-desktop-workspace--on-project-switch (dir)
+  "Activate the first-class workspace for DIR before `project-switch-project'."
+  (when (and (stringp dir) (not (string-empty-p dir)))
+    (let* ((root (lispm-desktop-workspace--normalize-root dir))
+           (name (file-name-nondirectory root)))
+      (lispm-desktop-workspace-activate name root))))
+
+(defun lispm-desktop-workspace-setup ()
+  "Install first-class workspace integration hooks and advices."
+  (advice-add 'project-switch-project :before #'lispm-desktop-workspace--on-project-switch))
 
 (defun lispm-desktop-workspace--apply-buffer-predicate (frame ws)
   "Scope FRAME's `buffer-predicate' to workspace WS."

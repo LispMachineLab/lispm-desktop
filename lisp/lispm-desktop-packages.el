@@ -300,7 +300,7 @@ neither."
     ;; `lispm-desktop-editor-workspace-title'.
     (setq tabspaces-default-tab (lispm-desktop-tr-noop "Home")
           tabspaces-use-filtered-buffers-as-default t
-          tabspaces-project-switch-opens-workspace t
+          tabspaces-project-switch-opens-workspace nil
           tabspaces-initialize-project-with-todo nil
           tabspaces-include-buffers '("*scratch*" "*Messages*")
           ;; A project's saved session goes with Emacs's own state, not into

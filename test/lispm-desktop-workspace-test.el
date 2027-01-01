@@ -143,5 +143,45 @@
       (should-not (window-parameter leaf 'window-side))
       (should (eq leaf (window-main-window))))))
 
+(ert-deftest lispm-desktop-test-workspace-mount-and-project-switch ()
+  "Host mount restores active workspace main area; project switch routes to registry."
+  (lispm-desktop-test--with-clean-workspaces
+    (let ((b1 (generate-new-buffer "*ws-mount-1*"))
+          (b2 (generate-new-buffer "*ws-mount-2*")))
+      (unwind-protect
+          (progn
+            (delete-other-windows)
+            (set-window-buffer (selected-window) b1)
+            (let ((w2 (split-window-right)))
+              (set-window-buffer w2 b2))
+            (lispm-desktop-workspace--on-project-switch "/tmp/my-project/")
+            (should (equal (lispm-desktop-workspace-current-name) "my-project"))
+            (should (equal (lispm-desktop-workspace-project-root
+                            (lispm-desktop-workspace-current))
+                           "/tmp/my-project"))
+            (lispm-desktop-workspace-snapshot)
+            (delete-other-windows)
+            (set-window-buffer (selected-window) (get-buffer-create "*scratch*"))
+            (lispm-desktop-workspace-mount (selected-frame))
+            (should (equal (mapcar #'window-buffer (lispm-desktop-platinum-main-windows))
+                           (list b1 b2))))
+        (dolist (b (list b1 b2))
+          (when (buffer-live-p b) (kill-buffer b)))))))
+
+(ert-deftest lispm-desktop-test-workspace-import-tabs-skips-shell-surfaces ()
+  "Importing legacy `tab-bar' tabs adds Editor workspaces and ignores shell tabs."
+  (lispm-desktop-test--with-clean-workspaces
+    (let ((lispm-desktop-workspace-shell-names '("Browser"))
+          (lispm-desktop-tab-name "Desktop")
+          (tab-bar-tabs-function
+           (lambda (&optional _)
+             '((tab (name . "Desktop"))
+               (tab (name . "Browser"))
+               (tab (name . "Home"))
+               (tab (name . "rings-node"))
+               (tab (name . "agents"))))))
+      (lispm-desktop-workspace-import-tabs)
+      (should (equal (lispm-desktop-workspace-names) '("Home" "rings-node" "agents"))))))
+
 (provide 'lispm-desktop-workspace-test)
 ;;; lispm-desktop-workspace-test.el ends here
