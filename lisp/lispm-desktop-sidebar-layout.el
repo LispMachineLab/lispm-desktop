@@ -17,6 +17,7 @@
 (require 'seq)
 (require 'tab-bar)
 (require 'lispm-desktop-platinum)
+(require 'lispm-desktop-workspace)
 
 (cl-defstruct (lispm-desktop-sidebar-layout
                (:constructor lispm-desktop-sidebar-layout--make))
@@ -81,9 +82,7 @@ to a plain tab parameter token or the selected frame."
        :primary (window-buffer primary)
        :buffers (mapcar #'window-buffer eligible)
        :state (when (and (> (length panes) 1) (= (length panes) (length eligible)))
-                (with-selected-window primary
-                  (let ((window-persistent-parameters '((window-atom . t))))
-                    (window-state-get main))))))))
+                (lispm-desktop-workspace-capture-main-state (selected-frame) primary))))))
 
 (defun lispm-desktop-sidebar-layout--remember (workspace views owner)
   "Save the current layout for OWNER in WORKSPACE using VIEWS."
@@ -122,15 +121,8 @@ partial changes before falling back to one pane in that case."
               ((seq-every-p (lambda (buffer)
                               (and (buffer-live-p buffer) (funcall predicate buffer)))
                             (lispm-desktop-sidebar-layout-buffers layout))))
-    (let ((before (current-window-configuration)))
-      (condition-case-unless-debug nil
-          (progn
-            ;; Restore the saved primary only when focus was in the main area.
-            (if (eq (selected-window) window)
-                (window-state-put state window)
-              (save-selected-window (window-state-put state window)))
-            t)
-        (error (set-window-configuration before) nil)))))
+    (lispm-desktop-workspace-restore-main-state
+     state window (not (eq (selected-window) window)))))
 
 (defun lispm-desktop-sidebar-layout--fallback (layout predicate fallback)
   "Choose a live primary from LAYOUT, PREDICATE or FALLBACK."

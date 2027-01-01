@@ -728,27 +728,35 @@ Text terminals can do so when Emacs supports terminal child frames."
               (not (lispm-desktop-editor-can-float-p (lispm-desktop-apps-screen))))
     (let* ((screen (lispm-desktop-apps-screen))
            (lispm-desktop-editor--moving t)
+           (_ (when lispm-desktop-workspace--active
+                (lispm-desktop-workspace-snapshot nil screen)))
            (_ (lispm-desktop-editor--take-off-chrome screen))
            (workspace (or (with-selected-frame screen (lispm-desktop-editor--current-workspace))
                           lispm-desktop-editor--last-workspace))
            (frame (lispm-desktop-app-window-make-frame 'editor screen)))
       (with-selected-frame screen
         (lispm-desktop--select-tab))
-      (lispm-desktop-editor--move-workspaces screen frame)
-      (setq lispm-desktop-editor--frame frame)
-      ;; The frame's own first tab, made with it, holds nothing: the
-      ;; workspaces follow it, and once one is selected it is dropped.
-      (with-selected-frame frame
-        (let ((names (mapcar (lambda (tab) (alist-get 'name tab))
-                             (cdr (funcall tab-bar-tabs-function frame)))))
-          (if (not names)
-              (progn
-                (tab-bar-rename-tab (or (bound-and-true-p tabspaces-default-tab) "Home"))
-                (when (fboundp 'tabspaces-reset-buffer-list)
-                  (tabspaces-reset-buffer-list))
-                (lispm-desktop-editor--show-splash (frame-first-window frame)))
-            (tab-bar-select-tab (+ 2 (or (seq-position names workspace) 0)))
-            (tab-bar-tabs-set (cdr (funcall tab-bar-tabs-function frame)) frame))))
+      (if lispm-desktop-workspace--registry
+          (progn
+            (setq lispm-desktop-editor--frame frame)
+            (with-selected-frame frame
+              (tab-bar-rename-tab (or workspace (lispm-desktop-workspace-current-name)))
+              (lispm-desktop-workspace-mount frame)))
+        (lispm-desktop-editor--move-workspaces screen frame)
+        (setq lispm-desktop-editor--frame frame)
+        ;; The frame's own first tab, made with it, holds nothing: the
+        ;; workspaces follow it, and once one is selected it is dropped.
+        (with-selected-frame frame
+          (let ((names (mapcar (lambda (tab) (alist-get 'name tab))
+                               (cdr (funcall tab-bar-tabs-function frame)))))
+            (if (not names)
+                (progn
+                  (tab-bar-rename-tab (or (bound-and-true-p tabspaces-default-tab) "Home"))
+                  (when (fboundp 'tabspaces-reset-buffer-list)
+                    (tabspaces-reset-buffer-list))
+                  (lispm-desktop-editor--show-splash (frame-first-window frame)))
+              (tab-bar-select-tab (+ 2 (or (seq-position names workspace) 0)))
+              (tab-bar-tabs-set (cdr (funcall tab-bar-tabs-function frame)) frame)))))
       (lispm-desktop-apps-show-window frame)
       (select-frame-set-input-focus frame)
       (let ((lispm-desktop-editor--moving nil))
@@ -767,15 +775,27 @@ Text terminals can do so when Emacs supports terminal child frames."
            (_ (when (lispm-desktop-apps-out-p frame) (lispm-desktop-coherence-bring-in frame)))
            (screen (lispm-desktop-platinum-window-parent frame))
            (lispm-desktop-editor--moving t)
+           (_ (when lispm-desktop-workspace--active
+                (lispm-desktop-workspace-snapshot nil frame)))
            (_ (lispm-desktop-editor--take-off-chrome frame))
            (workspace (with-selected-frame frame (lispm-desktop-editor--current-workspace))))
       (lispm-desktop-editor--unshade)
       (lispm-desktop-app-window-release frame)
-      (lispm-desktop-editor--move-workspaces frame screen)
-      (setq lispm-desktop-editor--frame nil)
-      (select-frame-set-input-focus screen)
-      (tab-bar-switch-to-tab workspace)
-      (delete-frame frame)
+      (if lispm-desktop-workspace--registry
+          (progn
+            (setq lispm-desktop-editor--frame nil)
+            (select-frame-set-input-focus screen)
+            (let ((host-tab (or (car (seq-filter #'lispm-desktop-editor--workspace-tab-p
+                                                 (funcall tab-bar-tabs-function screen)))
+                                (progn (tab-bar-new-tab) (tab-bar--current-tab nil screen)))))
+              (tab-bar-switch-to-tab (alist-get 'name host-tab)))
+            (lispm-desktop-workspace-mount screen)
+            (delete-frame frame))
+        (lispm-desktop-editor--move-workspaces frame screen)
+        (setq lispm-desktop-editor--frame nil)
+        (select-frame-set-input-focus screen)
+        (tab-bar-switch-to-tab workspace)
+        (delete-frame frame))
       (let ((lispm-desktop-editor--moving nil))
         (lispm-desktop-editor--restore-chrome))
       (lispm-desktop-apps-set-frontmost 'editor))))
@@ -930,6 +950,7 @@ listed an application's windows."
   (add-hook 'lispm-desktop-workspace-after-switch-functions
             (lambda (&rest _) (lispm-desktop-editor--render-strip)) 90)
   (add-hook 'window-buffer-change-functions #'lispm-desktop-workspace-track-frame)
+  (lispm-desktop-workspace-setup)
   (add-hook 'lispm-desktop-activate-hook #'lispm-desktop-editor--show-with-desktop)
   (add-to-list 'display-buffer-alist '(lispm-desktop-editor--astray-p lispm-desktop-editor-display)))
 
