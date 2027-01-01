@@ -120,7 +120,8 @@ authorization always return nil."
         (or (string-prefix-p " " name)
             (member name '("*scratch*" "*Messages*" "*Agents*" "*Shells*"
                            "*GNU Emacs*" "*Completions*"))))
-      (buffer-local-value 'lispm-desktop-conversation-buffer buffer)
+      (and (boundp 'lispm-desktop-conversation-buffer)
+           (buffer-local-value 'lispm-desktop-conversation-buffer buffer))
       (with-current-buffer buffer
         (derived-mode-p 'lispm-chat-mode
                         'lispm-agents-work-mode

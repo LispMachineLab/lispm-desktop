@@ -760,7 +760,8 @@ panes come back.  What it needs and lacks is offered first."
     (dolist (win (window-list (selected-frame) 'never))
       (let ((buf (window-buffer win)))
         (unless (eq buf (lispm-desktop-app-window-blank))
-          (lispm-desktop-app-ui-own-buffer buf app))))))
+          (lispm-desktop-app-ui-own-buffer buf app)
+          (lispm-desktop-app-ui-dress win))))))
 
 ;;;; Auditing the applications
 

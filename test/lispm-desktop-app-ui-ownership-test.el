@@ -119,5 +119,37 @@
       (set-frame-parameter frame 'lispm-desktop-app-ui-generation orig-gen)
       (when (buffer-live-p buf) (kill-buffer buf)))))
 
+(ert-deftest lispm-desktop-test-app-ui-run-owns-and-dresses-fundamental-mode-app ()
+  "Launching a `fundamental-mode' app owns and dresses its buffer immediately."
+  (let* ((lispm-desktop-app-ui--buffers nil)
+         (lispm-desktop-app-ui--panes nil)
+         (frame (selected-frame))
+         (orig-app-ui (frame-parameter frame 'lispm-desktop-app-ui))
+         (orig-pooled (frame-parameter frame 'lispm-desktop-pooled))
+         (orig-buf (window-buffer (selected-window)))
+         (app-buf (generate-new-buffer "*Pong*")))
+    (unwind-protect
+        (progn
+          (set-frame-parameter frame 'lispm-desktop-app-ui 'pong)
+          (set-frame-parameter frame 'lispm-desktop-pooled nil)
+          (cl-letf (((symbol-function 'lispm-desktop-needs-refresh) #'ignore)
+                    ((symbol-function 'lispm-desktop-app-ui-needs) #'ignore))
+            (lispm-desktop-app-ui-run
+             'pong
+             (lambda ()
+               (interactive)
+               (switch-to-buffer app-buf)
+               ;; Simulate window-buffer-change firing before ownership registration.
+               (lispm-desktop-app-ui--dress-frame frame))))
+          (with-current-buffer app-buf
+            (should (eq lispm-desktop-app-ui--owner 'pong))
+            (should lispm-desktop-app-ui-mode)
+            (should (eq lispm-desktop-app-ui--app 'pong)))
+          (should (eq (alist-get 'pong lispm-desktop-app-ui--buffers) app-buf)))
+      (when (buffer-live-p orig-buf) (set-window-buffer (selected-window) orig-buf))
+      (set-frame-parameter frame 'lispm-desktop-app-ui orig-app-ui)
+      (set-frame-parameter frame 'lispm-desktop-pooled orig-pooled)
+      (when (buffer-live-p app-buf) (kill-buffer app-buf)))))
+
 (provide 'lispm-desktop-app-ui-ownership-test)
 ;;; lispm-desktop-app-ui-ownership-test.el ends here
