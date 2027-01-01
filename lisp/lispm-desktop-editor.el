@@ -170,8 +170,10 @@ This is a `tab-bar-tab-post-select-functions' function."
   "Name of the buffer of the editor's title strip.")
 
 (defun lispm-desktop-editor--active-p (_window)
-  "Return non-nil while the editor is in front: its title bar is then active."
-  (eq (lispm-desktop-apps-frontmost) 'editor))
+  "Return the active editor's title state, or nil when it is behind.
+The full-screen strip identifies the workspace above the document."
+  (when (eq (lispm-desktop-apps-frontmost) 'editor)
+    (if (lispm-desktop-editor-floating-p) t 'workspace)))
 
 (defun lispm-desktop-editor--title ()
   "Return the editor's title: Emacs, and the workspace in front."

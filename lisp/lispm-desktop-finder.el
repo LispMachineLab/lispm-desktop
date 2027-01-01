@@ -365,10 +365,17 @@ externally, and all other files open in the editor's Files mode."
 ;;;; The window
 
 (defun lispm-desktop-finder--default-geometry (screen)
-  "Return where the Finder window opens first: the left of SCREEN's desktop."
-  (list 40 (+ (lispm-desktop-app-window-menu-bar-height screen) 30)
-        (min 700 (round (* (frame-inner-width screen) 0.55)))
-        (min 460 (round (* (frame-inner-height screen) 0.6)))))
+  "Return Finder's first position and size on SCREEN.
+Leave the first icon column clear on the left when the frame fits."
+  (pcase-let* ((room (frame-inner-width screen))
+               (width (min 700 (round (* room 0.55))))
+               (`(,left ,_ ,right ,_) (lispm-desktop-platinum-frame-margins))
+               (inset (when (eq (lispm-desktop-icon-side) :left)
+                        (+ left (lispm-desktop-left-column-edge) lispm-desktop-margin))))
+    (list (if (and inset (<= (+ inset width right lispm-desktop-margin) room))
+              inset 40)
+          (+ (lispm-desktop-app-window-menu-bar-height screen) 30)
+          width (min 460 (round (* (frame-inner-height screen) 0.6))))))
 
 (defun lispm-desktop-finder--closed ()
   "Forget the Finder window once it closed."

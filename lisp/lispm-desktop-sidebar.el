@@ -430,6 +430,9 @@ A missing action target must leave point on the inert column heading."
         (lispm-desktop-sidebar--anchor (window-start window))
         (window-vscroll window t)))
 
+(defvar-local lispm-desktop-sidebar-after-restore-hook nil
+  "Hook run after a redraw has restored point and all sidebar viewports.")
+
 (defun lispm-desktop-sidebar-preserve-rows (draw)
   "Call DRAW, retaining the current list's selection and each viewport."
   (let ((anchor (lispm-desktop-sidebar--anchor (point)))
@@ -441,7 +444,8 @@ A missing action target must leave point on the inert column heading."
       (when (and (window-live-p window) (eq (window-buffer window) (current-buffer)))
         (set-window-point window (lispm-desktop-sidebar--resolve target))
         (set-window-start window (lispm-desktop-sidebar--resolve start t) t)
-        (set-window-vscroll window scroll t)))))
+        (set-window-vscroll window scroll t)))
+    (run-hooks 'lispm-desktop-sidebar-after-restore-hook)))
 
 (defun lispm-desktop-sidebar-refresh-list (view)
   "Draw list VIEW anew when visible (or mark dirty when hidden)."

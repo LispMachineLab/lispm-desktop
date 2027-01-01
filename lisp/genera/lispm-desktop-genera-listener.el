@@ -240,9 +240,26 @@ Command Processor and system power commands."
                 (push entry acc)))))))
     (nreverse acc)))
 
+(defun lispm-desktop-genera--workstation-help ()
+  "Return version, location and configuration details for Help Commands."
+  (string-join
+   (list (format "%-16s%-9s  %s" "LispM Desktop" (lispm-desktop-genera--desktop-version)
+                 (abbreviate-file-name lispm-desktop-directory))
+         (format "%-16s%-9s  %s" "GNU Emacs" emacs-version system-configuration)
+         ""
+         (concat (lispm-desktop-tr "Control Panels") "  →  "
+                 (string-join (list (lispm-desktop-tr "Appearance")
+                                    (lispm-desktop-tr "Language")
+                                    (lispm-desktop-tr "Security")
+                                    (lispm-desktop-tr "Agents")
+                                    (lispm-desktop-tr "Sandbox")) " · "))
+         (concat "C-c a  " (lispm-desktop-tr "Agents")
+                 "    C-h ?  " (lispm-desktop-tr "Help")))
+   "\n"))
+
 (defun lispm-desktop-genera--command-entries ()
-  "Return ((NAME . ACTION) ...) for `lispm-desktop-genera-command', derived
-from the declarative `Select', `Create', application and special menus."
+  "Return an alist of names and actions for `lispm-desktop-genera-command'.
+Include the declarative `Select', `Create', application and special menus."
   (let ((select (lispm-desktop-genera--flatten-menu-items
                  (lispm-desktop-genera-select-items) "Select "))
         (direct (lispm-desktop-genera--flatten-menu-items
@@ -257,17 +274,15 @@ from the declarative `Select', `Create', application and special menus."
                  (lambda ()
                    (let ((msg (format "Commands: %s, %s."
                                       (string-join
-                                       (cons "Show System"
-                                             (cons "Refresh Screen"
-                                                   (mapcar #'car (lispm-desktop-genera--flatten-menu-items
-                                                                  (lispm-desktop-genera-select-items)
-                                                                  "Select "))))
+                                       (append '("Show System" "Refresh Screen" "Clear")
+                                               (mapcar #'car select))
                                        ", ")
                                       (if (lispm-desktop-genera-agent-ready-p)
                                           "any Lisp form (...), or ask LispM"
                                         "or any Lisp form"))))
                      (setq lispm-desktop-genera--listener-ai-active nil
-                           lispm-desktop-genera--listener-output msg)
+                           lispm-desktop-genera--listener-output
+                           (concat msg "\n\n" (lispm-desktop-genera--workstation-help)))
                      (lispm-desktop-genera--refresh-listener)
                      (message "%s" msg))))
            (cons "Show System"
@@ -519,10 +534,10 @@ Keep the double frame and hatch pattern along both sides of the row."
     (text-property-any (point-min) (point-max) 'lispm-desktop-welcome-cursor t)))
 
 (defun lispm-desktop-genera--update-native-prompt (win)
-  "Update the `Command: █' line in place on Genera's scrollable root buffer."
+  "Update the `Command: █' line in place in WIN on the root Listener."
   (when-let* (((get-text-property (point-min) 'lispm-desktop-native-root))
               (width (get-text-property (point-min) 'lispm-desktop-listener-width))
-              ((eql width (max 24 (window-body-width win))))
+              ((eql width (max 1 (window-body-width win))))
               (cols (get-text-property (point-min) 'lispm-desktop-listener-columns))
               ((eq (lispm-desktop-genera--approval-token)
                    (get-text-property (point-min) 'lispm-listener-approval)))

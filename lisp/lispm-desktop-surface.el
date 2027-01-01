@@ -106,10 +106,15 @@ A workspace's main area shows it where it holds nothing else.")
   "Return non-nil when the embedded browser can run in this Emacs."
   (and (fboundp 'lispm-browser-available-p) (lispm-browser-available-p)))
 
+(defun lispm-desktop--editor-icon ()
+  "Return the current look's desktop icon for Emacs, or Emacs's own."
+  ;; LispM UI resolves the symbol directly from Emacs's data directory.
+  (or (lispm-desktop-platinum-resolve-icon "emacs") 'emacs))
+
 (defvar lispm-desktop-items
   `((home :label ,(lispm-desktop-tr-noop "Home") :icon "hard-disk-32" :command lispm-desktop-finder-home
           :help ,(lispm-desktop-tr-noop "Your home folder, in a Finder window"))
-    (editor :label "Emacs" :icon emacs :command lispm-desktop-editor-activate
+    (editor :label "Emacs" :icon-function lispm-desktop--editor-icon :command lispm-desktop-editor-activate
             :help ,(lispm-desktop-tr-noop "The editor: your projects, agents and shells"))
     (browser :label ,(lispm-desktop-tr-noop "Browser") :icon "netscape" :command lispm-desktop-browser-show
              :visible lispm-desktop--browser-p :help ,(lispm-desktop-tr-noop "The web browser"))
@@ -159,6 +164,17 @@ language LispM speaks."
 
 (defconst lispm-desktop-gap 18
   "Pixels between an icon's name and the next icon.")
+
+(defun lispm-desktop-left-column-edge ()
+  "Return the right edge of the left icon column, including wide labels.
+Use the standard cell until the desktop has been drawn."
+  (let ((edge (+ lispm-desktop-margin lispm-desktop-column))
+        (center (+ lispm-desktop-margin (/ lispm-desktop-column 2))))
+    (when-let* ((buffer (get-buffer lispm-desktop-buffer-name)))
+      (pcase-dolist (`(,_ ,left ,_ ,right ,_) (buffer-local-value 'lispm-desktop--hits buffer))
+        (when (<= left center right)
+          (setq edge (max edge right)))))
+    edge))
 
 ;;;; Commands the icons run
 

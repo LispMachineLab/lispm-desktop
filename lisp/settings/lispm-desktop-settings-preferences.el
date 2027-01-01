@@ -63,13 +63,13 @@ HELP describes it."
   (lispm-ui-insert-radio-button
    label on (lambda () (funcall action) (lispm-desktop-settings--render)) :help help))
 
-(defun lispm-desktop-settings--radio (label on action &optional note)
-  "Insert a radio button named LABEL, ON or off, running ACTION when pressed,
-NOTE after it in the dimmed text."
+(defun lispm-desktop-settings--radio (label on action &optional note gap)
+  "Insert a radio button named LABEL, ON or off, running ACTION when pressed.
+Show NOTE after it in dimmed text.  GAP overrides the two spaces before NOTE."
   (insert (lispm-desktop-settings--indent))
   (lispm-desktop-settings--radio-button label on action (lispm-desktop-tr "Choose %s" label))
   (when note
-    (insert "  " (propertize note 'face 'shadow)))
+    (insert (or gap "  ") (propertize note 'face 'shadow)))
   (insert "\n"))
 
 (defun lispm-desktop-settings--check-box (label on action &optional note)
@@ -261,9 +261,9 @@ Use the actual window and control renderers, without changing the desktop."
               ((image-type-available-p 'svg))
               (width (min 440 (lispm-desktop-settings--text-width 28)))
               ((>= width 240))
-              ((>= (- (window-body-height window t)
-                      (cdr (window-text-pixel-size window (point-min) (point-max))))
-                   194)))
+              (room (- (window-body-height window t)
+                       (cdr (window-text-pixel-size window (point-min) (point-max)))))
+              ((>= room 194)))
     (let ((title (or (lispm-desktop-theme-get :label) (symbol-name lispm-desktop-theme)))
           (label (lispm-desktop-tr "Open")))
       (lispm-desktop-settings--heading (lispm-desktop-tr "Preview"))
@@ -273,19 +273,44 @@ Use the actual window and control renderers, without changing the desktop."
                      (lambda ()
                        (lispm-desktop-settings--sample-window
                         lispm-ui-current-palette width title label))))
-      (insert "\n"))))
+      (insert "\n")
+      ;; Keep the preview visible at its original minimum panel height.
+      (when (>= room (+ 194 10))
+        (insert (propertize " " 'display '(space :height (10)))
+                (propertize "\n" 'line-height t))))))
+
+(defun lispm-desktop-settings--theme-choice (entry)
+  "Return the theme key, label, measured width and translated note for ENTRY."
+  (pcase-let* ((`(,theme . ,props) entry)
+               (label (or (plist-get props :label) (symbol-name theme)))
+               (note (plist-get props :note)))
+    (list theme label (lispm-ui-text-width label 'default)
+          (and note (lispm-desktop-tr note)))))
+
+(defun lispm-desktop-settings--theme-note-column (choices room)
+  "Return the offset from the labels to the notes for CHOICES within ROOM.
+If any translated note would overflow, return nil to stack all notes."
+  (let ((column (+ (lispm-desktop-px 12)
+                   (or (cl-loop for (_ _ width) in choices maximize width) 0))))
+    (when (cl-loop for (_ _ _ note) in choices
+                   always (or (null note)
+                              (<= (+ column (lispm-ui-text-width note 'shadow)) room)))
+      column)))
 
 (defun lispm-desktop-settings--themes ()
-  "Insert the Themes panel: the appearance and colour theme, from
-`lispm-desktop-themes'."
+  "Insert the Themes panel with the choices from `lispm-desktop-themes'."
   (lispm-desktop-settings--heading (lispm-desktop-tr "Theme"))
-  (pcase-dolist (`(,theme . ,props) lispm-desktop-themes)
-    (let ((label (or (plist-get props :label) (symbol-name theme)))
-          (note (plist-get props :note)))
+  (let* ((choices (mapcar #'lispm-desktop-settings--theme-choice lispm-desktop-themes))
+         (indent (lispm-desktop-settings--under-label 'radio))
+         (room (lispm-desktop-settings--text-width (string-pixel-width indent)))
+         (column (lispm-desktop-settings--theme-note-column choices room)))
+    (pcase-dolist (`(,theme ,label ,width ,note) choices)
       (lispm-desktop-settings--radio
        label (eq lispm-desktop-theme theme)
        (lambda () (lispm-desktop-set-theme theme))
-       (and note (lispm-desktop-tr note)))))
+       (and column note) (and column (lispm-ui-text-space (- column width))))
+      (when (and note (null column))
+        (lispm-desktop-settings--paragraph note indent))))
   (insert "\n")
   (lispm-desktop-settings--paragraph
    (lispm-desktop-tr "The menu bar, the title bars and the lists take their colours from the theme."))

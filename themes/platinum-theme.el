@@ -26,9 +26,8 @@
 ;; The colours of Mac OS 9's default appearance: windows in platinum
 ;; greys, documents black on white, the Purple highlight colour behind
 ;; selected text, and the Lavender variation colour on highlighted menus
-;; and selections.  Code is coloured from the same set of twenty
-;; variation colours, keywords in Sapphire and comments in Crimson, as the
-;; Mac's IDEs of the time coloured them.
+;; and selections.  Code uses Sapphire for keywords and a muted red for
+;; comments, leaving Crimson for errors.
 ;;
 ;; lispm-desktop's chrome (lispm-desktop-platinum.el) takes Platinum's greys from
 ;; `lispm-desktop-platinum-colors', which this theme sets.
@@ -56,6 +55,7 @@
        ;; Variation colours.
        (lavender "#6363CE")
        (crimson "#CE3131")
+       (comment "#945457")
        (poppy "#F76B18")
        (gold "#9C9C00")
        (nutmeg "#9C6331")
@@ -98,8 +98,8 @@
    `(show-paren-mismatch ((t :background ,crimson :foreground ,white)))
    ;; Code.
    `(font-lock-keyword-face ((t :foreground ,sapphire)))
-   `(font-lock-comment-face ((t :foreground ,crimson)))
-   `(font-lock-comment-delimiter-face ((t :foreground ,crimson)))
+   `(font-lock-comment-face ((t :foreground ,comment)))
+   `(font-lock-comment-delimiter-face ((t :foreground ,comment)))
    `(font-lock-doc-face ((t :foreground ,nutmeg)))
    `(font-lock-string-face ((t :foreground ,ivy)))
    `(font-lock-constant-face ((t :foreground ,lavender)))
@@ -182,6 +182,7 @@
    `(lispm-desktop-platinum-colors '(:chrome ,platinum :header ,platinum-light
                                      :light ,white :shade ,shadow :frame ,frame
                                      :dim ,secondary :muted ,muted :accent ,lavender :outline ,black
+                                     :sorted-column "#E6E6E6"
                                      ;; Lavender, the variation colour, as a ramp:
                                      ;; menus highlighted, scroll thumbs, the focus.
                                      :highlight "#333399" :highlight-dark "#000088"

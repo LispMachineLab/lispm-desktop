@@ -63,6 +63,69 @@ positions, the keys, the browser's pages."
         ;; The window is titled with its control panel's name.
         (should (equal (lispm-desktop-platinum-title-text) title))))))
 
+(defun lispm-desktop-test--theme-notes (room column)
+  "Check radio actions and note positions in ROOM, stacking if COLUMN is nil."
+  (with-temp-buffer
+    (let ((indent (lispm-desktop-settings--under-label 'radio))
+          chosen)
+      (cl-letf (((symbol-function 'lispm-desktop-settings--text-width) (lambda (_) room))
+                ((symbol-function 'lispm-desktop-set-theme) (lambda (key) (setq chosen key))))
+        (lispm-desktop-settings--themes)
+        (goto-char (point-min))
+        (pcase-dolist (`(,theme . ,props) lispm-desktop-themes)
+          (let* ((button (forward-button 1))
+                 (label (plist-get props :label))
+                 (note (lispm-desktop-tr (plist-get props :note))))
+            (push-button)
+            (should (eq chosen theme))
+            (goto-char (button-end button))
+            (if column
+                (progn
+                  (should (equal (get-text-property (point) 'display)
+                                 `(space :width (,(- column (string-pixel-width label))))))
+                  (forward-char))
+              (should (eolp))
+              (forward-line 1)
+              (should (equal-including-properties
+                       indent (buffer-substring (point) (+ (point) (length indent)))))
+              (forward-char (length indent)))
+            (should (looking-at-p (regexp-quote note)))))))))
+
+(ert-deftest lispm-desktop-test-settings-theme-notes-follow-the-longest-label ()
+  "Align translated notes as a column or indent them all below the labels."
+  (cl-letf (((symbol-function 'string-pixel-width)
+             (lambda (text) (* 7 (string-width text))))
+            ((symbol-function 'lispm-ui-look-image) (lambda (_key draw) (funcall draw)))
+            ((symbol-function 'lispm-desktop-settings--appearance-preview) #'ignore)
+            ((symbol-function 'lispm-desktop-settings--render) #'ignore))
+    (dolist (lispm-desktop-language '(en zh-Hans))
+      (let* ((column (+ 12 (string-pixel-width "Windows 3.2")))
+             (fit (+ column (string-pixel-width
+                             (lispm-desktop-tr "Symbolics Lisp Machine, monochrome")))))
+        (lispm-desktop-test--theme-notes fit column)
+        (lispm-desktop-test--theme-notes (1- fit) nil)))))
+
+(ert-deftest lispm-desktop-test-settings-theme-preview-keeps-room-for-the-frame ()
+  "Leave ten pixels inside the frame without dropping short-window previews."
+  (dolist (room '(193 194 204))
+    (with-temp-buffer
+      (cl-letf (((symbol-function 'get-buffer-window) (lambda (&rest _) (selected-window)))
+                ((symbol-function 'display-images-p) #'always)
+                ((symbol-function 'image-type-available-p) #'always)
+                ((symbol-function 'lispm-desktop-settings--text-width) (lambda (_) 440))
+                ((symbol-function 'window-body-height) (lambda (&rest _) (+ room 80)))
+                ((symbol-function 'window-text-pixel-size) (lambda (&rest _) '(440 . 80)))
+                ((symbol-function 'lispm-ui-look-sized-image)
+                 (lambda (&rest _) '(image :type svg :data "<svg/>"))))
+        (lispm-desktop-settings--appearance-preview)
+        (should (eq (>= room 194) (not (zerop (buffer-size)))))
+        (when (>= room 194)
+          (should (eq (>= room 204)
+                      (equal (get-text-property (- (point-max) 2) 'display)
+                             '(space :height (10)))))
+          (should (eq (>= room 204)
+                      (get-text-property (1- (point-max)) 'line-height))))))))
+
 (ert-deftest lispm-desktop-test-settings-refit-follows-size ()
   "A panel redraws when its window's width or height changes, and not
 when neither did, so its lists can fill the window they are shown in."

@@ -217,6 +217,16 @@ Control-Menu box did."
   "Pop up WINDOW's PC system menu (Control-Menu)."
   (lispm-desktop-pc-system-menu window))
 
+(defun lispm-desktop-pc--caption-palette (palette active)
+  "Return PALETTE for the caption state ACTIVE.
+Windows reserves the solid navy bar for the active document when the
+editor fills the screen.  A floating editor keeps its normal caption."
+  (if-let* (((eq active 'workspace))
+            ((eq lispm-desktop-look 'win3))
+            (ink (plist-get palette :workspace-title-text)))
+      (lispm-ui-merge-palette palette (list :title (plist-get palette :chrome) :title-text ink))
+    palette))
+
 (cl-defmethod lispm-desktop-platinum-draw-title-bar (width active icon title modified controls
                                                            &context (lispm-desktop-look (lispm-ui-look-family pc))
                                                            &optional pressed status _edges margins)
@@ -234,7 +244,7 @@ a star; STATUS follows it."
                (start (plist-get layout :start))
                (end (plist-get layout :end))
                (title-help (lispm-desktop-platinum-title-help status controls))
-               (palette lispm-ui-current-palette)
+               (palette (lispm-desktop-pc--caption-palette lispm-ui-current-palette active))
                (icon (and (lispm-ui-look-metric :system-icon) icon))
                (zoomed (lispm-desktop-pc-window-zoomed-p (selected-window)))
                (`(,system-help ,minimize-help ,maximize-help)
