@@ -103,25 +103,62 @@
   (mapcar #'lispm-desktop-workspace-name lispm-desktop-workspace--registry))
 
 (defun lispm-desktop-workspace-find (name &optional directory)
-  "Find an existing workspace by DIRECTORY project root or NAME."
+  "Find an existing workspace by DIRECTORY project root or NAME.
+When DIRECTORY is given, never match a workspace bound to a different
+project root."
   (let ((root (lispm-desktop-workspace--normalize-root directory)))
-    (or (and root
-             (cl-find root lispm-desktop-workspace--registry
-                      :key #'lispm-desktop-workspace-project-root
-                      :test #'equal))
-        (cl-find name lispm-desktop-workspace--registry
-                 :key #'lispm-desktop-workspace-name
-                 :test #'equal))))
+    (if root
+        (or (cl-find root lispm-desktop-workspace--registry
+                     :key #'lispm-desktop-workspace-project-root
+                     :test #'equal)
+            (cl-find-if (lambda (ws)
+                          (and (null (lispm-desktop-workspace-project-root ws))
+                               (equal (lispm-desktop-workspace-name ws) name)))
+                        lispm-desktop-workspace--registry))
+      (cl-find name lispm-desktop-workspace--registry
+               :key #'lispm-desktop-workspace-name
+               :test #'equal))))
+
+(defun lispm-desktop-workspace--unique-name (name root)
+  "Return a unique display name for NAME and normalized project ROOT."
+  (let* ((base (if (and (stringp name) (not (string-empty-p name)))
+                   name
+                 (or root lispm-desktop-workspace-default-name)))
+         (conflict (cl-find base lispm-desktop-workspace--registry
+                            :key #'lispm-desktop-workspace-name
+                            :test #'equal)))
+    (if (not conflict)
+        base
+      (let* ((parent (and root
+                          (file-name-nondirectory
+                           (directory-file-name (file-name-directory root)))))
+             (qualified (if (and parent (not (string-empty-p parent)))
+                            (format "%s/%s" parent base)
+                          base)))
+        (if (not (cl-find qualified lispm-desktop-workspace--registry
+                          :key #'lispm-desktop-workspace-name
+                          :test #'equal))
+            qualified
+          (let ((n 2) (candidate nil))
+            (while (progn
+                     (setq candidate (format "%s<%d>" qualified n))
+                     (cl-find candidate lispm-desktop-workspace--registry
+                              :key #'lispm-desktop-workspace-name
+                              :test #'equal))
+              (setq n (1+ n)))
+            candidate))))))
 
 (defun lispm-desktop-workspace-ensure (name &optional directory)
   "Return `(WORKSPACE . FRESH-P)' for NAME and optional DIRECTORY."
   (lispm-desktop-workspace--ensure-default)
   (if-let* ((existing (lispm-desktop-workspace-find name directory)))
       (cons existing nil)
-    (let ((ws (lispm-desktop-workspace--make
-               :id (lispm-desktop-workspace--new-id)
-               :name name
-               :project-root (lispm-desktop-workspace--normalize-root directory))))
+    (let* ((root (lispm-desktop-workspace--normalize-root directory))
+           (unique (lispm-desktop-workspace--unique-name name root))
+           (ws (lispm-desktop-workspace--make
+                :id (lispm-desktop-workspace--new-id)
+                :name unique
+                :project-root root)))
       (setq lispm-desktop-workspace--registry
             (append lispm-desktop-workspace--registry (list ws)))
       (cons ws t))))
@@ -208,7 +245,11 @@ Returns non-nil on success, or nil if restoration failed."
                                      (> (window-use-time a) (window-use-time b)))))))
              (state (lispm-desktop-workspace-capture-main-state frame primary)))
         (setf (lispm-desktop-workspace-layout target) state
-              (lispm-desktop-workspace-primary-buffer target) (window-buffer primary))
+              (lispm-desktop-workspace-primary-buffer target) (window-buffer primary)
+              (lispm-desktop-workspace-view target)
+              (when (fboundp 'lispm-desktop-sidebar-current-view)
+                (with-selected-frame frame
+                  (lispm-desktop-sidebar-current-view))))
         (dolist (pane panes)
           (lispm-desktop-workspace-add-buffer (window-buffer pane) target))))
     target))
@@ -301,16 +342,35 @@ workspaces."
                      (not (member name shell-names)))
             (lispm-desktop-workspace-ensure name)))))))
 
+(declare-function lispm-desktop-editor-frame "lispm-desktop-editor" ())
+(declare-function lispm-desktop-editor-activate "lispm-desktop-editor" ())
+(declare-function lispm-desktop-sidebar-current-view "lispm-desktop-sidebar" ())
+
 (defun lispm-desktop-workspace--on-project-switch (dir)
-  "Activate the first-class workspace for DIR before `project-switch-project'."
+  "Activate the first-class workspace for DIR before `project-switch-project'.
+Ensures the Editor frame is targeted even when invoked from Finder or Desktop."
   (when (and (stringp dir) (not (string-empty-p dir)))
     (let* ((root (lispm-desktop-workspace--normalize-root dir))
-           (name (file-name-nondirectory root)))
-      (lispm-desktop-workspace-activate name root))))
+           (base (file-name-nondirectory root))
+           (name (if (string-empty-p base) root base))
+           (frame (progn
+                    (when (fboundp 'lispm-desktop-editor-activate)
+                      (lispm-desktop-editor-activate))
+                    (if (fboundp 'lispm-desktop-editor-frame)
+                        (lispm-desktop-editor-frame)
+                      (selected-frame)))))
+      (lispm-desktop-workspace-activate name root frame))))
 
 (defun lispm-desktop-workspace-setup ()
-  "Install first-class workspace integration hooks and advices."
-  (advice-add 'project-switch-project :before #'lispm-desktop-workspace--on-project-switch))
+  "Install first-class workspace integration hooks and import legacy tabs."
+  (advice-add 'project-switch-project :before #'lispm-desktop-workspace--on-project-switch)
+  (lispm-desktop-workspace-import-tabs
+   (when (fboundp 'lispm-desktop-editor-frame)
+     (lispm-desktop-editor-frame))))
+
+(defun lispm-desktop-workspace-teardown ()
+  "Remove advices installed by `lispm-desktop-workspace-setup'."
+  (advice-remove 'project-switch-project #'lispm-desktop-workspace--on-project-switch))
 
 (defun lispm-desktop-workspace--apply-buffer-predicate (frame ws)
   "Scope FRAME's `buffer-predicate' to workspace WS."

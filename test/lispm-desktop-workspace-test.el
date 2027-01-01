@@ -183,5 +183,53 @@
       (lispm-desktop-workspace-import-tabs)
       (should (equal (lispm-desktop-workspace-names) '("Home" "rings-node" "agents"))))))
 
+(ert-deftest lispm-desktop-test-workspace-disambiguates-same-basename-projects ()
+  "Two projects sharing a basename get distinct workspace names and roots."
+  (lispm-desktop-test--with-clean-workspaces
+    (pcase-let* ((`(,ws1 . ,fresh1) (lispm-desktop-workspace-ensure "app" "/tmp/work/app"))
+                 (`(,ws2 . ,fresh2) (lispm-desktop-workspace-ensure "app" "/tmp/personal/app"))
+                 (`(,ws3 . ,fresh3) (lispm-desktop-workspace-ensure "app" "/tmp/work/app")))
+      (should fresh1)
+      (should fresh2)
+      (should-not fresh3)
+      (should (eq ws1 ws3))
+      (should-not (eq ws1 ws2))
+      (should (equal (lispm-desktop-workspace-name ws1) "app"))
+      (should (equal (lispm-desktop-workspace-name ws2) "personal/app")))))
+
+(ert-deftest lispm-desktop-test-workspace-project-switch-targets-editor-frame ()
+  "Project switch activates the Editor frame instead of mutating a foreign frame."
+  (lispm-desktop-test--with-clean-workspaces
+    (let ((activated nil)
+          (target-frame nil))
+      (cl-letf (((symbol-function 'lispm-desktop-editor-activate)
+                 (lambda () (setq activated t)))
+                ((symbol-function 'lispm-desktop-editor-frame)
+                 (lambda () 'editor-frame))
+                ((symbol-function 'lispm-desktop-workspace-activate)
+                 (lambda (name root &optional frame)
+                   (setq target-frame (list name root frame)))))
+        (lispm-desktop-workspace--on-project-switch "/tmp/demo/")
+        (should activated)
+        (should (equal target-frame '("demo" "/tmp/demo" editor-frame)))))))
+
+(ert-deftest lispm-desktop-test-workspace-setup-and-teardown-advice ()
+  "Setup installs removable project-switch advice and imports legacy tabs."
+  (lispm-desktop-test--with-clean-workspaces
+    (let ((lispm-desktop-workspace-shell-names '("Browser"))
+          (lispm-desktop-tab-name "Desktop")
+          (tab-bar-tabs-function
+           (lambda (&optional _) '((tab (name . "Desktop")) (tab (name . "legacy-proj"))))))
+      (cl-letf (((symbol-function 'lispm-desktop-editor-frame) #'selected-frame))
+        (unwind-protect
+            (progn
+              (lispm-desktop-workspace-setup)
+              (should (advice-member-p #'lispm-desktop-workspace--on-project-switch
+                                       'project-switch-project))
+              (should (lispm-desktop-workspace-find "legacy-proj")))
+          (lispm-desktop-workspace-teardown))
+        (should-not (advice-member-p #'lispm-desktop-workspace--on-project-switch
+                                     'project-switch-project))))))
+
 (provide 'lispm-desktop-workspace-test)
 ;;; lispm-desktop-workspace-test.el ends here
