@@ -159,6 +159,12 @@ until it dies, when the window closes."
                        :name (lispm-ui-form-title form)
                        :buffer form
                        :size (cons width height))))
+    (when (and (framep frame) (frame-live-p frame))
+      (let ((win (frame-root-window frame)))
+        (when (window-live-p win)
+          (set-window-fringes win 0 0)
+          (set-window-parameter win 'mode-line-format 'none)
+          (set-window-parameter win 'header-line-format nil))))
     ;; The window opens where the last form's was, but each form is a size
     ;; of its own: an application's form is shorter than a character's.
     (unless (and (= width (frame-text-width frame)) (= height (frame-text-height frame)))
