@@ -737,10 +737,13 @@ Text terminals can do so when Emacs supports terminal child frames."
       (with-selected-frame screen
         (lispm-desktop--select-tab))
       (if lispm-desktop-workspace--registry
-          (progn
+          (let ((tab-name (or workspace (lispm-desktop-workspace-current-name)))
+                (saved-view (lispm-desktop-workspace-view (lispm-desktop-workspace-current))))
             (setq lispm-desktop-editor--frame frame)
+            (when saved-view
+              (setf (alist-get tab-name lispm-desktop-editor--views nil nil #'equal) saved-view))
             (with-selected-frame frame
-              (tab-bar-rename-tab (or workspace (lispm-desktop-workspace-current-name)))
+              (tab-bar-rename-tab tab-name)
               (lispm-desktop-workspace-mount frame)))
         (lispm-desktop-editor--move-workspaces screen frame)
         (setq lispm-desktop-editor--frame frame)
@@ -782,14 +785,22 @@ Text terminals can do so when Emacs supports terminal child frames."
       (lispm-desktop-editor--unshade)
       (lispm-desktop-app-window-release frame)
       (if lispm-desktop-workspace--registry
-          (progn
+          (let ((saved-view (lispm-desktop-workspace-view (lispm-desktop-workspace-current))))
             (setq lispm-desktop-editor--frame nil)
             (select-frame-set-input-focus screen)
-            (let ((host-tab (or (car (seq-filter #'lispm-desktop-editor--workspace-tab-p
-                                                 (funcall tab-bar-tabs-function screen)))
-                                (progn (tab-bar-new-tab) (tab-bar--current-tab nil screen)))))
-              (tab-bar-switch-to-tab (alist-get 'name host-tab)))
-            (lispm-desktop-workspace-mount screen)
+            (with-selected-frame screen
+              (when (window-parameter (selected-window) 'window-side)
+                (when-let* ((main (car (lispm-desktop-main-area--windows))))
+                  (select-window main)))
+              (let ((host-tab (or (car (seq-filter #'lispm-desktop-editor--workspace-tab-p
+                                                   (funcall tab-bar-tabs-function screen)))
+                                  (progn (tab-bar-new-tab) (tab-bar--current-tab nil screen)))))
+                (tab-bar-switch-to-tab (alist-get 'name host-tab))
+                (when saved-view
+                  (setf (alist-get (alist-get 'name host-tab)
+                                   lispm-desktop-editor--views nil nil #'equal)
+                        saved-view)))
+              (lispm-desktop-workspace-mount screen))
             (delete-frame frame))
         (lispm-desktop-editor--move-workspaces frame screen)
         (setq lispm-desktop-editor--frame nil)
