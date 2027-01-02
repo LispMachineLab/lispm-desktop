@@ -418,9 +418,9 @@ snapshot_child_alpha (NSWindow *window)
 
 /* Draw each EmacsView in the root view's coordinates.  Cocoa measures
    screen Y from the bottom.  Emacs's flipped layers start at the top.
-   Use one bitmap at the root's backing scale, even across displays.  */
+   Allocate only the requested bitmap, even on Retina displays.  */
 static emacs_value
-Fsnapshot (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
+snapshot_frames (emacs_env *env, ptrdiff_t nargs, emacs_value *args, NSSize limit)
 {
   @autoreleasepool
     {
@@ -443,6 +443,19 @@ Fsnapshot (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
               CGFloat scale = [window backingScaleFactor];
               size_t width = (size_t) llround (NSWidth (base) * scale);
               size_t height = (size_t) llround (NSHeight (base) * scale);
+              if (!width || !height)
+                goto done;
+              CGFloat ratio = limit.width > 0
+                ? MIN (limit.width / width, limit.height / height) : 1.0;
+              CGFloat scale_x = scale, scale_y = scale;
+              if (ratio < 1.0)
+                {
+                  width = MAX (1, llround (width * ratio));
+                  height = MAX (1, llround (height * ratio));
+                  /* Fit even the last edge after rounding to whole pixels.  */
+                  scale_x = width / NSWidth (base);
+                  scale_y = height / NSHeight (base);
+                }
               CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB ();
               ctx = CGBitmapContextCreate (NULL, width, height, 8, width * 4, cs,
                                            kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
@@ -450,7 +463,7 @@ Fsnapshot (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
               if (!ctx)
                 goto done;
               CGContextTranslateCTM (ctx, 0, height);
-              CGContextScaleCTM (ctx, scale, -scale);
+              CGContextScaleCTM (ctx, scale_x, -scale_y);
             }
 
           /* Keep the requested frame's own pixels.  Each child window
@@ -487,6 +500,24 @@ Fsnapshot (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
       return png ? env->make_unibyte_string (env, [png bytes], [png length])
                  : lisp_nil (env);
     }
+}
+
+static emacs_value
+Fsnapshot (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
+{
+  return snapshot_frames (env, nargs, args, NSZeroSize);
+}
+
+static emacs_value
+Fsnapshot_fit (emacs_env *env, ptrdiff_t nargs, emacs_value *args, void *data)
+{
+  intmax_t width = env->extract_integer (env, args[0]);
+  if (env->non_local_exit_check (env) != emacs_funcall_exit_return || width <= 0)
+    return lisp_nil (env);
+  intmax_t height = env->extract_integer (env, args[1]);
+  if (env->non_local_exit_check (env) != emacs_funcall_exit_return || height <= 0)
+    return lisp_nil (env);
+  return snapshot_frames (env, nargs - 2, args + 2, NSMakeSize (width, height));
 }
 
 static emacs_value
@@ -528,6 +559,10 @@ emacs_module_init (struct emacs_runtime *runtime)
          Fsnapshot, "Return a PNG of FRAME with CHILDREN drawn back to front.\n"
          "Arguments are frame addresses.  Return nil if a layer is unavailable.\n\n"
          "(fn FRAME &rest CHILDREN)");
+  defun (env, "lispm-desktop-display-module-snapshot-frames-fit", 3, emacs_variadic_function,
+         Fsnapshot_fit, "Capture FRAME and CHILDREN within WIDTH by HEIGHT pixels.\n"
+         "Keep the aspect ratio and never enlarge the bitmap.\n\n"
+         "(fn WIDTH HEIGHT FRAME &rest CHILDREN)");
   defun (env, "lispm-desktop-display-module-available-p", 0, 0, Favailable,
          "Return non-nil when windows can be exported here.\n\n(fn)");
   emacs_value feature[] = { env->intern (env, "lispm-desktop-display-module") };

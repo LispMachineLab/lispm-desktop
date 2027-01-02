@@ -4,6 +4,7 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm-desktop
+;; Package-Requires: ((emacs "30.1"))
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 ;; This file is not part of GNU Emacs.
@@ -36,12 +37,29 @@
 
 (declare-function lispm-desktop-display-module-snapshot-frames
                   "lispm-desktop-display-module" (frame &rest children))
+(declare-function lispm-desktop-display-module-snapshot-frames-fit
+                  "lispm-desktop-display-module" (width height frame &rest children))
 (declare-function x-export-frames "xfns.c" (&optional frames type))
 
 (define-error 'lispm-desktop-automation-unavailable
               "LispM Desktop automation capability unavailable")
 (define-error 'lispm-desktop-automation-target-error
               "LispM Desktop automation target error")
+
+(defun lispm-desktop-automation-parse-resolution (value)
+  "Parse external VALUE for `lispm-desktop-automation-screenshot'.
+Accept nil, \"native\" or a positive WIDTHxHEIGHT bounding box."
+  (save-match-data
+    (let ((case-fold-search nil))
+      (cond
+       ((null value) nil)
+       ((equal value "native") 'native)
+       ((and (stringp value)
+             (string-match "\\`\\([1-9][0-9]*\\)x\\([1-9][0-9]*\\)\\'" value))
+        (list (string-to-number (match-string 1 value))
+              (string-to-number (match-string 2 value))))
+       (t (signal 'lispm-desktop-automation-target-error
+                  (list "Expected native or WIDTHxHEIGHT" value)))))))
 
 (cl-defstruct lispm-desktop-automation-capture
   "A screenshot file, its pixel dimensions and the frames it shows."
@@ -61,7 +79,7 @@
          (or (not parent) (lispm-desktop-automation--visible-target-p parent)))))
 
 (defun lispm-desktop-automation--workspace-frame (id screen)
-  "Return SCREEN only while it shows the foreground workspace of ID."
+  "Return SCREEN only for the foreground workspace of ID."
   (and (eq id (lispm-desktop-apps-frontmost))
        (lispm-desktop-apps-full-screen-p id)
        (lispm-desktop-apps-screen-p screen)
@@ -130,14 +148,17 @@
       (signal 'lispm-desktop-automation-unavailable
               '("Cannot load the macOS display module. Check Xcode Command Line Tools and emacs-module.h")))))
 
-(defun lispm-desktop-automation--ns-snapshot-png (frames)
-  "Return a PNG of FRAMES drawn in order, including every child."
-  (apply #'lispm-desktop-display-module-snapshot-frames
-         (mapcar (lambda (frame)
-                   (or (lispm-desktop-display--address frame)
-                       (signal 'lispm-desktop-automation-unavailable
-                               '("Cannot identify the Emacs view"))))
-                 frames)))
+(defun lispm-desktop-automation--ns-snapshot-png (frames &optional bounds)
+  "Return a PNG of FRAMES drawn in order, optionally fitting BOUNDS."
+  (let ((addresses (mapcar (lambda (frame)
+                             (or (lispm-desktop-display--address frame)
+                                 (signal 'lispm-desktop-automation-unavailable
+                                         '("Cannot identify the Emacs view"))))
+                           frames)))
+    (if bounds
+        (apply #'lispm-desktop-display-module-snapshot-frames-fit
+               (car bounds) (cadr bounds) addresses)
+      (apply #'lispm-desktop-display-module-snapshot-frames addresses))))
 
 (defun lispm-desktop-automation-png-dimensions (bytes)
   "Read the pixel dimensions of PNG BYTES or return nil on a bad header."
@@ -149,6 +170,54 @@
            (height (alist-get 'height header)))
       (when (and (> width 0) (> height 0))
         (cons width height)))))
+
+(defun lispm-desktop-automation--resolution-p (resolution)
+  "Return non-nil for native capture or a valid pixel box RESOLUTION."
+  (pcase resolution
+    ((or 'nil 'native) t)
+    (`(,(and (pred fixnump) (pred (< 0)))
+       ,(and (pred fixnump) (pred (< 0)))) t)))
+
+(defun lispm-desktop-automation--fits-p (size bounds)
+  "Return non-nil if PNG SIZE fits BOUNDS, or BOUNDS is nil."
+  (or (null bounds)
+      (and (<= (car size) (car bounds)) (<= (cdr size) (cadr bounds)))))
+
+(defun lispm-desktop-automation--resize-png (bytes bounds)
+  "Resize PNG BYTES to fit BOUNDS on exporters without native resizing."
+  (let ((program (executable-find "magick"))
+        (coding-system-for-read 'no-conversion)
+        (coding-system-for-write 'no-conversion))
+    (unless program
+      (signal 'lispm-desktop-automation-unavailable
+              '("Resizing screenshots on this backend requires ImageMagick 7")))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert bytes)
+      (let ((status (call-process-region
+                     (point-min) (point-max) program t '(t nil) nil
+                     "-regard-warnings" "PNG:-" "-resize"
+                     (format "%dx%d>" (car bounds) (cadr bounds)) "PNG32:-")))
+        (unless (eql status 0)
+          (signal 'lispm-desktop-automation-unavailable
+                  (list "Failed to resize screenshot" status)))
+        (buffer-string)))))
+
+(defun lispm-desktop-automation--snapshot (layers ns bounds)
+  "Capture LAYERS using NS or X within BOUNDS and return (SIZE . PNG)."
+  (let* ((fit (and ns (fboundp 'lispm-desktop-display-module-snapshot-frames-fit)
+                   bounds))
+         (bytes (if ns (lispm-desktop-automation--ns-snapshot-png layers fit)
+                  (x-export-frames layers 'png)))
+         (size (lispm-desktop-automation-png-dimensions bytes)))
+    ;; An already loaded older NS module can only capture at backing scale.
+    (when (and size (not fit) (not (lispm-desktop-automation--fits-p size bounds)))
+      (setq bytes (lispm-desktop-automation--resize-png bytes bounds)
+            size (lispm-desktop-automation-png-dimensions bytes)))
+    (unless (and size (lispm-desktop-automation--fits-p size bounds))
+      (signal 'lispm-desktop-automation-unavailable
+              '("Unable to capture all requested frames as PNG at this resolution")))
+    (cons size bytes)))
 
 (defun lispm-desktop-automation--write-png (bytes path)
   "Write BYTES to PATH or a private temporary file and return its name."
@@ -163,11 +232,19 @@
           file)
       (unless (or path done) (delete-file file)))))
 
-(cl-defun lispm-desktop-automation-screenshot (&key window path (composite t))
+(cl-defun lispm-desktop-automation-screenshot (&key window path (composite t) resolution)
   "Capture WINDOW to PATH or a temporary PNG.
 WINDOW names a floating window, the desktop or the selected frame.
-On macOS, COMPOSITE includes the floating frame and visible descendants."
-  (let* ((id (if (stringp window) (intern (string-trim window)) (or window 'desktop)))
+On macOS, COMPOSITE includes the floating frame and visible descendants.
+RESOLUTION is nil or `native' for original pixels, or (MAX-WIDTH MAX-HEIGHT)
+in positive pixels.  Fit the whole frame without enlarging it or changing
+its aspect ratio.  Non-NS builds and older NS modules require ImageMagick 7
+when shrinking.  The returned capture describes the actual output pixels."
+  (unless (lispm-desktop-automation--resolution-p resolution)
+    (signal 'wrong-type-argument
+            (list 'lispm-desktop-automation--resolution-p resolution)))
+  (let* ((bounds (unless (eq resolution 'native) resolution))
+         (id (if (stringp window) (intern (string-trim window)) (or window 'desktop)))
          (frame (lispm-desktop-automation--resolve-target-frame id))
          (ns (eq (window-system frame) 'ns)))
     (unless (display-graphic-p frame)
@@ -186,11 +263,8 @@ On macOS, COMPOSITE includes the floating frame and visible descendants."
                      (list frame))))
       (unless (memq frame layers)
         (signal 'lispm-desktop-automation-target-error '("Missing content frame")))
-      (let* ((bytes (if ns (lispm-desktop-automation--ns-snapshot-png layers)
-                      (x-export-frames layers 'png)))
-             (size (or (lispm-desktop-automation-png-dimensions bytes)
-                       (signal 'lispm-desktop-automation-unavailable
-                               '("Unable to capture all requested frames as PNG")))))
+      (pcase-let ((`(,size . ,bytes)
+                   (lispm-desktop-automation--snapshot layers ns bounds)))
         (make-lispm-desktop-automation-capture
          :width (car size) :height (cdr size)
          :scale-x (/ (float (car size)) (frame-pixel-width root))

@@ -9,6 +9,11 @@ On macOS the picture includes the floating window frame and its visible
 children.  Set ~single_frame~ to capture just the content frame.  Other
 graphical builds with ~x-export-frames~ capture the content frame alone.
 
+Set ~resolution~ to ~640x480~ or another ~WIDTHxHEIGHT~ to fit the whole
+picture inside that box in pixels.  Smaller pictures retain their size.
+Omit it or use ~native~ for full resolution.  Reduced captures outside
+the current macOS module require ImageMagick 7 (~magick~).
+
 Each call attaches a separate temporary PNG.  Supply ~path~ to save a
 copy, using a ~.png~ extension.  The first use on macOS can build the
 LispM display module with the Xcode Command Line Tools.
@@ -24,13 +29,16 @@ LispM display module with the Xcode Command Line Tools.
 (lispm-deftool desktop_screenshot
     ((window string "Window ID such as editor, finder, selected or desktop (default)." :optional t)
      (path string "Optional destination for a copy of the PNG." :optional t)
-     (single_frame boolean "Capture only the content frame on macOS." :optional t))
+     (single_frame boolean "Capture only the content frame on macOS." :optional t)
+     (resolution string "Maximum PNG size as WIDTHxHEIGHT, e.g. 640x480, or native (default)." :optional t))
   "Capture a PNG screenshot of LispM Desktop or a named window."
   :permission write
-  :class (lambda (_window path _single) (unless path 'read))
-  :targets (lambda (_window path _single) (when path (list (lispm-tools-file path))))
+  :class (lambda (_window path _single _resolution) (unless path 'read))
+  :targets (lambda (_window path _single _resolution) (when path (list (lispm-tools-file path))))
   (let* ((destination (and path (lispm-tools-file path)))
-         (capture (lispm-desktop-automation-screenshot :window window :composite (not single_frame)))
+         (capture (lispm-desktop-automation-screenshot
+                   :window window :composite (not single_frame)
+                   :resolution (lispm-desktop-automation-parse-resolution resolution)))
          (file (lispm-desktop-automation-capture-path capture))
          result)
     ;; Agent reads the attachment again on later turns, even if PATH is reused.

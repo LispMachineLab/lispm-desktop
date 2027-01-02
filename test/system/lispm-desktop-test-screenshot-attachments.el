@@ -58,6 +58,27 @@
           (should (equal (file-name-extension (car links)) "png"))
           (car links))))))
 
+(ert-deftest lispm-desktop-test-screenshot-tool-resolution ()
+  "Pass an optional bounding box through the registered tool."
+  (lispm-desktop-test--with-screenshot-files
+    (let* ((tool (lispm-get-tool "desktop_screenshot"))
+           (args '((window . "editor") (resolution . "640x480")))
+           (file (make-temp-file "shot")))
+      (should (eq 'read (lispm-tool-call-permission tool args)))
+      (cl-letf (((symbol-function 'lispm-desktop-automation-screenshot)
+                 (lambda (&rest options)
+                   (should (equal (plist-get options :resolution) '(640 480)))
+                   (should (plist-get options :composite))
+                   (make-lispm-desktop-automation-capture
+                    :path file :width 640 :height 400 :scale-x 0.5 :scale-y 0.5))))
+        (let ((result (apply (lispm-tool-function tool) (lispm-tools-arguments tool args))))
+          (should (string-match-p "640x400" (lispm-tool-result-text result)))
+          (should (equal (list file) (lispm-tool-result-images result))))
+        (dolist (value '("0x5" "1x-2" "640x" "640x480!" "" 2))
+          (should-error (lispm-desktop-test--call "desktop_screenshot" "editor" nil nil value)
+                        :type 'lispm-desktop-automation-target-error))
+        (should (eq (lispm-desktop-automation-parse-resolution "native") 'native))))))
+
 (ert-deftest lispm-desktop-test-screenshot-attachment-reused-path ()
   "Saving another screenshot to the same path preserves the first attachment."
   (lispm-desktop-test--with-screenshot-files

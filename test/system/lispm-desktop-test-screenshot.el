@@ -2,6 +2,7 @@
 
 ;; Copyright (C) 2026  Ryan.K
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
+;; Package-Requires: ((emacs "30.1"))
 
 ;;; Commentary:
 
@@ -183,6 +184,109 @@
       (let ((result (lispm-desktop-automation-screenshot :window "editor")))
         (delete-file (lispm-desktop-automation-capture-path result))))))
 
+(ert-deftest lispm-desktop-test-screenshot-invalid-resolution ()
+  "Reject malformed pixel bounds before capturing a frame."
+  (dolist (bad '((0 10) (10 -1) (2.0 3) (5 . 7) (4) (3 2 1) 3 "4x3" full))
+    (should-error (lispm-desktop-automation-screenshot :resolution bad)
+                  :type 'wrong-type-argument)))
+
+(ert-deftest lispm-desktop-test-screenshot-native-fit ()
+  "Send limits and ordered layers to NS and measure both output scales."
+  (lispm-desktop-test--with-ns-editor
+    (cl-letf (((symbol-function 'frame-pixel-width) (lambda (_frame) 4))
+              ((symbol-function 'frame-pixel-height) (lambda (_frame) 5))
+              ((symbol-function 'lispm-desktop-display-module-snapshot-frames)
+               (lambda (&rest _) (ert-fail "Rendered at full resolution")))
+              ((symbol-function 'lispm-desktop-display-module-snapshot-frames-fit)
+               (lambda (&rest args)
+                 (should (equal args '(3 2 10 20)))
+                 lispm-desktop-test--png)))
+      (let ((shot (lispm-desktop-automation-screenshot :window 'editor :resolution '(3 2))))
+        (unwind-protect
+            (progn
+              (should (= 2 (lispm-desktop-automation-capture-width shot)))
+              (should (= 2 (lispm-desktop-automation-capture-height shot)))
+              (should (= 0.5 (lispm-desktop-automation-capture-scale-x shot)))
+              (should (= 0.4 (lispm-desktop-automation-capture-scale-y shot))))
+          (delete-file (lispm-desktop-automation-capture-path shot)))))))
+
+(ert-deftest lispm-desktop-test-screenshot-preserves-pixels-without-resizing ()
+  "Never reencode a PNG that fits, even with an older NS module."
+  (lispm-desktop-test--with-ns-editor
+    (cl-letf (((symbol-function 'lispm-desktop-display-module-snapshot-frames-fit) nil)
+              ((symbol-function 'lispm-desktop-display-module-snapshot-frames)
+               (lambda (&rest _) lispm-desktop-test--png))
+              ((symbol-function 'lispm-desktop-automation--resize-png)
+               (lambda (&rest _) (ert-fail "Resized an image that already fits"))))
+      (dolist (resolution '(native (2 2) (640 480)))
+        (let ((shot (lispm-desktop-automation-screenshot
+                     :window 'editor :resolution resolution)))
+          (unwind-protect
+              (with-temp-buffer
+                (set-buffer-multibyte nil)
+                (insert-file-contents-literally (lispm-desktop-automation-capture-path shot))
+                (should (equal (buffer-string) lispm-desktop-test--png)))
+            (delete-file (lispm-desktop-automation-capture-path shot))))))))
+
+(ert-deftest lispm-desktop-test-screenshot-resize-failure ()
+  "A missing resizer or oversized result cannot overwrite a destination."
+  (let ((file (make-temp-file "desktop-screenshot-test-" nil ".png" "keep")))
+    (unwind-protect
+        (lispm-desktop-test--with-ns-editor
+          (cl-letf (((symbol-function 'lispm-desktop-display-module-snapshot-frames)
+                     (lambda (&rest _) lispm-desktop-test--png))
+                    ((symbol-function 'executable-find) #'ignore))
+            (dolist (fit (list nil (lambda (&rest _) lispm-desktop-test--png)))
+              (cl-letf (((symbol-function 'lispm-desktop-display-module-snapshot-frames-fit)
+                         fit))
+                (should-error (lispm-desktop-automation-screenshot
+                               :window 'editor :resolution '(1 1) :path file)
+                              :type 'lispm-desktop-automation-unavailable)))
+            (with-temp-buffer
+              (insert-file-contents-literally file)
+              (should (equal (buffer-string) "keep")))))
+      (delete-file file))))
+
+(ert-deftest lispm-desktop-test-screenshot-portable-resize ()
+  "Scale both axes of a real PNG when X or older NS exports native bytes."
+  (skip-unless (executable-find "magick"))
+  (lispm-desktop-test--with-ns-editor
+    (dolist (backend '(ns x))
+      (cl-letf (((symbol-function 'window-system) (lambda (&optional _) backend))
+                ((symbol-function 'lispm-desktop-display-module-snapshot-frames-fit) nil)
+                ((symbol-function 'lispm-desktop-display-module-snapshot-frames)
+                 (lambda (&rest _) lispm-desktop-test--png))
+                ((symbol-function 'x-export-frames)
+                 (lambda (&rest _) lispm-desktop-test--png)))
+        (let ((shot (lispm-desktop-automation-screenshot
+                     :window 'editor :resolution '(1 2))))
+          (unwind-protect
+              (progn
+                (should (= 1 (lispm-desktop-automation-capture-width shot)))
+                (should (= 1 (lispm-desktop-automation-capture-height shot))))
+            (delete-file (lispm-desktop-automation-capture-path shot))))))))
+
+(defun lispm-desktop-test--check-ns-opacity (root child size bounds)
+  "Check that ROOT and CHILD at native SIZE fit BOUNDS and preserve alpha."
+  (cl-labels ((draw (alpha)
+                (set-frame-parameter child 'alpha alpha)
+                (redisplay t)
+                (lispm-desktop-automation--ns-snapshot-png (list root child) bounds)))
+    (let* ((base (lispm-desktop-automation--ns-snapshot-png (list root) bounds))
+           (shape (lispm-desktop-automation-png-dimensions base))
+           (solid (draw 1.0)) (half (draw 0.5)) (clear (draw 0.0)))
+      (should shape)
+      (when bounds
+        (let ((ratio (min (/ (float (car bounds)) (car size))
+                          (/ (float (cadr bounds)) (cdr size)))))
+          (should (<= (abs (- (car shape) (* ratio (car size)))) 0.5))
+          (should (<= (abs (- (cdr shape) (* ratio (cdr size)))) 0.5))))
+      (dolist (png (list solid half clear))
+        (should (equal shape (lispm-desktop-automation-png-dimensions png))))
+      (should (equal base clear))
+      (should-not (equal base half))
+      (should-not (equal solid half)))))
+
 (ert-deftest lispm-desktop-test-screenshot-ns-child-opacity ()
   "Exercise actual AppKit blending with a solid child over a solid parent."
   (skip-unless (and (eq system-type 'darwin) (eq (window-system) 'ns)))
@@ -205,17 +309,12 @@
             (redisplay t)
             (let ((capture (lispm-desktop-automation-screenshot :window root :composite nil)))
               (delete-file (lispm-desktop-automation-capture-path capture)))
-            (cl-labels ((draw (alpha)
-                          (set-frame-parameter child 'alpha alpha)
-                          (redisplay t)
-                          (lispm-desktop-automation--ns-snapshot-png (list root child))))
-              (let ((base (lispm-desktop-automation--ns-snapshot-png (list root)))
-                    (solid (draw 1.0)) (half (draw 0.5)) (clear (draw 0.0)))
-                (should (cl-every #'lispm-desktop-automation-png-dimensions
-                                  (list base solid half clear)))
-                (should (equal base clear))
-                (should-not (equal base half))
-                (should-not (equal solid half))))))
+            (let* ((native (lispm-desktop-automation--ns-snapshot-png (list root)))
+                   (size (lispm-desktop-automation-png-dimensions native)))
+              (should (equal native (lispm-desktop-automation--ns-snapshot-png
+                                     (list root) '(4096 4096))))
+              (dolist (bounds '(nil (111 4096) (4096 79)))
+                (lispm-desktop-test--check-ns-opacity root child size bounds)))))
       (when (frame-live-p child) (delete-frame child t))
       (when (frame-live-p root) (delete-frame root t)))))
 
