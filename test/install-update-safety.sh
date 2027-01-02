@@ -26,10 +26,10 @@ sed '/^main "\$@"$/d' "$source_root/install.sh" >"$test_root/functions.sh"
 )
 printf 'PASS installer pins match scripts/install/runtime.sh\n'
 
-# A stock Mac has shasum, and FreeBSD has sha256.  Neither needs GNU
-# sha256sum.  Check the exact flags and output format while loading the
-# helper with only that system's digest command on PATH.
-for tool in shasum sha256; do
+# A stock Mac has shasum, FreeBSD has sha256, and NetBSD has cksum.
+# None needs GNU sha256sum.  Check the exact flags and output format
+# while loading the helper with only that system's digest command on PATH.
+for tool in shasum sha256 cksum; do
   tools=$test_root/$tool-only
   mkdir "$tools"
   for util in cat cut; do
@@ -46,6 +46,10 @@ case ${0##*/} in
   sha256)
     [ "$#" = 2 ] && [ "$1" = -q ] || exit 1
     [ "$2" = "$WORK/install-runtime.sh" ]
+    printf '%s\n' "$RUNTIME_SHA256" ;;
+  cksum)
+    [ "$#" = 4 ] && [ "$1" = -q ] && [ "$2" = -a ] && [ "$3" = sha256 ] || exit 1
+    [ "$4" = "$WORK/install-runtime.sh" ]
     printf '%s\n' "$RUNTIME_SHA256" ;;
 esac
 EOF
@@ -158,7 +162,7 @@ if (
 fi
 grep -q 'takes root, sudo, or doas' "$test_root/freebsd-priv.out"
 # FreeBSD Emacs without xwidgets still installs cleanly and prints a browser note.
-# shellcheck disable=SC1091,SC2034,SC2329
+# shellcheck disable=SC1091,SC2030,SC2034,SC2329
 (
   . "$test_root/functions.sh"
   EMACS_PROGRAM=$test_emacs
@@ -169,6 +173,86 @@ grep -q 'takes root, sudo, or doas' "$test_root/freebsd-priv.out"
 grep -q 'built without xwidgets' "$test_root/freebsd-xwidgets.out"
 grep -q 'XWIDGETS=on' "$test_root/freebsd-xwidgets.out"
 printf '%s\n' 'PASS: FreeBSD platform checks and launcher verified'
+
+# NetBSD platform checks: amd64 and evbarm/aarch64 accepted, unsupported arch
+# rejected, privilege helper checked, and launcher uses EMACS_PROGRAM.
+# shellcheck disable=SC1091,SC2031,SC2329
+(
+  . "$test_root/functions.sh"
+  uname() {
+    case ${1:-} in
+      -s) printf '%s\n' NetBSD ;;
+      -m) printf '%s\n' amd64 ;;
+    esac
+  }
+  LISPM_EMACS_BIN=$test_emacs
+  check_system
+  [ "$OS" = netbsd ]
+  [ "$ARCH" = amd64 ]
+  LISPM_HOME=$test_root/netbsd-home
+  settle_places
+  [ "$EMACS_PROGRAM" = "$test_emacs" ]
+  HOME=$test_root/netbsd-user
+  DESKTOP=$source_root
+  WORK=$test_root
+  load_runtime
+  make_launcher
+  grep -Fq "exec \"$test_emacs\" --init-directory=\"$USER_DIR\"" "$HOME/.local/bin/lispm"
+)
+# shellcheck disable=SC1091,SC2329
+(
+  . "$test_root/functions.sh"
+  uname() {
+    case ${1:-} in
+      -m) printf '%s\n' evbarm ;;
+      -p) printf '%s\n' aarch64 ;;
+    esac
+  }
+  LISPM_EMACS_BIN=$test_emacs
+  check_netbsd
+  [ "$ARCH" = arm64 ]
+)
+# shellcheck disable=SC1091,SC2329
+if (
+  . "$test_root/functions.sh"
+  uname() { printf '%s\n' sparc64; }
+  check_netbsd
+) >"$test_root/netbsd-arch.out" 2>&1; then
+  printf '%s\n' 'FAIL: Unsupported NetBSD arch was accepted' >&2
+  exit 1
+fi
+grep -q 'amd64 and arm64 processors on NetBSD' "$test_root/netbsd-arch.out"
+# shellcheck disable=SC1091,SC2034,SC2329
+if (
+  . "$test_root/functions.sh"
+  uname() { printf '%s\n' amd64; }
+  LISPM_EMACS_BIN=$test_root/nonexistent-emacs
+  id() { printf '%s\n' 1000; }
+  command() {
+    case ${2:-} in
+      pkgin) return 0 ;;
+      sudo | doas | git) return 1 ;;
+      *) builtin command "$@" ;;
+    esac
+  }
+  check_netbsd
+) >"$test_root/netbsd-priv.out" 2>&1; then
+  printf '%s\n' 'FAIL: Missing privilege helper on NetBSD was accepted' >&2
+  exit 1
+fi
+grep -q 'takes root, sudo, or doas' "$test_root/netbsd-priv.out"
+# NetBSD Emacs without xwidgets still installs cleanly and prints a browser note.
+# shellcheck disable=SC1091,SC2034,SC2329
+(
+  . "$test_root/functions.sh"
+  EMACS_PROGRAM=$test_emacs
+  LISPM_EMACS_BIN=$test_emacs
+  freebsd_emacs_has_xwidgets() { return 1; }
+  install_netbsd_emacs
+) >"$test_root/netbsd-xwidgets.out" 2>&1
+grep -q 'built without xwidgets' "$test_root/netbsd-xwidgets.out"
+grep -q 'editors/emacs30' "$test_root/netbsd-xwidgets.out"
+printf '%s\n' 'PASS: NetBSD platform checks and launcher verified'
 
 # Isolate Git configuration and the batch Emacs cache/config directories.
 # The production check sets user-emacs-directory and package-user-dir itself.

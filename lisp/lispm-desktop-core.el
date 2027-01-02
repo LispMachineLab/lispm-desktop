@@ -511,8 +511,14 @@ more than a third of it, so a small terminal keeps room for the rest."
   (eq system-type 'gnu/linux))
 
 (defun lispm-desktop-bsd-p ()
-  "Return non-nil on BSD systems (such as FreeBSD)."
+  "Return non-nil on BSD systems (such as FreeBSD and NetBSD)."
   (memq system-type '(berkeley-unix gnu/kfreebsd)))
+
+(defun lispm-desktop-netbsd-p ()
+  "Return non-nil on NetBSD."
+  (and (lispm-desktop-bsd-p)
+       (stringp system-configuration)
+       (string-match-p "-netbsd" system-configuration)))
 
 (defun lispm-desktop-windows-p ()
   "Return non-nil when running on Native Windows."

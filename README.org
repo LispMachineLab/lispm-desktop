@@ -16,7 +16,7 @@ is built in, and its App Store installs more apps and extensions.
 
 * Install
 
-macOS (Apple Silicon), Debian 12/13, Ubuntu 22.04/24.04, and FreeBSD:
+macOS (Apple Silicon), Debian 12/13, Ubuntu 22.04/24.04, FreeBSD, and NetBSD:
 
 #+begin_src sh
 curl -fsSL https://lispm.ai/install.sh | sh
@@ -40,7 +40,7 @@ curl -fsSL https://lispm.ai/install.sh | LISPM_EMACS=32 sh
 
 - [[file:docs/visual-checks.md][Pre-release visual checks]] run with =make test-visual= in a disposable graphical Emacs.
 - [[file:docs/interaction-checks.md][Interaction performance checks]] run with =make test-interaction= inside LispM.app on macOS.
-- Full installation details (Linux/FreeBSD/own Emacs), keybindings, settings, Focus Mode, X11, app authoring, and test commands: [[file:llms.txt][llms.txt]]
+- Full installation details (Linux/FreeBSD/NetBSD/own Emacs), keybindings, settings, Focus Mode, X11, app authoring, and test commands: [[file:llms.txt][llms.txt]]
 - Umbrella repo & release manifest: [[https://github.com/LispMachineLab/lispm][LispMachineLab/lispm]]
 
 * License
