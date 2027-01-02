@@ -385,6 +385,14 @@ window's application was in front.  A window closed twice is closed once."
   "Floating windows over the screen for `lispm-desktop-test--with-frames':
 A framed in front, B hidden, C framed at the back.")
 
+(ert-deftest lispm-desktop-test-empty-workspace-needs-no-native-stacking-order ()
+  "Skip system window ordering when there are no floating windows."
+  (cl-letf (((symbol-function 'lispm-desktop-apps-windows) (lambda (_screen) nil))
+            ((symbol-function 'frame-list-z-order)
+             (lambda (&optional _parent) (ert-fail "Unexpected native window query"))))
+    (should-not (lispm-desktop-apps-windows-in-order 'screen))
+    (should-not (lispm-desktop-apps-windows-out-in-order 'screen))))
+
 (ert-deftest lispm-desktop-test-focus-after-goes-to-the-window-behind ()
   "A floating window going away gives the keyboard to the window shown
 right behind it, as Mac OS 9 made the next window active, and puts that
