@@ -144,10 +144,10 @@ to an isolated state directory, otherwise `user-emacs-directory'."
     (lispm-desktop-early-isolate-state-directory checkout)))
 
 ;; Log asynchronous native-compilation warnings from third-party packages to
-;; *Warnings* without popping up its window, and cap background compilation
-;; at two concurrent jobs so a full package rebuild cannot saturate the machine.
+;; *Warnings* without popping up its window.  On small machines leave CPU
+;; time for the editor, window server and kernel during a package rebuild.
 (setq native-comp-async-report-warnings-errors 'silent
-      native-comp-async-jobs-number 2)
+      native-comp-async-jobs-number (if (<= (num-processors) 4) 1 2))
 
 ;; Native compilation mended for LispM.app's Emacs, before anything is
 ;; compiled; and `.dir-locals.el' `auto-mode-alist' mended against

@@ -102,8 +102,13 @@ ENV defaults to `process-environment'."
               (string-prefix-p "Cannot inject LISPM_KERNEL_EXPERIMENTAL_PLAN " msg)))))
 
 (defun lispm-desktop-kernel--around-start-runtime (orig program)
-  "Bind `lispm-kernel-experimental-plan' dynamically for managed kernel launches."
-  (let* ((inherit-p (eq (default-value 'lispm-desktop-kernel-experimental-plan) 'inherit))
+  "Call ORIG on PROGRAM with the managed kernel's read size and Plan IR flag."
+  ;; Emacs saves this limit when creating the pipe and allocates that
+  ;; much scratch space per read, even for a few short kernel messages.
+  ;; The filter already joins partial lines.  Leave bulk readers such
+  ;; as language servers at their own limit.
+  (let* ((read-process-output-max (min read-process-output-max (* 64 1024)))
+         (inherit-p (eq (default-value 'lispm-desktop-kernel-experimental-plan) 'inherit))
          (want (lispm-desktop-kernel-experimental-plan-effective-p))
          (env-on (lispm-desktop-kernel--env-plan-p))
          (effective (and want
