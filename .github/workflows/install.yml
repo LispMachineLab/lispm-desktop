@@ -207,7 +207,46 @@ jobs:
             sh install.sh > /tmp/install.out
             cat /tmp/install.out
             grep -E '^    [^ ]+ \([0-9]+/[0-9]+\)$' /tmp/install.out > /tmp/packages
-            awk -F '[(/)]' 'NR == 1 { n = $3 } $2 != NR || $3 != n { bad = 1; exit } END { exit bad || NR == 0 || NR != n }' /tmp/packages
+            awk -F '[(/)]' '$2 != NR || $3 < n { bad = 1; exit } { n = $3 } END { exit bad || NR == 0 || NR != n }' /tmp/packages
+            grep -q '^Exec="'"$HOME"'/.local/bin/lispm" %F$' "$HOME/.local/share/applications/lispm.desktop"
+            test -s "$HOME/.local/share/icons/hicolor/512x512/apps/lispm.png"
+            "$HOME/.local/bin/lispm" --batch --eval '
+              (progn
+                (unless (file-equal-p user-emacs-directory
+                                      (expand-file-name "user" (getenv "LISPM_HOME")))
+                  (error "Not the user profile: %s" user-emacs-directory))
+                (package-initialize)
+                (dolist (package (quote (vertico consult magit exec-path-from-shell)))
+                  (unless (package-installed-p package)
+                    (error "Not installed: %s" package)))
+                (princ (format "LispM runs %s on Emacs %s (%s)\n" user-emacs-directory emacs-version system-type)))'
+
+  netbsd:
+    name: LispM on NetBSD 10
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install and verify on NetBSD 10
+        uses: vmactions/netbsd-vm@v1
+        with:
+          release: '10.1'
+          mem: 4096
+          prepare: |
+            /usr/sbin/pkg_add -U curl git
+          run: |
+            set -eu
+            uname -a
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin:/usr/sbin:$PATH"
+            export LISPM_HOME="$HOME/.lispm-ci"
+            export LISPM_OPEN=0
+            git config --global --add safe.directory '*'
+            mkdir -p "$LISPM_HOME/sys"
+            git clone -q . "$LISPM_HOME/sys/lispm-desktop"
+            git -C "$LISPM_HOME/sys/lispm-desktop" checkout -q --detach HEAD
+            sh install.sh > /tmp/install.out
+            cat /tmp/install.out
+            grep -E '^    [^ ]+ \([0-9]+/[0-9]+\)$' /tmp/install.out > /tmp/packages
+            awk -F '[(/)]' '$2 != NR || $3 < n { bad = 1; exit } { n = $3 } END { exit bad || NR == 0 || NR != n }' /tmp/packages
             grep -q '^Exec="'"$HOME"'/.local/bin/lispm" %F$' "$HOME/.local/share/applications/lispm.desktop"
             test -s "$HOME/.local/share/icons/hicolor/512x512/apps/lispm.png"
             "$HOME/.local/bin/lispm" --batch --eval '

@@ -182,11 +182,16 @@ build_modules() {
 }
 
 fetch_terminals() {
-  if [ "$OS" = freebsd ]; then
+  if [ "$OS" = freebsd ] || [ "$OS" = netbsd ]; then
     if pinned=$("$EMACS_PROGRAM" -Q --batch -L "$DESKTOP/lisp" -l lispm-desktop-term \
       --eval '(princ (if (lispm-desktop-term--pinned-sha256) "yes" "no"))' 2>"$LISPM_HOME/terminal.log"); then
       if [ "$pinned" = no ]; then
-        note "No prebuilt native terminal module is published for FreeBSD yet; terminals will use Eat (or build locally with Rust's Cargo)."
+        if [ "$OS" = netbsd ]; then
+          os_label=NetBSD
+        else
+          os_label=FreeBSD
+        fi
+        note "No prebuilt native terminal module is published for $os_label yet; terminals will use Eat (or build locally with Rust's Cargo)."
         return 0
       fi
     else

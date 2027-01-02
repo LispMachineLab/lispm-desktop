@@ -107,6 +107,10 @@ for, and none is published for the others."
   (should (equal (lispm-desktop-term--target "x86_64-unknown-freebsd15.2") "x86_64-unknown-freebsd"))
   (should (equal (lispm-desktop-term--target "aarch64-portbld-freebsd15.2") "aarch64-unknown-freebsd"))
   (should (equal (lispm-desktop-term--target "arm64-unknown-freebsd15.2") "aarch64-unknown-freebsd"))
+  (should (equal (lispm-desktop-term--target "x86_64--netbsd") "x86_64-unknown-netbsd"))
+  (should (equal (lispm-desktop-term--target "amd64-unknown-netbsd10.1") "x86_64-unknown-netbsd"))
+  (should (equal (lispm-desktop-term--target "aarch64--netbsd") "aarch64-unknown-netbsd"))
+  (should (equal (lispm-desktop-term--target "arm64-unknown-netbsd10.1") "aarch64-unknown-netbsd"))
   (should-not (lispm-desktop-term--target "aarch64-unknown-linux-musl"))
   (should-not (lispm-desktop-term--target "x86_64-pc-linux-musl"))
   (let ((system-configuration-options "--prefix=/ucrt64"))
@@ -126,7 +130,11 @@ for, and none is published for the others."
   (should (equal (lispm-desktop-term--asset "x86_64-unknown-freebsd")
                  "liblispm_desktop_term-x86_64-unknown-freebsd.so"))
   (should (equal (lispm-desktop-term--asset "aarch64-unknown-freebsd")
-                 "liblispm_desktop_term-aarch64-unknown-freebsd.so")))
+                 "liblispm_desktop_term-aarch64-unknown-freebsd.so"))
+  (should (equal (lispm-desktop-term--asset "x86_64-unknown-netbsd")
+                 "liblispm_desktop_term-x86_64-unknown-netbsd.so"))
+  (should (equal (lispm-desktop-term--asset "aarch64-unknown-netbsd")
+                 "liblispm_desktop_term-aarch64-unknown-netbsd.so")))
 
 (ert-deftest lispm-desktop-test-term-freebsd-fallback ()
   "On FreeBSD without a pinned prebuilt module, fall back cleanly to Cargo
@@ -146,6 +154,27 @@ when installed (loading a locally built library), or to Eat when Cargo is absent
           (should (equal (lispm-desktop-term--module-file) built))))
       ;; When a FreeBSD prebuilt is pinned, download takes precedence as usual.
       (lispm-desktop-test--term-pin '(("x86_64-unknown-freebsd" . "library")))
+      (cl-letf (((symbol-function 'executable-find) (lambda (&rest _) t)))
+        (should (eq (lispm-desktop-term--plan) 'download))))))
+
+(ert-deftest lispm-desktop-test-term-netbsd-fallback ()
+  "On NetBSD without a pinned prebuilt module, fall back cleanly to Cargo
+when installed (loading a locally built library), or to Eat when Cargo is absent."
+  (lispm-desktop-test--with-term-sources
+    (let ((system-configuration "x86_64--netbsd"))
+      ;; Without Cargo and without a pin: Eat fallback (plan is nil, not unpinned error).
+      (cl-letf (((symbol-function 'executable-find) #'ignore))
+        (should-not (lispm-desktop-term--plan))
+        (should-not (lispm-desktop-term--unpinned-p)))
+      ;; With Cargo and no pin: falls back to local build and loads built .so.
+      (cl-letf (((symbol-function 'executable-find) (lambda (program &rest _) (equal program "cargo"))))
+        (should (eq (lispm-desktop-term--plan) 'build))
+        (let ((built (lispm-desktop-test--term-file
+                      (expand-file-name "target/release/liblispm_desktop_term.so" root) 30)))
+          (should-not (lispm-desktop-term--plan))
+          (should (equal (lispm-desktop-term--module-file) built))))
+      ;; When a NetBSD prebuilt is pinned, download takes precedence as usual.
+      (lispm-desktop-test--term-pin '(("x86_64-unknown-netbsd" . "library")))
       (cl-letf (((symbol-function 'executable-find) (lambda (&rest _) t)))
         (should (eq (lispm-desktop-term--plan) 'download))))))
 

@@ -75,12 +75,13 @@ Cargo built, as after an update."
         (not lispm-desktop-term-download-enabled))))
 
 (defun lispm-desktop-term--freebsd-fallback-p ()
-  "Return non-nil on FreeBSD when no prebuilt module is pinned for these sources.
+  "Return non-nil on FreeBSD or NetBSD when no prebuilt module is pinned.
 In that case, a locally built Cargo library is used (and built when Cargo is
 available); otherwise terminals fall back cleanly to Eat."
   (and (not (lispm-desktop-term--building-p))
        (let ((target (lispm-desktop-term--target)))
-         (and target (string-suffix-p "-freebsd" target)))
+         (and target (or (string-suffix-p "-freebsd" target)
+                         (string-suffix-p "-netbsd" target))))
        (not (lispm-desktop-term--pinned-sha256))))
 
 (defun lispm-desktop-term--current-file ()
@@ -244,6 +245,8 @@ none is published for it."
           ((string-match-p "\\`aarch64-[^-]+-linux-gnu\\'" configuration) "aarch64-unknown-linux-gnu")
           ((string-match-p "\\`\\(?:x86_64\\|amd64\\)-[^-]+-freebsd" configuration) "x86_64-unknown-freebsd")
           ((string-match-p "\\`\\(?:aarch64\\|arm64\\)-[^-]+-freebsd" configuration) "aarch64-unknown-freebsd")
+          ((string-match-p "\\`\\(?:x86_64\\|amd64\\)-[^-]*-netbsd" configuration) "x86_64-unknown-netbsd")
+          ((string-match-p "\\`\\(?:aarch64\\|arm64\\)-[^-]*-netbsd" configuration) "aarch64-unknown-netbsd")
           ((and (string-match-p "\\`x86_64-.*-\\(?:mingw\\|windows\\|msvc\\|nt\\)" configuration)
                 (lispm-desktop-term--windows-ucrt-p configuration))
            "x86_64-pc-windows-msvc")
