@@ -1,0 +1,96 @@
+name: Interaction performance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      jit:
+        description: Include background native compilation in the timing checks
+        type: boolean
+        default: false
+      control_strip:
+        description: Show the desktop Control Strip during the run
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  interaction:
+    name: LispM.app on macOS
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-ui
+          path: .deps/lispm-ui
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-kernel
+          path: .deps/lispm-kernel
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-auth
+          path: .deps/lispm-auth
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-agent
+          path: .deps/lispm-agent
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-browser
+          path: .deps/lispm-browser
+          persist-credentials: false
+      - name: Install SBCL for the kernel build
+        run: brew install sbcl
+      - name: Stage LispM.app with its HOME-relative launcher
+        run: |
+          mkdir -p "$HOME/.lispm/sys" "$HOME/.lispm/user"
+          ln -s "$GITHUB_WORKSPACE" "$HOME/.lispm/sys/lispm-desktop"
+          LISPM_STEP=stage sh install.sh
+      # Follow scripts/install/runtime.sh's batch startup so the measured
+      # desktop can start from a fresh profile with packages already installed.
+      - name: Install Desktop packages
+        shell: bash
+        run: |
+          mkdir -p interaction-results
+          ui=()
+          for dir in .deps/lispm-ui/src/*/; do ui+=(-L "$dir"); done
+          "$HOME/.lispm/staging/LispM.app/Contents/MacOS/LispM" --batch \
+            -l "$GITHUB_WORKSPACE/early-init.el" --eval '(when package-enable-at-startup (package-activate-all))' \
+            -L .deps/lispm-ui "${ui[@]}" -L .deps/lispm-kernel/lisp -L .deps/lispm-auth \
+            -L .deps/lispm-agent/lisp -L .deps/lispm-browser/lisp \
+            -L "$GITHUB_WORKSPACE/builtin/finder" -L "$GITHUB_WORKSPACE/lisp" \
+            -l lispm-desktop-deps -f lispm-desktop-deps-batch-progress \
+            --eval '(setq user-init-file (expand-file-name "init.el" user-emacs-directory)
+                          lispm-desktop-auth-apps nil lispm-desktop-kernel nil)' \
+            -l "$GITHUB_WORKSPACE/init.el" -f lispm-desktop-store-install-defaults-batch \
+            2>&1 | tee interaction-results/packages.log
+      - name: Check interactions with the live kernel
+        env:
+          INTERACTION_JIT: ${{ inputs.jit }}
+          INTERACTION_CONTROL_STRIP: ${{ inputs.control_strip }}
+        run: >-
+          make test-interaction
+          LISPM_APP="$HOME/.lispm/staging/LispM.app"
+          INTERACTION_ELPA="$HOME/.lispm/user/elpa"
+          LISPM_UI=.deps/lispm-ui LISPM_KERNEL=.deps/lispm-kernel/lisp
+          LISPM_AGENT=.deps/lispm-agent/lisp LISPM_BROWSER=.deps/lispm-browser/lisp
+          LISPM_AUTH=.deps/lispm-auth INTERACTION_OUTPUT=interaction-results
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: interaction-results
+          path: interaction-results/
+          retention-days: 7

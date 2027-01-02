@@ -39,6 +39,7 @@ curl -fsSL https://lispm.ai/install.sh | LISPM_EMACS=32 sh
 * Reference & AI docs
 
 - [[file:docs/visual-checks.md][Pre-release visual checks]] run with =make test-visual= in a disposable graphical Emacs.
+- [[file:docs/interaction-checks.md][Interaction performance checks]] run with =make test-interaction= inside LispM.app on macOS.
 - Full installation details (Linux/FreeBSD/own Emacs), keybindings, settings, Focus Mode, X11, app authoring, and test commands: [[file:llms.txt][llms.txt]]
 - Umbrella repo & release manifest: [[https://github.com/LispMachineLab/lispm][LispMachineLab/lispm]]
 

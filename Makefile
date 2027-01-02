@@ -27,10 +27,12 @@ FINDER_ELCS = $(FINDER_SOURCES:.el=.elc)
 # Package workflow tests must never discover the user's installed packages.
 TEST_PROFILE = --eval '(setq user-emacs-directory (file-name-as-directory (make-temp-file "lispm-desktop-test-profile-" t)) package-user-dir (expand-file-name "elpa" user-emacs-directory) package-directory-list nil package-alist nil)'
 VISUAL_OUTPUT ?= .cache/visual
+LISPM_APP ?= /Applications/LispM.app
+INTERACTION_OUTPUT ?= .cache/interaction
 BENCH_REPEATS ?= 4
 BENCH_OUTPUT ?= docs/frp-csp-benchmark.json
 
-.PHONY: test test-visual compile i18n native native-test pin bench
+.PHONY: test test-visual test-interaction compile i18n native native-test pin bench
 
 # Tests stub a few primitives; the code they test runs uncompiled, so the
 # native compiler need not build trampolines for them, which takes seconds.
@@ -53,7 +55,8 @@ test:
 	  -l test/lispm-desktop-bundles-test.el \
 	  -l test/lispm-desktop-split-compat-test.el \
 	  -l test/lispm-desktop-welcome-test.el \
-	  -L test/visual -l test/lispm-desktop-automation-input-test.el \
+	  -L test/visual -L test/interaction -l test/lispm-desktop-automation-input-test.el \
+	  -l test/lispm-desktop-interaction-test.el \
 	  -l test/lispm-desktop-visual-pixels-test.el \
 	  -l test/lispm-desktop-visual-test.el \
 	  -l test/lispm-desktop-visual-controls-test.el \
@@ -78,6 +81,16 @@ test-visual:
 	python3 scripts/test-visual.py --emacs "$(EMACS)" --ui "$(LISPM_UI)" \
 	  --kernel "$(LISPM_KERNEL)" --output "$(VISUAL_OUTPUT)" \
 	  $(if $(VISUAL_BASELINE),--baseline "$(VISUAL_BASELINE)")
+
+# Use the kernel built from the same checkout as the Emacs client.
+test-interaction:
+	$(if $(LISPM_KERNEL_PROGRAM),,$(MAKE) -C "$(LISPM_KERNEL)/.." all)
+	python3 -B scripts/test-interaction.py --app "$(LISPM_APP)" --ui "$(LISPM_UI)" \
+	  --agent "$(LISPM_AGENT)" --browser "$(LISPM_BROWSER)" --auth "$(LISPM_AUTH)" \
+	  --kernel "$(LISPM_KERNEL)" --output "$(INTERACTION_OUTPUT)" \
+	  $(if $(filter 1 true,$(INTERACTION_JIT)),--jit) $(if $(filter 1 true,$(INTERACTION_CONTROL_STRIP)),--control-strip) \
+	  $(if $(INTERACTION_ELPA),--elpa "$(INTERACTION_ELPA)") \
+	  --program "$(or $(LISPM_KERNEL_PROGRAM),$(LISPM_KERNEL)/../build/lispm-kernel)"
 
 # The messages each catalog of i18n/ lacks, and those it holds that the code
 # no longer gives; the tests fail on either.
