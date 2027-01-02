@@ -1,0 +1,92 @@
+name: Verify approved visual baselines
+description: Compare a separate renderer's PNG artifact against the PR base.
+inputs:
+  artifact:
+    description: Name of the successful visual run artifact
+    required: true
+  seed-base:
+    description: Exact last main commit before the baseline was installed
+    required: true
+  seed-tree:
+    description: Git tree ID of the original PNGs captured from that version
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Read approved images at the PR base
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ github.event.pull_request.base.sha }}
+        path: approved
+        sparse-checkout: test/visual/baselines
+        persist-credentials: false
+    - name: Read proposed images without running PR code
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ github.sha }}
+        path: proposed
+        sparse-checkout: test/visual/baselines
+        persist-credentials: false
+    - uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.artifact }}
+        path: rendered
+    - name: Compare all checkpoints and preserve differences
+      id: compare
+      shell: bash
+      env:
+        SEED_BASE: ${{ inputs.seed-base }}
+        SEED_TREE: ${{ inputs.seed-tree }}
+      run: |
+        set -euo pipefail
+        sudo apt-get install -y --no-install-recommends python3-pil
+        frames=test/visual/baselines
+        base=approved/$frames
+        candidate=()
+        proposed=$(git -C proposed rev-parse --verify "HEAD:$frames")
+        if [[ $(git -C approved rev-parse HEAD) == "$SEED_BASE" ]]; then
+          # No references exist in the original parent. Only accept the
+          # independently recovered CI images for that exact parent.
+          [[ "$proposed" == "$SEED_TREE" ]] || { echo "Unexpected initial reference tree"; exit 1; }
+          base=proposed/$frames
+        elif [[ $(git -C approved rev-parse --verify "HEAD:$frames") != "$proposed" ]]; then
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          candidate=(--candidate "proposed/$frames")
+        fi
+        /usr/bin/python3 -I "$GITHUB_ACTION_PATH/verify.py" \
+          --baseline "$base" --actual rendered --output visual-diff "${candidate[@]}"
+    - name: Publish the comparison for review
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: visual-diff
+        path: visual-diff/
+        retention-days: 14
+        if-no-files-found: warn
+    - name: Require independent approval for replacement PNGs
+      if: steps.compare.outputs.changed == 'true'
+      uses: actions/github-script@v9
+      with:
+        script: |
+          const pr = context.payload.pull_request
+          const reviews = await github.paginate(github.rest.pulls.listReviews, {
+            ...context.repo, pull_number: pr.number, per_page: 100
+          })
+          const latest = new Map()
+          for (const review of reviews) {
+            if (review.user?.type !== 'User' || review.user.id === pr.user.id) continue
+            if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state))
+              latest.set(review.user.id, review)
+          }
+          for (const review of latest.values()) {
+            if (review.state !== 'APPROVED' || review.commit_id !== pr.head.sha) continue
+            const {data} = await github.rest.repos.getCollaboratorPermissionLevel({
+              ...context.repo, username: review.user.login
+            })
+            if (['admin', 'write', 'maintain'].includes(data.permission)) {
+              core.info('Approved on the current commit by ' + review.user.login)
+              return
+            }
+          }
+          core.setFailed('Review visual-diff, obtain an independent maintainer approval on ' +
+            pr.head.sha + ' and re-run the failed job.')

@@ -28,7 +28,7 @@ changed pixels locally. No screen recording, OCR, model or OS mouse is used.
 | `make test-visual VISUAL_PROFILE=all VISUAL_RESOLUTION=native` | Full detail for release review |
 
 The [workflow](../.github/workflows/visual.yml) runs the default profile
-on pull requests touching the visual surfaces or harness. Run **Visual checks**
+on every pull request. Run **Visual checks**
 manually for the release matrix. The job uses Xvfb, runs one Make target and
 keeps the output for seven days. New scenario files require no YAML edits.
 
@@ -40,7 +40,42 @@ catalogs for its language before taking screenshots.
 every profile even if an earlier one fails. The table samples combinations.
 It does not cover every permutation of fonts, platforms, languages and sizes.
 
-### Screenshot resolution
+## Independent PR baseline
+
+After **Desktop on Xvfb**, the **Visual baseline** job runs on a fresh
+runner. It loads the comparator and [reference images](../test/visual/baselines)
+from the PR base. It checks the report against the `visual-results` artifact
+and compares every decoded RGBA pixel, ignoring PNG metadata. A missing,
+extra, resized or changed checkpoint fails the comparison. The 34 initial
+images come from [the Xvfb run for #326](https://github.com/LispMachineLab/lispm-desktop/actions/runs/53300002214/job/165063481293).
+Only the exact pre-installation commit and its recorded PNG tree can
+initialize the baseline. Other release profiles remain separate from this
+Linux default-profile comparison.
+
+To reproduce the comparison, unpack `visual-results` into a directory
+containing one `run-*` folder and choose a fresh output directory. Use
+Python 3.10+ with Pillow and the approved checkout.
+
+```sh
+python3 -I test/test_visual_baseline.py
+python3 -I .github/actions/visual-baseline/verify.py \
+  --baseline test/visual/baselines --actual visual-results --output diff
+```
+
+For an intentional UI change, review `visual-diff/summary.json` and the
+before and after images. White pixels in the difference mask mark changes
+between same-size frames. Commit only the reviewed PNG changes under
+`test/visual/baselines/`. CI never writes references. It still reports the
+differences from the base and requires every proposed image to match the
+captured frame exactly. An independent human reviewer with write access
+must approve the final PR commit. Re-run the failed job after approval.
+
+Keep **Visual baseline** and code owner review required on `main`.
+Code owners review changes to the images, workflow, comparator and ownership
+rules. Agent pins this shared action to a specific Desktop commit and
+maintains its own reference images.
+
+## Screenshot resolution
 
 `VISUAL_RESOLUTION` sets a **maximum PNG size** in physical pixels. It
 preserves the aspect ratio, never enlarges the frame and does not change
