@@ -98,33 +98,38 @@
             (should (member (buffer-string) '("0" "1")))))
       (delete-directory dir t))))
 
-(defun lispm-desktop-visual-scene-check (screen target &optional previous)
-  "Capture SCREEN's actual drawing and check TARGET and PREVIOUS structurally."
+(defun lispm-desktop-visual-scene-drawing (screen)
+  "Copy SCREEN's displayed drawing and hit regions without processing events."
   (with-current-buffer (window-buffer (frame-selected-window screen))
-    (let* ((source (plist-get (cdr lispm-desktop--image) :data))
-           (scene (lispm-desktop-scene-surface source lispm-desktop--hits)))
-      (lispm-desktop-visual-scene--labels scene)
-      (lispm-desktop-visual-scene-ring scene target)
-      (if previous
-          (progn
-            (should (equal (butlast previous) (butlast scene)))
-            (should-error (lispm-desktop-visual-scene-ring previous target)
-                          :type 'lispm-desktop-visual-error))
-        (should-error (lispm-desktop-visual-scene-ring (butlast scene) target)
-                      :type 'lispm-desktop-visual-error)
-        ;; A diagonal with the same bounding box is not a ring.
-        (let* ((d (cadr (car (last scene))))
-               (points (mapcar (lambda (p) (mapcar #'string-to-number (split-string p)))
-                               (split-string d "[ML]" t)))
-               (xs (mapcar #'car points)) (ys (mapcar #'cadr points))
-               (line (format "M%s %s L%s %s" (apply #'min xs) (apply #'min ys)
-                             (apply #'max xs) (apply #'max ys))))
-          (should-error
-           (lispm-desktop-visual-scene-ring
-            (append (butlast scene) (list (list 'path line "none" "#DD0000" 3))) target)
-           :type 'lispm-desktop-visual-error))
-        (lispm-desktop-visual-scene--replay scene source))
-      scene)))
+    (let ((svg (plist-get (cdr lispm-desktop--image) :data)))
+      (should (stringp svg))
+      (list (substring-no-properties svg) (copy-tree lispm-desktop--hits)))))
+
+(defun lispm-desktop-visual-scene-check (drawing target &optional previous)
+  "Check TARGET and PREVIOUS against the captured DRAWING, after teardown."
+  (let ((scene (apply #'lispm-desktop-scene-surface drawing)))
+    (lispm-desktop-visual-scene--labels scene)
+    (lispm-desktop-visual-scene-ring scene target)
+    (if previous
+        (progn
+          (should (equal (butlast previous) (butlast scene)))
+          (should-error (lispm-desktop-visual-scene-ring previous target)
+                        :type 'lispm-desktop-visual-error))
+      (should-error (lispm-desktop-visual-scene-ring (butlast scene) target)
+                    :type 'lispm-desktop-visual-error)
+      ;; A diagonal with the same bounding box is not a ring.
+      (let* ((d (cadr (car (last scene))))
+             (points (mapcar (lambda (p) (mapcar #'string-to-number (split-string p)))
+                             (split-string d "[ML]" t)))
+             (xs (mapcar #'car points)) (ys (mapcar #'cadr points))
+             (line (format "M%s %s L%s %s" (apply #'min xs) (apply #'min ys)
+                           (apply #'max xs) (apply #'max ys))))
+        (should-error
+         (lispm-desktop-visual-scene-ring
+          (append (butlast scene) (list (list 'path line "none" "#DD0000" 3))) target)
+         :type 'lispm-desktop-visual-error))
+      (lispm-desktop-visual-scene--replay scene (car drawing)))
+    scene))
 
 (provide 'lispm-desktop-visual-scene)
 ;;; lispm-desktop-visual-scene.el ends here

@@ -244,6 +244,8 @@
   (let* ((idle (lispm-desktop-visual-capture "idle" :window screen))
          (home (with-selected-frame screen (lispm-desktop-visual--icon 'home)))
          (editor (with-selected-frame screen (lispm-desktop-visual--icon 'editor)))
+         (capture-scenes (eq lispm-desktop-look 'platinum))
+         home-drawing editor-drawing
          ;; Advance past the menus before their scheduled actions run.
          (lispm-desktop-guide-show-delay 60))
     (dotimes (_ 2) (lispm-desktop-automation-key "n"))
@@ -256,9 +258,8 @@
     (should (eq guide (selected-frame)))
     (should (frame-visible-p guide))
     (let* ((finder (lispm-desktop-finder-frame))
-           (marked (lispm-desktop-visual-capture "home-ring" :window screen))
-           (scene (when (eq lispm-desktop-look 'platinum)
-                    (lispm-desktop-visual-scene-check screen "home"))))
+           (marked (lispm-desktop-visual-capture "home-ring" :window screen)))
+      (when capture-scenes (setq home-drawing (lispm-desktop-visual-scene-drawing screen)))
       (should (frame-visible-p finder))
       (let ((order (lispm-desktop-apps-windows-in-order screen)))
         (should (memq finder (cdr (memq guide order)))))
@@ -275,7 +276,7 @@
       (should-not lispm-desktop-guide--undo)
       (should (eq guide (selected-frame)))
       (let ((moved (lispm-desktop-visual-capture "editor-ring" :window screen)))
-        (when scene (lispm-desktop-visual-scene-check screen "editor" scene))
+        (when capture-scenes (setq editor-drawing (lispm-desktop-visual-scene-drawing screen)))
         (lispm-desktop-visual--require-ring idle moved editor)
         ;; The two icons can be vertically adjacent.  Check the band through
         ;; Home's centre, including both sides of its old ring.
@@ -289,7 +290,16 @@
     (lispm-desktop-automation-key "q")
     (should-not lispm-desktop-guide--timer)
     (should-not (lispm-desktop-guide-open-p))
-    (lispm-desktop-visual-compare idle (lispm-desktop-visual-capture "restored" :window screen))))
+    ;; Closing a child frame can leave stale X11 glyph matrices.
+    ;; Redisplay once before the strict restoration check.
+    (force-window-update (frame-selected-window screen))
+    (redisplay t)
+    (lispm-desktop-visual-compare idle (lispm-desktop-visual-capture "restored" :window screen))
+    ;; Launch the font and raster subprocesses only after all timed actions
+    ;; and live captures. The two drawings no longer refer to any buffers.
+    (when capture-scenes
+      (lispm-desktop-visual-scene-check
+       editor-drawing "editor" (lispm-desktop-visual-scene-check home-drawing "home")))))
 
 (ert-deftest lispm-desktop-visual-guide-demo ()
   "Test the real timer, Finder window, guide focus and desktop marks."
