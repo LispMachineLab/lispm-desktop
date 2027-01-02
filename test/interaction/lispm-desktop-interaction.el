@@ -101,13 +101,26 @@ Fail with DESCRIPTION if SECONDS elapse without a response."
   "Time ACTION at INDEX in NAME through the first redisplay satisfying READY."
   (when (funcall ready index)
     (signal 'lispm-desktop-interaction-error (list name index "Already at target")))
-  (let ((start (current-time)))
+  (let ((gc-before gc-elapsed)
+        (start (current-time))
+        dispatched yielded)
     (funcall action index)
+    (setq dispatched (current-time))
     ;; A synchronous key macro can finish without yielding to kernel filters
     ;; or to callbacks queued by the command.  Count that work on this turn.
     (lispm-desktop-interaction--turn)
+    (setq yielded (current-time))
     (lispm-desktop-interaction-wait (list name index) (lambda () (funcall ready index)) 2)
-    (lispm-desktop-interaction--elapsed start)))
+    (let ((ms (lispm-desktop-interaction--elapsed start)))
+      ;; Log the split after the same wall-clock measurement used for gating.
+      (when (>= ms 30)
+        (let ((action-ms (* 1000.0 (float-time (time-subtract dispatched start))))
+              (turn-ms (* 1000.0 (float-time (time-subtract yielded dispatched)))))
+          (princ (format "[input %.1f, turn %.1f, ready %.1f, GC %.1f] "
+                         action-ms turn-ms (- ms action-ms turn-ms)
+                         (* 1000.0 (- gc-elapsed gc-before)))
+                 #'external-debugging-output)))
+      ms)))
 
 (defun lispm-desktop-interaction--summary (samples p95-ms max-ms)
   "Summarize SAMPLES in order against inclusive P95-MS and MAX-MS limits."

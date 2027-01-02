@@ -39,6 +39,7 @@ def profile(args, home, run):
     env = dict(HOME=str(home), PATH=os.environ["PATH"], SHELL="/bin/sh",
                LISPM_HOME=str(user.parent), LISPM_STATE_DIR=str(user),
                LISPM_CHECK_DESKTOP=str(ROOT), LISPM_CHECK_RUN=str(run),
+               LISPM_CHECK_FOREGROUND="1" if os.getenv("INTERACTION_FOREGROUND") == "1" else "0",
                LISPM_CHECK_PATH=os.pathsep.join(str(p.resolve()) for p in paths),
                LISPM_KERNEL_PROGRAM=str(args.program.resolve()),
                CODEX_HOME=str(home / ".codex"))
@@ -82,7 +83,8 @@ def launch(app, home, run, user, settings):
     if not probe.stdout or Path(probe.stdout).resolve() != user.resolve():
         raise ValueError("LispM.app must use the default ~/.lispm/user profile")
     settings["LISPM_CHECK_APP"] = str(app)
-    command = ["/usr/bin/open", "-gnW", "-a", str(app),
+    flags = "-nW" if settings["LISPM_CHECK_FOREGROUND"] == "1" else "-gnW"
+    command = ["/usr/bin/open", flags, "-a", str(app),
                "--stderr", str(run / "app.log")]
     for key, value in settings.items():
         command.extend(["--env", f"{key}={value}"])

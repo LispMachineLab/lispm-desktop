@@ -20,19 +20,6 @@
 (require 'cl-lib)
 (require 'lispm-desktop-early)
 
-(ert-deftest lispm-desktop-early-gc-keeps-the-idle-allocation-floor ()
-  "Give NS more room during input and collect earlier during idle time."
-  (let ((gc-cons-threshold gc-cons-threshold))
-    (cl-letf (((symbol-function 'run-with-idle-timer) #'list))
-      (dolist (display '(nil x w32 ns))
-        (pcase-let ((`(,delay ,repeat ,callback ,factor)
-                     (lispm-desktop-early--configure-gc display)))
-          (should (= gc-cons-threshold (* (if (eq display 'ns) 128 64) 1024 1024)))
-          (should (= delay (if (eq display 'ns) 2 5)))
-          (should repeat)
-          (should (eq callback #'garbage-collect-maybe))
-          (should (= (/ gc-cons-threshold factor) (* 16 1024 1024))))))))
-
 (ert-deftest lispm-desktop-early-isolates-clean-git-checkout ()
   "A clean git checkout redirects `user-emacs-directory' to a dev profile."
   (let* ((root (make-temp-file "lispm-early-test-" t))

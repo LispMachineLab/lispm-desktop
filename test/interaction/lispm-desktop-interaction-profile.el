@@ -41,8 +41,10 @@
 (set-default 'server-socket-dir (expand-file-name "server" user-emacs-directory))
 
 ;; NS explicitly activates the application on a focus request, even if
-;; opened with -g. Keep selection inside this instance.
-(when (eq initial-window-system 'ns)
+;; opened with -g. Keep selection inside this instance on a shared
+;; desktop. A dedicated session exercises the normal focus path.
+(when (and (eq initial-window-system 'ns)
+           (not (equal (getenv "LISPM_CHECK_FOREGROUND") "1")))
   (advice-add 'select-frame-set-input-focus :override #'select-frame)
   (add-to-list 'initial-frame-alist '(z-group . below))
   (dolist (param '((no-accept-focus . t) (no-focus-on-map . t)))
@@ -52,9 +54,10 @@
 (defun lispm-desktop-interaction-profile--run ()
   "Enter the suite after the installed window setup hooks have returned."
   (interactive)
-  (princ (format "LispM.app %s, JIT=%s, Control Strip=%s\n"
+  (princ (format "LispM.app %s, JIT=%s, Control Strip=%s, foreground=%s, focus=%s\n"
                  emacs-version (bound-and-true-p native-comp-jit-compilation)
-                 (bound-and-true-p lispm-desktop-strip-shown))
+                 (bound-and-true-p lispm-desktop-strip-shown)
+                 (getenv "LISPM_CHECK_FOREGROUND") (frame-focus-state))
          #'external-debugging-output)
   (condition-case err
       (progn

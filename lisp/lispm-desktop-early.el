@@ -28,20 +28,15 @@
 
 ;;; Code:
 
-;; Streaming output and redraws allocate heavily.  On NS a burst of
-;; buffer changes can allocate over 64 MiB in redisplay alone.  A full
-;; collection can then hold up input for 100 ms.  Allow more transient
-;; allocation on NS and collect sooner after input stops.  Keep the
-;; idle minimum at 16 MiB on both paths.
-(defun lispm-desktop-early--configure-gc (display)
-  "Set the allocation threshold and schedule idle collection for DISPLAY."
-  (let* ((ns (eq display 'ns))
-         (mib (if ns 128 64)))
-    (setq gc-cons-threshold (* mib 1024 1024))
-    (run-with-idle-timer (if ns 2 5) t #'garbage-collect-maybe (/ mib 16))))
-
-(lispm-desktop-early--configure-gc initial-window-system)
-(setq read-process-output-max (* 1024 1024))
+;; Terminal emulation (Eat) and language servers allocate heavily while
+;; streaming output; at the default 800KB threshold a full-screen agent
+;; redraw triggers a collection every fraction of a second.  Collect rarely
+;; while busy and catch up when idle instead, but only once a quarter of
+;; the threshold was allocated: a full collection of a large heap takes
+;; about 0.1 s, which a key pressed meanwhile would wait for.
+(setq gc-cons-threshold (* 64 1024 1024)
+      read-process-output-max (* 1024 1024))
+(run-with-idle-timer 5 t #'garbage-collect-maybe 4)
 
 (setq frame-title-format nil
       icon-title-format nil

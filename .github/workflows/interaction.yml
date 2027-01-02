@@ -69,6 +69,10 @@ jobs:
             -l "$GITHUB_WORKSPACE/init.el" -f lispm-desktop-store-install-defaults-batch \
             2>&1 | tee interaction-results/packages.log
       - name: Check interactions with the live kernel
+        # This runner has its own graphical session. Exercise normal AppKit
+        # activation and focus instead of keeping the editor behind other apps.
+        env:
+          INTERACTION_FOREGROUND: "1"
         run: >-
           make test-interaction
           LISPM_APP="$HOME/.lispm/staging/LispM.app"

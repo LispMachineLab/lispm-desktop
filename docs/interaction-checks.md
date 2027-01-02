@@ -10,7 +10,10 @@ make test-interaction INTERACTION_ELPA="$HOME/.lispm/user/elpa"
 
 `LISPM_APP` defaults to `/Applications/LispM.app`. The launcher must use
 `~/.lispm/user` relative to HOME. A batch probe verifies this before opening
-a new application instance in the background. The runner creates a fresh
+a new application instance in the background by default. In a dedicated
+session, `INTERACTION_FOREGROUND=1` lets LispM.app activate and request
+focus normally. The GitHub macOS runner uses this setting. Both modes use
+the same Elisp inputs, timing boundaries and limits. The runner creates a fresh
 home and copies third-party package directories from `INTERACTION_ELPA`.
 Omit it to let Desktop install missing packages at startup. The runner
 does not load your preferences, account data, documents or sessions.
@@ -98,7 +101,10 @@ budget fails the run.
 Each run writes `app.log` and `report.json` under
 `INTERACTION_OUTPUT` (default `.cache/interaction/run-*/`). Check the
 zero-based `worstIndex` and `samplesMs` alongside p50, p95, max, both limits,
-GC counts and time. Budget misses keep subsequent measurements. An input
+GC counts and time. For inputs taking at least 30 ms, the log also splits
+the elapsed time into dispatch, the first command-loop turn and the wait
+for the visible result. GC time is included in these phases. Budget misses
+keep subsequent measurements. An input
 error records its index, the completed samples and the error. A native
 crash can leave only the log and the last attempted input.
 
