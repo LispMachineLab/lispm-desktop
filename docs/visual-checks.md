@@ -40,6 +40,25 @@ catalogs for its language before taking screenshots.
 every profile even if an earlier one fails. The table samples combinations.
 It does not cover every permutation of fonts, platforms, languages and sizes.
 
+## Default coverage
+
+The default run checks 15 scenarios, with 102 screenshot checkpoints and
+106 comparisons between states. The counts below describe the English
+Platinum profile. Genera uses a Listener in place of the desktop icons.
+
+| Surface | Actions and assertions | PNGs |
+| --- | --- | ---: |
+| Desktop, welcome and Listener | Icon selection, keyboard focus, history and evaluation | 22 |
+| Finder | Navigation, hidden files, ranges, create and rename, collision handling, grid refresh and file chooser filters | 33 |
+| Applications and Control Panels | Rename and remove entries, select each panel icon, navigate General tabs, change and restore keyboard preferences, focus each theme | 26 |
+| Workspaces and previews | Restore a split, preserve the sidebar, edit and refresh Markdown and SVG previews, close the preview | 15 |
+| Console | Filter errors, warnings and notes, then restore and refresh the full list | 6 |
+
+The scenarios use temporary files, synthetic application entries and
+fixed Console events. They exercise the chooser inside the test frame.
+General changes preferences in memory. Appearance moves focus across
+theme options without applying a new system theme.
+
 ## Independent PR baseline
 
 After **Desktop on Xvfb**, the **Visual baseline** job runs on a fresh
@@ -51,6 +70,12 @@ images come from [the Xvfb run for #326](https://github.com/LispMachineLab/lispm
 Only the exact pre-installation commit and its recorded PNG tree can
 initialize the baseline. Other release profiles remain separate from this
 Linux default-profile comparison.
+
+After a successful comparison, CI checks that the verifier can fail. In
+a temporary copy it substitutes `focus.png` for `vim.png` in General while
+keeping the passing report. The verifier must exit 1 and identify a pixel
+mismatch at that checkpoint alone. An unexpected pass, invalid input or
+unrelated error fails CI. The same test applies to proposed references.
 
 To reproduce the comparison, unpack `visual-results` into a directory
 containing one `run-*` folder and choose a fresh output directory. Use
