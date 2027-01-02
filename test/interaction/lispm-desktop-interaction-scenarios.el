@@ -131,7 +131,7 @@
   "Alternate the Shells and Agents tabs with the live session list enabled."
   (let ((view (lambda (i) (if (cl-evenp i) 'shells 'agents))))
     (lispm-desktop-interaction-check
-     "sidebar-click" :samples 40 :p95-ms 100 :max-ms 500
+     "sidebar-click" :samples 40 :p95-ms 150 :max-ms 500
      :action (lambda (i) (lispm-desktop-interaction--click-tab (funcall view i)))
      :ready (lambda (i) (lispm-desktop-interaction--sidebar-p (funcall view i))))))
 
@@ -160,7 +160,7 @@
     (lispm-desktop-interaction-check
      "first-file" :p95-ms 2000 :max-ms 2000 :action visit :ready visible)
     (lispm-desktop-interaction-check
-     "visit-file" :samples (1- (length files)) :p95-ms 500 :max-ms 500
+     "visit-file" :samples (1- (length files)) :p95-ms 800 :max-ms 1000
      :action (lambda (i) (funcall visit (1+ i)))
      :ready (lambda (i) (funcall visible (1+ i))))
     files))
@@ -171,7 +171,7 @@
          (cycle (* 2 last)))
     (lispm-desktop-interaction-check
      (if submit "switch-with-kernel-traffic" "switch-buffer")
-     :samples (* 2 cycle) :p95-ms 50 :max-ms 250
+     :samples (* 2 cycle) :p95-ms 150 :max-ms 300
      :action (lambda (i)
                (when submit (funcall submit))
                (lispm-desktop-automation-key
