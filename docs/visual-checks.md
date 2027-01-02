@@ -1,8 +1,8 @@
 # Visual checks before a Desktop release
 
-Run from the Desktop checkout you plan to ship. Point `LISPM_UI` and
-`LISPM_KERNEL` at the corresponding release checkouts. The defaults look
-for siblings named `lispm-ui` and `lispm-kernel`.
+Run from the Desktop checkout you plan to ship. Point `LISPM_UI`,
+`LISPM_KERNEL` and `LISPM_AUTH` at the corresponding release checkouts.
+The defaults look for siblings named `lispm-ui`, `lispm-kernel` and `lispm-auth`.
 
 ```sh
 make test
@@ -10,7 +10,7 @@ make test-visual
 ```
 
 The second command starts a fresh graphical Emacs with a temporary home.
-It loads the Desktop surface, editor, bundled Finder, UI and local process library.
+It loads the Desktop surface, editor, bundled Finder, UI, Auth client and local process library.
 It disables the built-in agent and does not load the user's init file,
 Agent checkout, model client or package installer. Python only launches
 Emacs, bounds the run and checks the report. LispM drives its own keymaps,
@@ -42,19 +42,20 @@ It does not cover every permutation of fonts, platforms, languages and sizes.
 
 ## Default coverage
 
-The default run checks 23 scenarios, with 152 screenshot checkpoints and
-154 comparisons between states. The counts below describe the English
+The default run checks 24 scenarios, with 164 screenshot checkpoints and
+163 comparisons between states. The counts below describe the English
 Platinum profile. Genera uses a Listener in place of the desktop icons.
 
 | Surface | Actions and assertions | PNGs |
 | --- | --- | ---: |
 | Desktop, welcome and Listener | Icon selection, keyboard focus, history and evaluation | 22 |
 | Finder | Navigation, hidden files, ranges, create and rename, collision handling, grid refresh and file chooser filters | 33 |
-| Applications and Control Panels | Rename and remove entries, select each panel icon, navigate General tabs, change and restore keyboard preferences, focus each theme | 26 |
+| Applications and Control Panels | Rename and remove entries, select each panel including Security, navigate General tabs, change and restore keyboard preferences, focus each theme | 27 |
 | Workspaces and previews | Restore a split, preserve the sidebar, edit and refresh Markdown and SVG previews, close the preview | 15 |
 | Console | Filter errors, warnings and notes, then restore and refresh the full list | 6 |
 | Guide | Walk all 11 topics, check readable text, key captions, button alignment, keyboard focus, back and finish | 14 |
-| Early installer | Advance through the five stages, update a small pane while another has focus, dismiss a failure and retry a locked install | 16 |
+| Automatic demonstrations | Check red marks on Home and Editor, Finder contents and stacking, keyboard focus, window roll and cleanup | 6 |
+| Early installer | Replay the five startup stages in order, update a background pane, dismiss a failure and retry a locked install in both sizes | 21 |
 | Setup Assistant | Choose a language, keyboard and appearance, go back and check progress through completion | 14 |
 | Password setup | Check masking and mismatch feedback, then hit both buttons in a small pane | 6 |
 
@@ -62,8 +63,18 @@ The scenarios use temporary files, synthetic application entries and
 fixed Console events. They exercise the chooser inside the test frame.
 General changes preferences in memory. Appearance moves focus across
 theme options without applying a new system theme.
-First-run cases feed synthetic progress and input to the actual displays.
-They never download packages, set a password or persist onboarding choices.
+The first-run checks use the launcher's dependency sequence with package
+operations stubbed. They verify that omitting the Auth completion fails.
+The assistant starts in Chinese or English and switches to the profile
+language. Its progress summary must include all three choices. The Auth
+client handles synthetic keys, including a mismatched confirmation that
+clears both fields. No packages are downloaded, passwords set or choices saved.
+
+The Guide's graphical check waits for real demonstration timers and
+requires new red pixels on all four sides of the target. An unmarked
+desktop must fail the same assertion. Genera checks manual opening because
+it has no Home icon. The batch suite checks all nine demonstration actions
+and their cleanup, using substitutes for external applications.
 
 ## Independent PR baseline
 

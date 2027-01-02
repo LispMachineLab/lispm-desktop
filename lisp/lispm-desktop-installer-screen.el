@@ -30,7 +30,7 @@
 (defvar lispm-desktop-installer-screen--last nil)
 (defconst lispm-desktop-installer-screen--buffer " *LispM installation*")
 (defvar lispm-desktop-installer-screen--large-logo nil)
-(defconst lispm-desktop-installer-screen--stages '(lispm-ui lispm-browser lispm lispm-auth desktop))
+(defconst lispm-desktop-installer-screen--stages '(lispm-ui lispm-browser lispm-auth lispm desktop))
 (defvar lispm-desktop-installer-screen--finished nil)
 (defvar lispm-desktop-installer-screen--status "Preparing installation...")
 (defvar lispm-desktop-installer-screen--message nil)
@@ -290,23 +290,32 @@
         (lispm-desktop-installer-screen--tr "Press C-r to reset a forgotten password and start LispM.")
         (lispm-desktop-installer-screen--tr "Press q to quit.")))
 
-(defun lispm-desktop-installer-screen--insert-notice (lines margin width heading-face)
-  "Insert wrapped notice LINES indented by MARGIN within WIDTH columns."
-  (insert "\n")
-  (dolist (line lines)
-    (let ((start (point)))
-      (insert margin "  "
-              (mapconcat #'identity
-                         (split-string (with-temp-buffer
-                                         (insert line)
-                                         (let ((fill-column (max 16 (- width 6))))
-                                           (fill-region (point-min) (point-max)))
-                                         (buffer-string))
-                                       "\n")
-                         (concat "\n" margin "  "))
-              "\n\n")
-      (when (= start 2)
-        (add-face-text-property start (point) heading-face)))))
+(defun lispm-desktop-installer-screen--insert-notice (lines margin width height heading-face)
+  "Fit notice LINES with MARGIN in WIDTH columns and HEIGHT rows.
+Use HEADING-FACE for the first paragraph.  On short screens give the
+recovery actions priority over extra spacing and explanatory text."
+  (let* ((indent (concat margin "  "))
+         (paragraphs
+          (mapcar (lambda (line)
+                    (with-temp-buffer
+                      (insert line)
+                      (let ((fill-column (max 16 (- width 6))))
+                        (fill-region (point-min) (point-max)))
+                      (concat indent (string-replace "\n" (concat "\n" indent) (buffer-string)))))
+                  lines))
+         (rows (cl-loop for text in paragraphs sum (1+ (cl-count ?\n text))))
+         (compact (>= (+ rows (length paragraphs)) height))
+         (body (cdr paragraphs)))
+    (cond
+     ((not compact) (insert "\n"))
+     ;; The lock summary repeats the three actions that follow it.
+     (lispm-desktop-installer-screen--locked (setq body (cdr body)))
+     ;; A long stage name can still push the dismissal key off screen.
+     ((> rows height) (setq body (append (last body) (butlast body)))))
+    (insert (propertize (car paragraphs) 'face heading-face))
+    (dolist (paragraph body)
+      (insert (if compact "\n" "\n\n") paragraph))
+    (insert (if compact "\n" "\n\n"))))
 
 (defun lispm-desktop-installer-screen-fail (stage)
   "Display a persistent, sanitized failure page for STAGE."
@@ -569,12 +578,12 @@
            (lispm-desktop-installer-screen--locked
             (lispm-desktop-installer-screen--insert-notice
              (lispm-desktop-installer-screen--locked-lines)
-             margin width '(:foreground "#f0c674" :weight bold)))
+             margin width (window-body-height window) '(:foreground "#f0c674" :weight bold)))
            (lispm-desktop-installer-screen--failure
             (lispm-desktop-installer-screen--insert-notice
              (lispm-desktop-installer-screen--failure-lines
               lispm-desktop-installer-screen--stage)
-             margin width '(:foreground "#ff7474" :weight bold)))
+             margin width (window-body-height window) '(:foreground "#ff7474" :weight bold)))
            ((lispm-desktop-installer-screen--svg-available-p)
             (condition-case nil
                 (insert (propertize " " 'display

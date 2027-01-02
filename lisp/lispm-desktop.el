@@ -97,31 +97,12 @@
 (require 'lispm-desktop-deps)
 (unwind-protect
     (progn
-      ;; LispM UI (including Kit and Prebuilt), which draws the forms and asks
-      ;; what LispM and its applications ask; LispM's agent requires it too.
-      (lispm-desktop-deps-ensure 'lispm-ui)
-      ;; Built-in Finder lives under builtin/finder in the unified monorepo.
-      (lispm-desktop-deps-ensure 'lispm-finder)
-      ;; The browser is lispm-browser, which the desktop's browser files require.
-      (lispm-desktop-deps-ensure 'lispm-browser)
-      ;; Auth is installed before LispM Agent, which actively depends on it,
-      ;; but cannot prevent Desktop from loading.
-      (condition-case err
-          (progn
-            (lispm-desktop-deps-ensure-auth)
-            (when (fboundp 'lispm-desktop-installer-screen-complete)
-              (lispm-desktop-installer-screen-complete 'lispm-auth)))
-        (error (display-warning 'lispm-desktop
-                                (format "LispM Auth could not be installed: %s. Password protection is unavailable."
-                                        (error-message-string err)) :warning)))
-      ;; The editor's agents are lispm-agent's, which lispm-desktop-ai.el requires.
-      (lispm-desktop-deps-ensure 'lispm)
+      (lispm-desktop-deps-ensure-startup)
       ;; Runtime primitives (lispm-exec, lispm-local-http, lispm-websocket)
       ;; and the kernel client live in lispm-kernel/lisp.  Promote its directory
       ;; to the front of `load-path' when it supplies `lispm-exec' so Kernel's
       ;; runtime implementations take precedence over older Agent copies even if
       ;; Kernel was already activated earlier.
-      (lispm-desktop-deps-ensure 'lispm-kernel)
       (when-let* ((kernel-main (locate-library "lispm-kernel"))
                   (kernel-dir (directory-file-name (file-name-directory kernel-main)))
                   ((file-readable-p (expand-file-name "lispm-exec.el" kernel-dir))))

@@ -46,6 +46,21 @@ not a first start."
     (should (eq lispm-desktop-editing-style 'vim))
     (should (eq lispm-desktop-theme 'platinum))))
 
+(ert-deftest lispm-desktop-test-first-start-question-order ()
+  "A clean start must pass all three questions to the setup page in order."
+  (let ((lispm-desktop-language nil)
+        (lispm-desktop-editing-style nil)
+        (lispm-desktop-theme nil)
+        (noninteractive nil)
+        asked)
+    (cl-letf (((symbol-function 'lispm-desktop-assistant-ask)
+               (lambda (questions) (setq asked (mapcar #'car questions)) nil))
+              ((symbol-function 'customize-save-variable)
+               (lambda (&rest _) (ert-fail "Saved deferred choices"))))
+      (should (lispm-desktop--first-start))
+      (should (equal asked '(lispm-desktop-language lispm-desktop-editing-style
+                                                    lispm-desktop-theme))))))
+
 (ert-deftest lispm-desktop-test-first-start-saves-answers ()
   "The first start asks only what is not chosen yet and saves the answers;
 questions put off take the first choices, saved nowhere."

@@ -54,6 +54,7 @@ def main():
     parser.add_argument("--emacs", default="emacs")
     parser.add_argument("--ui", type=Path, default=Path("../lispm-ui"))
     parser.add_argument("--kernel", type=Path, default=Path("../lispm-kernel/lisp"))
+    parser.add_argument("--auth", type=Path, default=Path("../lispm-auth"))
     parser.add_argument("--output", type=Path, default=Path(".cache/visual"))
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--resolution", default=os.getenv("VISUAL_RESOLUTION", "640x480"))
@@ -99,7 +100,7 @@ def run_profile(args, name, run, baseline):
     """Run one configuration in a private Emacs, even in a matrix run."""
     root = Path(__file__).resolve().parents[1]
     visual = root / "test/visual"
-    sources = [visual, root / "lisp", root / "builtin/finder", args.kernel, args.ui]
+    sources = [visual, root / "lisp", root / "builtin/finder", args.kernel, args.ui, args.auth]
     sources.extend(sorted(p for p in (args.ui / "src").glob("*") if p.is_dir()))
     look, language, cols, rows = PROFILES[name]
     print(f"{name}: {look}, {language}, {cols}x{rows} cells, PNG {args.resolution}", flush=True)

@@ -50,6 +50,13 @@ jobs:
           ref: 583dcaa57515f072b11e021ad487693aa0d2a1ff
           path: .deps/lispm-kernel
           persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-auth
+          # Same Lisp client as lispm-desktop-deps-auth-version (v0.2.12).
+          ref: 5384bf1b26e389932a6b15c1d1b9a57d97307916
+          path: .deps/lispm-auth
+          persist-credentials: false
       - name: Test visual scenarios
         env:
           VISUAL_PROFILE: ${{ inputs.profile || 'default' }}
@@ -57,7 +64,7 @@ jobs:
         run: >-
           xvfb-run -a -s '-screen 0 1280x900x24' make test-visual
           LISPM_UI=.deps/lispm-ui LISPM_KERNEL=.deps/lispm-kernel/lisp
-          VISUAL_OUTPUT=visual-results
+          LISPM_AUTH=.deps/lispm-auth VISUAL_OUTPUT=visual-results
       - uses: actions/upload-artifact@v7
         if: always()
         with:
