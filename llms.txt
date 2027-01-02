@@ -615,6 +615,11 @@ Use `VISUAL_PROFILE=all` for all release profiles and `VISUAL_RESOLUTION=native`
 for original pixels. The runner discovers `test/visual/*-scenarios.el`. See
 [Visual checks](docs/visual-checks.md) for dependencies, reference PNGs and the ERT API.
 
+Run `make test-interaction` on macOS to drive the desktop inside LispM.app.
+The checks time input through redisplay, including rapid buffer switches while
+the shared kernel delivers results. See [Interaction checks](docs/interaction-checks.md)
+for setup, latency budgets, reports and the Elisp scenario API.
+
 `make test` runs the ERT tests, among them that every catalog of `i18n/` translates every message
 the code gives (`make i18n` lists what each lacks), and `make compile` checks for byte-compiler
 warnings; both need

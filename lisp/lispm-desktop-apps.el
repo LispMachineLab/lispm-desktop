@@ -248,15 +248,17 @@ first; a frame drawing a window's frame stands for the window."
 (defun lispm-desktop-apps-windows-out-in-order (screen)
   "Return the windows of SCREEN out on the computer's screen, the one in
 front first.  The window system orders the frames carrying them."
-  (lispm-desktop-apps--in-order (lispm-desktop-apps-windows screen) (frame-list-z-order)))
+  ;; Even an empty query can synchronously call the window system on NS.
+  (when-let* ((windows (lispm-desktop-apps-windows screen)))
+    (lispm-desktop-apps--in-order windows (frame-list-z-order))))
 
 (defun lispm-desktop-apps-windows-in-order (screen)
   "Return the windows floating over SCREEN, the one in front first.
 The window system orders the frames carrying them."
-  (lispm-desktop-apps--in-order
-   (seq-filter (lambda (frame) (eq (lispm-desktop-platinum-window-parent frame) screen))
-               (lispm-desktop-apps-windows screen))
-   (frame-list-z-order screen)))
+  (when-let* ((windows (seq-filter
+                        (lambda (frame) (eq (lispm-desktop-platinum-window-parent frame) screen))
+                        (lispm-desktop-apps-windows screen))))
+    (lispm-desktop-apps--in-order windows (frame-list-z-order screen))))
 
 (defun lispm-desktop-apps-focusable-p (frame)
   "Return non-nil if FRAME has visible content to receive the keyboard.

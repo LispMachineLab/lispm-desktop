@@ -362,6 +362,20 @@ as a check box does, without waiting for Apply."
             (should (equal saved '(lispm-desktop-kernel))))
         (kill-buffer)))))
 
+(ert-deftest lispm-desktop-test-kernel-read-size ()
+  "Cap the managed pipe at 64 KiB while respecting a smaller read size."
+  (let ((lispm-desktop-kernel--plan-launched-rt nil)
+        (lispm-desktop-kernel--plan-launched-want nil)
+        (lispm-desktop-kernel--plan-launched-env nil)
+        (lispm-desktop-kernel--plan-launched-fallback nil)
+        (lispm-desktop-kernel--plan-launched-at nil))
+    (dolist (size '(4096 65536 1048576))
+      (let ((read-process-output-max size) observed)
+        (lispm-desktop-kernel--around-start-runtime
+         (lambda (_) (setq observed read-process-output-max) nil) "kernel")
+        (should (= observed (min size 65536)))
+        (should (= read-process-output-max size))))))
+
 (ert-deftest lispm-desktop-test-kernel-experimental-plan-launch-and-recovery ()
   "Experimental Plan IR respects inherit/nil/t, binds launch preference,
 reconciles state from handshake, falls back on env-injection errors,

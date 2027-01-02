@@ -121,18 +121,31 @@ A space showing an icon, as an image or a stretch, stays."
       (setq end (1- end)))
     (substring label start end)))
 
+(defun lispm-desktop-sidebar--toolbar-press (event)
+  "Run the command under EVENT if released over the same button."
+  (interactive "e")
+  (pcase-let* ((start (event-start event))
+               (`(,_ ,command ,_) (lispm-desktop-platinum--press-target start)))
+    (lispm-desktop-platinum-press
+     start (lispm-desktop-platinum-same-target-p start)
+     (lambda () (with-selected-window (posn-window start) (call-interactively command))))))
+
+(defconst lispm-desktop-sidebar--toolbar-maps
+  (mapcar (lambda (row)
+            (cons row (define-keymap
+                        (format "<%s> <down-mouse-1>" row) #'lispm-desktop-sidebar--toolbar-press
+                        (format "<%s> <mouse-1>" row) #'ignore)))
+          '(tab-line header-line mode-line))
+  "Keymaps shared by all toolbar buttons on each row across redisplays.")
+
 (defun lispm-desktop-sidebar-toolbar-button (label command help row &optional state)
   "Return LABEL as a bevel button calling COMMAND, described by HELP.
-It sits on toolbar ROW, the window line holding it: `tab-line',
-`header-line' or `mode-line'.  LABEL is shown in the list's face, its
-icons keeping their own faces.  STATE is nil, `pressed' for a toggle
-that is on, or `disabled', when the button does nothing.  STATE may be
-a face instead: LABEL is then text in that face, as the browser's
-Netscape toolbars draw theirs.  The button is pressed rather than
-clicked: drawn pushed in while held, and run on release over it, see
-`lispm-desktop-platinum-press'.  Built while its line is drawn, as
-toolbars are, it shows itself pushed in from the window's
-`lispm-ui-pressed'."
+ROW is `tab-line', `header-line' or `mode-line'.  LABEL uses the list's
+face and icons keep their own faces.  STATE is nil, `pressed' for an
+active toggle, `disabled' for an inert button, or a face for plain text
+as on the browser's Netscape toolbars.  Each redraw shows the button
+pushed in while the window's `lispm-ui-pressed' names it.  Releasing
+over it runs the command, see `lispm-desktop-platinum-press'."
   (let* ((face (and (facep state) state))
          (label (if face label (lispm-desktop-sidebar--trim label)))
          ;; The command tells buttons apart: `equal' ignores text
@@ -149,21 +162,8 @@ toolbars are, it shows itself pushed in from the window's
                    (lispm-ui-bevel-button label (if pressed 'pressed state)))))
     (if (eq state 'disabled)
         button
-      (propertize button
-                  'help-echo help
-                  'lispm-desktop-platinum-target target
-                  'keymap (let ((map (make-sparse-keymap)))
-                            (keymap-set map (format "<%s> <down-mouse-1>" row)
-                                        (lambda (event)
-                                          (interactive "e")
-                                          (let ((start (event-start event)))
-                                            (lispm-desktop-platinum-press
-                                             start (lispm-desktop-platinum-same-target-p start)
-                                             (lambda ()
-                                               (with-selected-window (posn-window start)
-                                                 (call-interactively command)))))))
-                            (keymap-set map (format "<%s> <mouse-1>" row) #'ignore)
-                            map)))))
+      (propertize button 'help-echo help 'lispm-desktop-platinum-target target
+                  'keymap (alist-get row lispm-desktop-sidebar--toolbar-maps)))))
 
 (defun lispm-desktop-sidebar--toolbar-buttons (actions row)
   "Return ACTIONS as bevel buttons on ROW.
