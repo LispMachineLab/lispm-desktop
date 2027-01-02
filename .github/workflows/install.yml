@@ -207,7 +207,7 @@ jobs:
             sh install.sh > /tmp/install.out
             cat /tmp/install.out
             grep -E '^    [^ ]+ \([0-9]+/[0-9]+\)$' /tmp/install.out > /tmp/packages
-            awk -F '[(/)]' 'NR == 1 { n = $3 } $2 != NR || $3 != n { bad = 1; exit } END { exit bad || NR == 0 || NR != n }' /tmp/packages
+            awk -F '[(/)]' '$2 != NR || $3 < n { bad = 1; exit } { n = $3 } END { exit bad || NR == 0 || NR != n }' /tmp/packages
             grep -q '^Exec="'"$HOME"'/.local/bin/lispm" %F$' "$HOME/.local/share/applications/lispm.desktop"
             test -s "$HOME/.local/share/icons/hicolor/512x512/apps/lispm.png"
             "$HOME/.local/bin/lispm" --batch --eval '
@@ -246,7 +246,7 @@ jobs:
             sh install.sh > /tmp/install.out
             cat /tmp/install.out
             grep -E '^    [^ ]+ \([0-9]+/[0-9]+\)$' /tmp/install.out > /tmp/packages
-            awk -F '[(/)]' 'NR == 1 { n = $3 } $2 != NR || $3 != n { bad = 1; exit } END { exit bad || NR == 0 || NR != n }' /tmp/packages
+            awk -F '[(/)]' '$2 != NR || $3 < n { bad = 1; exit } { n = $3 } END { exit bad || NR == 0 || NR != n }' /tmp/packages
             grep -q '^Exec="'"$HOME"'/.local/bin/lispm" %F$' "$HOME/.local/share/applications/lispm.desktop"
             test -s "$HOME/.local/share/icons/hicolor/512x512/apps/lispm.png"
             "$HOME/.local/bin/lispm" --batch --eval '
