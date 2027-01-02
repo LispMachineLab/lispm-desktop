@@ -1,5 +1,5 @@
 #!/bin/sh
-# install.sh --- install LispM on macOS, GNU/Linux, or FreeBSD, or bring it up to date
+# install.sh --- install LispM on macOS, GNU/Linux, FreeBSD, or NetBSD, or bring it up to date
 #
 # Copyright (C) 2026  Ryan.K
 # SPDX-License-Identifier: AGPL-3.0-or-later
@@ -19,8 +19,8 @@ set -eu
 
 # The helper is versioned with this script, even across a checkout update.
 # Pin its Git object (git hash-object) and SHA-256 (shasum -a 256).
-RUNTIME_BLOB=f48266af95d859efeb7057962e4ec6aad94dda11
-RUNTIME_SHA256=0962955d40bd43f323c39352386632ff27eac95c105e191ede077941fd9d225c
+RUNTIME_BLOB=bf9b19a5ffa20223209b7bfb2975ed6186234365
+RUNTIME_SHA256=34a48c372ddeba13386478857fca073af0c95d8e40e43253f24c3e28cf5ccff2
 
 # The Emacs LispM.app is made of, by default: its release, its build for
 # each processor, and the version it is.
@@ -93,7 +93,8 @@ check_system() {
     Darwin) OS=macos && check_mac ;;
     Linux) OS=linux && check_linux ;;
     FreeBSD) OS=freebsd && check_freebsd ;;
-    *) fail "LispM installs on macOS, GNU/Linux, and FreeBSD, not on $(uname -s)" ;;
+    NetBSD) OS=netbsd && check_netbsd ;;
+    *) fail "LispM installs on macOS, GNU/Linux, FreeBSD, and NetBSD, not on $(uname -s)" ;;
   esac
 }
 
@@ -184,6 +185,43 @@ check_freebsd() {
   fi
 }
 
+check_netbsd() {
+  ARCH=$(uname -m)
+  case $ARCH in
+    amd64 | x86_64) ARCH=amd64 ;;
+    arm64 | aarch64) ARCH=arm64 ;;
+    evbarm)
+      case $(uname -p 2>/dev/null || true) in
+        aarch64 | aarch64eb) ARCH=arm64 ;;
+        *) fail "LispM runs on amd64 and arm64 processors on NetBSD, not on $ARCH" ;;
+      esac ;;
+    *) fail "LispM runs on amd64 and arm64 processors on NetBSD, not on $ARCH" ;;
+  esac
+  case ${LISPM_EMACS:-} in
+    '' | 30 | 31 | 32) ;;
+    *) fail "on NetBSD LISPM_EMACS is 30, 31, or 32, not $LISPM_EMACS" ;;
+  esac
+  if [ -n "${LISPM_EMACS_BIN:-}" ]; then
+    NETBSD_EMACS=$LISPM_EMACS_BIN
+  else
+    NETBSD_EMACS=$(command -v emacs 2>/dev/null || printf '%s\n' /usr/pkg/bin/emacs)
+  fi
+  SUDO=
+  if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! freebsd_emacs_ok "$NETBSD_EMACS"; then
+    command -v pkgin >/dev/null 2>&1 ||
+      fail "installing packages on NetBSD takes pkgin, which is not installed"
+    if [ "$(id -u)" = 0 ]; then
+      SUDO=
+    elif command -v sudo >/dev/null 2>&1; then
+      SUDO=sudo
+    elif command -v doas >/dev/null 2>&1; then
+      SUDO=doas
+    else
+      fail "installing packages with pkgin takes root, sudo, or doas; install emacs (30.1+), git, and curl first, or run as root"
+    fi
+  fi
+}
+
 # Print the system as LispM's Emacs builds name it, as debian13 or
 # ubuntu24.04: one made from Ubuntu, as Linux Mint, by the Ubuntu it is
 # made from, and one made from Debian by its Debian.
@@ -262,6 +300,7 @@ settle_places() {
   case $OS in
     linux) EMACS_PROGRAM=$LINUX_EMACS ;;
     freebsd) EMACS_PROGRAM=$FREEBSD_EMACS ;;
+    netbsd) EMACS_PROGRAM=$NETBSD_EMACS ;;
     *) EMACS_PROGRAM=$APP/Contents/MacOS/Emacs ;;
   esac
   # The launcher finds the user profile through the home directory of whoever
@@ -274,7 +313,7 @@ settle_places() {
 }
 
 lispm_running() {
-  if [ "$OS" = linux ] || [ "$OS" = freebsd ]; then
+  if [ "$OS" = linux ] || [ "$OS" = freebsd ] || [ "$OS" = netbsd ]; then
     pgrep -f -- "--init-directory=$USER_DIR" >/dev/null 2>&1 ||
       pgrep -f -- "--init-directory=$DESKTOP" >/dev/null 2>&1 ||
       pgrep -f -- "--init-directory=$LISPM_HOME/lispm-desktop" >/dev/null 2>&1
@@ -786,14 +825,19 @@ file_size() {
 }
 
 # Print the SHA-256 of FILE.
-# Leave sha256 available to command -v and to FreeBSD's sha256 -q.
+# Leave sha256 available to command -v and to FreeBSD's sha256 -q,
+# and fall back to NetBSD's cksum -q -a sha256 when needed.
 file_sha256() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | cut -d' ' -f1
   elif command -v sha256 >/dev/null 2>&1; then
     sha256 -q "$1"
-  else
+  elif command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$1" | cut -d' ' -f1
+  elif command -v cksum >/dev/null 2>&1; then
+    cksum -q -a sha256 "$1"
+  else
+    fail "computing SHA-256 requires sha256sum, sha256, shasum, or cksum"
   fi
 }
 
@@ -908,6 +952,40 @@ install_freebsd_emacs() {
   fi
 }
 
+# Install GNU Emacs (30.1+), git, and curl with NetBSD pkgin when missing.
+install_netbsd_emacs() {
+  need_git=
+  need_curl=
+  need_emacs=
+  command -v git >/dev/null 2>&1 || need_git=git
+  command -v curl >/dev/null 2>&1 || need_curl=curl
+  if ! freebsd_emacs_ok "$EMACS_PROGRAM"; then
+    if [ -n "${LISPM_EMACS_BIN:-}" ]; then
+      fail "LISPM_EMACS_BIN ($LISPM_EMACS_BIN) is not GNU Emacs 30.1 or later"
+    fi
+    need_emacs=emacs
+  fi
+  if [ -n "$need_git" ] || [ -n "$need_curl" ] || [ -n "$need_emacs" ]; then
+    # shellcheck disable=SC2086
+    set -- $need_emacs $need_git $need_curl
+    say "Installing $* with pkgin"
+    if [ -n "$SUDO" ]; then
+      note "$SUDO may ask for your password."
+    fi
+    $SUDO pkgin -y install "$@" ||
+      fail "pkgin could not install $*"
+    if [ -n "$need_emacs" ]; then
+      EMACS_PROGRAM=$(command -v emacs 2>/dev/null || printf '%s\n' /usr/pkg/bin/emacs)
+    fi
+  fi
+  freebsd_emacs_ok "$EMACS_PROGRAM" ||
+    fail "LispM needs GNU Emacs 30.1 or later on NetBSD (try pkgin install emacs)"
+  if ! freebsd_emacs_has_xwidgets "$EMACS_PROGRAM"; then
+    note "Note: $EMACS_PROGRAM was built without xwidgets (NetBSD's default pkgin emacs disables xwidgets)."
+    note "LispM Browser requires xwidgets; to enable it, build editors/emacs30 from pkgsrc with xwidgets enabled."
+  fi
+}
+
 cleanup() {
   if [ -n "${MOUNT:-}" ]; then
     hdiutil detach -quiet -force "$MOUNT" 2>/dev/null || true
@@ -957,7 +1035,7 @@ main() {
   check_system
   case $OS.${LISPM_STEP:-} in
     macos.|macos.stage) check_tools ;;
-    macos.switch|linux.|freebsd.) ;;
+    macos.switch|linux.|freebsd.|netbsd.) ;;
     macos.*) fail "LISPM_STEP is stage or switch, not $LISPM_STEP" ;;
     *) fail "LISPM_STEP is for LispM.app, on macOS" ;;
   esac
@@ -981,6 +1059,7 @@ main() {
       case $OS in
         linux) install_linux_emacs ;;
         freebsd) install_freebsd_emacs ;;
+        netbsd) install_netbsd_emacs ;;
         macos) choose_emacs ;;
       esac
       prepare_user_dir

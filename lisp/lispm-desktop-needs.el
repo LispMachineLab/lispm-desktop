@@ -267,8 +267,8 @@ kept a while, as the App Store asks often."
 
 (defun lispm-desktop-needs--library-p (need)
   "Return non-nil when the library of NEED is installed: its :file, under
-its formula's prefix when relative (or `/usr/local' on BSD), its formula's
-keg, or registered in FreeBSD's `pkg' database."
+its formula's prefix when relative (or `/usr/local' and `/usr/pkg' on BSD),
+its formula's keg, or registered in BSD's `pkg' or `pkg_info' database."
   (let ((file (lispm-desktop-needs-get need :file))
         (formula (lispm-desktop-needs-get need :brew)))
     (cond ((and file (file-name-absolute-p file)) (file-exists-p file))
@@ -279,10 +279,17 @@ keg, or registered in FreeBSD's `pkg' database."
                                                               (expand-file-name
                                                                "opt" (lispm-desktop-needs--brew-prefix))))))
           ((lispm-desktop-bsd-p)
-           (or (and file (file-exists-p (expand-file-name file "/usr/local")))
-               (when-let* ((pkg (lispm-desktop-needs--pkg-name need))
-                           ((executable-find "pkg")))
-                 (eq 0 (ignore-errors (call-process "pkg" nil nil nil "info" "-e" pkg)))))))))
+           (or (and file (seq-some (lambda (prefix)
+                                     (file-exists-p (expand-file-name file prefix)))
+                                   (if (lispm-desktop-netbsd-p)
+                                       '("/usr/pkg" "/usr/local")
+                                     '("/usr/local" "/usr/pkg"))))
+               (when-let* ((pkg (lispm-desktop-needs--pkg-name need)))
+                 (if (lispm-desktop-netbsd-p)
+                     (and (executable-find "pkg_info")
+                          (eq 0 (ignore-errors (call-process "pkg_info" nil nil nil "-qe" pkg))))
+                   (and (executable-find "pkg")
+                        (eq 0 (ignore-errors (call-process "pkg" nil nil nil "info" "-e" pkg)))))))))))
 
 (defun lispm-desktop-needs-present-p (need)
   "Return non-nil when NEED is installed here."
@@ -339,10 +346,14 @@ stand-in does the work of."
         ((lispm-desktop-needs-get need :xcode) (list 'xcode))))
 
 (defun lispm-desktop-needs--pkg-name (need)
-  "Return the FreeBSD `pkg' package name hint for NEED, or nil."
+  "Return the BSD `pkg'/`pkgin' package name hint for NEED, or nil."
   (or (lispm-desktop-needs-get need :pkg)
       (when-let* ((formula (lispm-desktop-needs-get need :brew)))
         (file-name-nondirectory formula))))
+
+(defun lispm-desktop-needs--bsd-install-prefix ()
+  "Return the BSD package-manager install command prefix for this host."
+  (if (lispm-desktop-netbsd-p) "pkgin install" "pkg install"))
 
 (defun lispm-desktop-needs--cargo-program ()
   "Return Cargo's executable path on PATH or in Cargo's bin directory, or nil."
@@ -372,8 +383,8 @@ needs show `winget' hints."
 (defun lispm-desktop-needs-install-command (need)
   "Return the command installing NEED, as a shell would read it, or nil,
 as for a cask off macOS.  On BSD systems without Homebrew, return a
-FreeBSD `pkg install' hint; on Native Windows, return a `winget install'
-hint."
+`pkg install' (FreeBSD) or `pkgin install' (NetBSD) hint; on Native
+Windows, return a `winget install' hint."
   (let ((bsd-no-brew (and (lispm-desktop-bsd-p) (not (lispm-desktop-needs-brew))))
         (windows (eq system-type 'windows-nt)))
     (pcase (lispm-desktop-needs-provider need)
@@ -383,18 +394,21 @@ hint."
                       (or (lispm-desktop-needs-get need :winget)
                           (file-name-nondirectory formula))))
              (bsd-no-brew
-              (format "pkg install %s" (lispm-desktop-needs--pkg-name need)))
+              (format "%s %s" (lispm-desktop-needs--bsd-install-prefix)
+                      (lispm-desktop-needs--pkg-name need)))
              (t
               (format "brew install %s%s" (if (lispm-desktop-needs-get need :head) "--HEAD " "") formula))))
       (`(cargo ,crate)
        (if (and bsd-no-brew (not (lispm-desktop-needs--cargo-program)))
-           (format "pkg install rust && cargo install --locked %s" crate)
+           (format "%s rust && cargo install --locked %s"
+                   (lispm-desktop-needs--bsd-install-prefix) crate)
          (format "cargo install --locked %s" crate)))
       ((guard (not (eq system-type 'darwin)))
        (cond ((and windows (lispm-desktop-needs-get need :winget))
               (format "winget install %s" (lispm-desktop-needs-get need :winget)))
              ((and bsd-no-brew (lispm-desktop-needs-get need :pkg))
-              (format "pkg install %s" (lispm-desktop-needs-get need :pkg)))))
+              (format "%s %s" (lispm-desktop-needs--bsd-install-prefix)
+                      (lispm-desktop-needs-get need :pkg)))))
       (`(cask ,cask) (format "brew install --cask %s" cask))
       ('(xcode) "xcode-select --install"))))
 

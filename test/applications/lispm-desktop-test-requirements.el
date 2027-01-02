@@ -157,6 +157,35 @@ and show FreeBSD `pkg install' hints instead of offering Homebrew."
         (should (lispm-desktop-needs-present-p
                  '(library "libvterm" :for "drawing terminals" :brew "libvterm" :file "lib/libvterm.so")))))))
 
+(ert-deftest lispm-desktop-test-needs-on-netbsd ()
+  "On NetBSD without Homebrew, brew formulae and casks are not auto-installed
+and show NetBSD `pkgin install' hints instead of offering Homebrew."
+  (let ((mpv '(program "mpv" :for "playing videos" :brew "mpv"))
+        (custom-pkg '(program "rg" :for "searching" :brew "ripgrep" :pkg "ripgrep"))
+        (spotify '(application "Spotify" :for "playing Spotify" :cask "spotify"))
+        (rotom '(program "rotom" :for "running tasks" :cargo "rotom")))
+    (let ((system-type 'berkeley-unix)
+          (system-configuration "x86_64--netbsd"))
+      (should (lispm-desktop-netbsd-p))
+      (cl-letf (((symbol-function 'lispm-desktop-needs-brew) #'ignore)
+                ((symbol-function 'lispm-desktop-needs--in-cargo-directory) #'ignore)
+                ((symbol-function 'executable-find) #'ignore))
+        (should-not (lispm-desktop-needs-installable-p mpv))
+        (should (equal (lispm-desktop-needs-install-command mpv) "pkgin install mpv"))
+        (should (equal (lispm-desktop-needs-install-command custom-pkg) "pkgin install ripgrep"))
+        (should-not (string-search "Homebrew" (lispm-desktop-needs-detail (list mpv))))
+        (should-not (lispm-desktop-needs-installable-p spotify))
+        (should-not (lispm-desktop-needs-install-command spotify))
+        (should-not (lispm-desktop-needs-installable-p rotom))
+        (should (equal (lispm-desktop-needs-install-command rotom)
+                       "pkgin install rust && cargo install --locked rotom")))
+      ;; Libraries installed under /usr/pkg on NetBSD are recognized.
+      (cl-letf (((symbol-function 'lispm-desktop-needs-brew) #'ignore)
+                ((symbol-function 'file-exists-p)
+                 (lambda (path) (equal path "/usr/pkg/lib/libvterm.so"))))
+        (should (lispm-desktop-needs-present-p
+                 '(library "libvterm" :for "drawing terminals" :brew "libvterm" :file "lib/libvterm.so")))))))
+
 (ert-deftest lispm-desktop-test-store-needs-from-the-catalog ()
   "An installed app needs what its catalog declares now, though it was
 installed before the catalog declared it; the commands a need names are

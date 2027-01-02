@@ -179,7 +179,7 @@ PATH, a library, or an application, NAME.app.")
 
 :for       what the application or extension needs it for
 :brew      the Homebrew formula installing it; :cask for an application
-:pkg       the FreeBSD pkg package name hint when different from :brew
+:pkg       the BSD pkg/pkgin package name hint when different from :brew
 :head      t to install the formula's HEAD, where its release is too old
 :xcode     t for a program of Apple's command line tools
 :cargo     the crate Cargo builds a program from, for one Homebrew lacks
@@ -284,7 +284,7 @@ a name Homebrew would not give is an error."
          (when (plist-member properties :pkg)
            (unless (let ((value (plist-get properties :pkg)))
                      (and (stringp value) (string-match-p "\\`[A-Za-z0-9][A-Za-z0-9@+._/-]*\\'" value)))
-             (wrong "%s: :pkg is the name of a FreeBSD pkg package" name)))
+             (wrong "%s: :pkg is the name of a BSD pkg/pkgin package" name)))
          (when (plist-member properties :cargo)
            (unless (let ((value (plist-get properties :cargo)))
                      (and (stringp value) (string-match-p "\\`[A-Za-z0-9][A-Za-z0-9_-]*\\'" value)))
