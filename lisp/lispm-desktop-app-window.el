@@ -261,6 +261,21 @@ clears App UI authorization, and normalizes real frames to the blank buffer."
        (ignore-errors (display-graphic-p frame))
        (not (lispm-desktop-apps-out-p frame))))
 
+(defun lispm-desktop-app-window--attach-kind-buffer (id frame)
+  "Attach kind ID's initial buffer to FRAME's root window when FRAME is live.
+Kinds declaring `:buffer' display that dedicated buffer; kinds with
+`:documents' set to `keep' start on the blank buffer until filled."
+  (when-let* (((and (framep frame) (frame-live-p frame)))
+              (window (frame-root-window frame))
+              ((window-live-p window)))
+    (cond ((lispm-desktop-app-window--get id :buffer)
+           (set-window-dedicated-p window nil)
+           (set-window-buffer window (funcall (lispm-desktop-app-window--get id :buffer)))
+           (set-window-dedicated-p window t))
+          ((eq (lispm-desktop-app-window--get id :documents) 'keep)
+           (set-window-dedicated-p window nil)
+           (set-window-buffer window (lispm-desktop-app-window-blank))))))
+
 (defun lispm-desktop-app-window--take-pooled (id screen name place)
   "Pop and reconfigure a pooled frame for kind ID on SCREEN at PLACE, or nil."
   (when-let* ((pooled (alist-get id lispm-desktop-app-window--pool)))
@@ -280,6 +295,7 @@ clears App UI authorization, and normalizes real frames to the blank buffer."
               (set-frame-parameter pooled 'name title)))
           (lispm-desktop-apps--put pooled place)
           (setf (alist-get id lispm-desktop-app-window--frames) pooled)
+          (lispm-desktop-app-window--attach-kind-buffer id pooled)
           pooled)
       (when (frame-live-p pooled)
         (delete-frame pooled))
@@ -330,15 +346,7 @@ it first.  NAME and SIZE stand in for the kind's :name and :size."
                           (height . (text-pixels . ,height)))))))
           (set-face-attribute 'internal-border frame :background (lispm-ui-color :chrome))
           (setf (alist-get id lispm-desktop-app-window--frames) frame)
-          (let ((window (frame-root-window frame)))
-            (cond ((lispm-desktop-app-window--get id :buffer)
-                   (set-window-buffer window (funcall (lispm-desktop-app-window--get id :buffer)))
-                   (set-window-dedicated-p window t))
-                  ;; A new frame shows some buffer of before, of another
-                  ;; application perhaps: an application's shows the blank one
-                  ;; until it is filled.
-                  ((eq (lispm-desktop-app-window--get id :documents) 'keep)
-                   (set-window-buffer window (lispm-desktop-app-window-blank)))))
+          (lispm-desktop-app-window--attach-kind-buffer id frame)
           (when-let* ((after-make (lispm-desktop-app-window--get id :after-make)))
             (funcall after-make frame))
           frame))))
