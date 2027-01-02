@@ -4,6 +4,9 @@ inputs:
   artifact:
     description: Name of the successful visual run artifact
     required: true
+  assert-fail:
+    description: Case, earlier checkpoint and target checkpoint for a required rejection
+    required: true
   seed-base:
     description: Exact last main commit before the baseline was installed
     required: true
@@ -34,6 +37,7 @@ runs:
     - name: Compare all checkpoints and preserve differences
       shell: bash
       env:
+        ASSERT_FAIL: ${{ inputs.assert-fail }}
         SEED_BASE: ${{ inputs.seed-base }}
         SEED_TREE: ${{ inputs.seed-tree }}
       run: |
@@ -53,6 +57,9 @@ runs:
         fi
         /usr/bin/python3 -I "$GITHUB_ACTION_PATH/verify.py" \
           --baseline "$base" --actual rendered --output visual-diff "${candidate[@]}"
+        read -r -a swap <<< "$ASSERT_FAIL"
+        /usr/bin/python3 -I "$GITHUB_ACTION_PATH/assert_failure.py" \
+          --baseline "$base" --actual rendered "${candidate[@]}" --swap "${swap[@]}"
     - name: Publish the comparison for review
       if: always()
       uses: actions/upload-artifact@v7
