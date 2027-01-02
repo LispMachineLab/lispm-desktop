@@ -413,6 +413,25 @@ of shadow more."
   (pcase-let ((`(,side . ,top) lispm-desktop-platinum-frame-inset))
     (list side top (1+ side) (1+ side))))
 
+(defun lispm-desktop-platinum-page-viewport (width height min-width min-height)
+  "Fit a page of at least MIN-WIDTH by MIN-HEIGHT into WIDTH by HEIGHT.
+Keep the SVG canvas large enough to include all controls.  Its default
+xMidYMid meet alignment centres the scaled canvas inside the image."
+  (let* ((w (max width min-width))
+         (h (max height min-height))
+         (scale (min (/ (float width) w) (/ (float height) h))))
+    (list :canvas (list w h) :scale scale
+          :offset (cons (/ (- width (* scale w)) 2)
+                        (/ (- height (* scale h)) 2)))))
+
+(defun lispm-desktop-platinum-page-point (viewport x y)
+  "Map image pixels X, Y to a page's SVG coordinates in VIEWPORT."
+  (let ((offset (plist-get viewport :offset))
+        (scale (plist-get viewport :scale)))
+    (when (> scale 0)
+      (cons (/ (- x (car offset)) scale)
+            (/ (- y (cdr offset)) scale)))))
+
 (defun lispm-desktop-platinum-window-margins (frame)
   "Return what the frame carrying floating window FRAME takes around it:
 \(LEFT TOP RIGHT BOTTOM) pixels, see `lispm-desktop-platinum-frame-margins',

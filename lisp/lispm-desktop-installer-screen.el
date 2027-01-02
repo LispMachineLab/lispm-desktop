@@ -3,8 +3,8 @@
 ;;; Commentary:
 
 ;; The desktop and its drawing libraries are not available yet.  This screen
-;; uses only Emacs, including on a terminal.  Its bar is indeterminate: the
-;; complete dependency graph is not known before packages are installed.
+;; uses only Emacs, including on a terminal.  Its bar tracks known startup
+;; stages and the packages within the current stage.
 
 ;;; Code:
 
@@ -423,26 +423,33 @@
 
 (defun lispm-desktop-installer-screen--draw (width height status)
   "Draw an early installation page WIDTH by HEIGHT, reporting STATUS."
-  (let* ((svg (svg-create width height))
-         (w (min 620 (max 1 (- width 32))))
-         (h (min 400 (max 1 (- height 32))))
-         (x (/ (- width w) 2))
-         (y (/ (- height h) 2))
-         (logo-size (max 1 (min 112 (/ w 4) (/ h 3))))
+  ;; The content has fixed baselines.  Scale the whole page down in a
+  ;; small pane so that the stage count, status and footer remain visible.
+  (let* ((w 620)
+         (h 400)
+         (canvas-w (max width (+ w 32)))
+         (canvas-h (max height (+ h 32)))
+         (svg (svg-create width height :viewBox (format "0 0 %d %d" canvas-w canvas-h)))
+         (x (/ (- canvas-w w) 2))
+         (y (/ (- canvas-h h) 2))
+         (logo-size 112)
          (center (+ x (/ w 2)))
-         (bar-w (max 1 (- w 80)))
+         (title (lispm-desktop-installer-screen--tr "LispM Installation"))
+         ;; The localized 14-pixel bold title needs room on both sides.
+         (title-width (min (- w 20) (max 152 (+ 16 (* 8 (string-width title))))))
+         (bar-w (- w 80))
          (display-status (lispm-desktop-installer-screen--localize-status status))
          (display-message (lispm-desktop-installer-screen--localize-status
                            (or lispm-desktop-installer-screen--message ""))))
-    (svg-rectangle svg 0 0 width height :fill "#111318")
+    (svg-rectangle svg 0 0 canvas-w canvas-h :fill "#111318")
     (svg-rectangle svg (+ x 5) (+ y 5) w h :fill "#000000")
     (svg-rectangle svg x y w h :fill "#dedede" :stroke "#000000" :stroke-width 2)
     (svg-rectangle svg (+ x 2) (+ y 2) (- w 4) 27 :fill "#c7c7c7")
     (dotimes (i 4)
       (svg-line svg (+ x 10) (+ y 7 (* i 4)) (+ x (- w 10)) (+ y 7 (* i 4))
                 :stroke "#888888" :stroke-width 1))
-    (svg-rectangle svg (- center 76) (+ y 4) 152 20 :fill "#c7c7c7")
-    (svg-text svg (lispm-desktop-installer-screen--tr "LispM Installation")
+    (svg-rectangle svg (- center (/ title-width 2)) (+ y 4) title-width 20 :fill "#c7c7c7")
+    (svg-text svg title
               :x center :y (+ y 19) :text-anchor "middle"
               :font-family "sans-serif" :font-size 14 :font-weight "bold" :fill "#111111")
     (svg-embed svg lispm-desktop-installer-screen--logo "image/png" nil
@@ -542,7 +549,9 @@
                  lispm-desktop-installer-screen--locked
                  (not (and (display-graphic-p)
                            (not (frame-visible-p (selected-frame)))))))
-    (let* ((window (selected-window))
+    (let* ((window (if (window-live-p lispm-desktop-installer-screen--window)
+                       lispm-desktop-installer-screen--window
+                     (selected-window)))
            (width (max 20 (min 76 (- (window-body-width window) 2))))
            (lispm-desktop-installer-screen--large-logo (>= width 70))
            (margin (make-string (max 0 (/ (- (window-body-width window) width) 2)) ?\s))
@@ -570,9 +579,9 @@
             (condition-case nil
                 (insert (propertize " " 'display
                                     (svg-image (lispm-desktop-installer-screen--draw
-                                                (max 360 (- (window-body-width window t)
-                                                            (frame-char-width (window-frame window))))
-                                                (max 390 (window-body-height window t)) status)
+                                                (max 1 (- (window-body-width window t)
+                                                          (frame-char-width (window-frame window))))
+                                                (max 1 (window-body-height window t)) status)
                                                :ascent 100 :scale 1)))
               (error (insert top (mapconcat (lambda (line) (concat margin line)) lines "\n") "\n"))))
            (t (insert top (mapconcat (lambda (line) (concat margin line)) lines "\n") "\n")))

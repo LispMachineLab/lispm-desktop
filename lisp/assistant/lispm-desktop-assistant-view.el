@@ -109,10 +109,10 @@ text.")
   "Width in pixels of the assistant's window, its frame and shadow included.")
 
 (defconst lispm-desktop-assistant-height 344
-  "Height in pixels of the assistant's window, its frame and shadow included.")
+  "Minimum height of the assistant's window, its frame and shadow included.")
 
 (defconst lispm-desktop-assistant-card-height 150
-  "Height in pixels of a choice's button.")
+  "Minimum height in pixels of the area for choices.")
 
 (defvar lispm-desktop-assistant--window nil
   "The window the assistant's page fills, while it is shown.")
@@ -175,9 +175,26 @@ ANSWERS are the choices made, or nil when the questions were put off."
 
 ;;;; Layout
 
+(defun lispm-desktop-assistant--block (w properties)
+  "Measure a full-size choice of width W, including every translated line.
+Return its required height, preview and dimensions, label and detail lines."
+  (let* ((key (plist-get properties :preview))
+         (preview (and key (or (lispm-desktop-theme-get :preview key)
+                               (alist-get key lispm-desktop-assistant--previews))))
+         (pw (min 120 (max 72 (- w 76))))
+         (ph (min 64 (max 50 (/ (* pw 8) 15))))
+         (labels (lispm-desktop-core--ui-alert-wrap
+                  (plist-get properties :label) (- w 16) 'lispm-ui-title))
+         (lines (lispm-desktop-core--ui-alert-wrap
+                 (or (plist-get properties :text) "") (- w 24) 'lispm-ui-list)))
+    (list (+ (if preview (+ ph 10) 0) (* 20 (length labels)) 4 (* 16 (length lines)))
+          preview pw ph labels lines)))
+
 (defun lispm-desktop-assistant--layout (width height page)
   "Return where PAGE's parts go on a page WIDTH by HEIGHT pixels.
-The value is a plist of rectangles, each (X Y WIDTH HEIGHT): the
+Rectangles are in SVG coordinates.  On a small display the
+:viewport maps them to the centred image for mouse input.
+The value includes rectangles, each (X Y WIDTH HEIGHT): the
 :window, its frame and shadow included, in the middle; :content, the
 platinum inside its title bar and frame; :cards, a rectangle for each of
 PAGE's choices, side by side under the question, or, for more than
@@ -186,18 +203,15 @@ Go Back button at the bottom right, when PAGE goes back."
   (let ((lispm-desktop-look 'platinum)
         (lispm-ui-look 'platinum))
     (pcase-let* ((w lispm-desktop-assistant-width)
-                 (h lispm-desktop-assistant-height)
                  (x (max 0 (/ (- width w) 2)))
-                 (y (max 0 (/ (- height h) 2)))
                  ;; Inside the frame's band and black line, under the title
                  ;; bar, as `lispm-desktop-platinum-draw-window-frame' draws them.
                  (`(,left ,top ,right ,bottom) (lispm-desktop-platinum-frame-margins))
                  (cx (+ x left))
-                 (cy (+ y top lispm-ui-title-bar-height))
                  (cw (- w left right))
-                 (ch (- h top bottom lispm-ui-title-bar-height))
                  (margin 20)
-                 (count (length (plist-get page :choices)))
+                 (choices (plist-get page :choices))
+                 (count (length choices))
                  (columns (if (> count 3) 2 count))
                  (rows (if (> columns 0) (/ (+ count columns -1) columns) 0))
                  (raw-width (if (> count 0) (/ (- cw (* 2 margin) (* 16 (1- columns))) columns) 0))
@@ -205,14 +219,28 @@ Go Back button at the bottom right, when PAGE goes back."
                                       (/= (% (- cw (* 2 margin) (* columns raw-width)) (1- columns)) 0))
                                  (1+ raw-width)
                                raw-width))
-                 (card-height (if (> rows 1)
-                                  (/ (- lispm-desktop-assistant-card-height (* 6 (1- rows))) rows)
-                                lispm-desktop-assistant-card-height))
+                 (blocks (when (= rows 1)
+                           (mapcar (lambda (choice)
+                                     (lispm-desktop-assistant--block card-width (cdr choice)))
+                                   choices)))
+                 (area (max lispm-desktop-assistant-card-height
+                            (+ 16 (apply #'max 0 (mapcar #'car blocks)))))
+                 (card-height (if (> rows 1) (/ (- area (* 6 (1- rows))) rows) area))
+                 (hints (when choices
+                          (lispm-desktop-assistant--hint-lines page (- cw (* 2 margin)))))
+                 ;; Give wrapped captions and keyboard hints room above the footer.
+                 (h (+ lispm-desktop-assistant-height (- area lispm-desktop-assistant-card-height)
+                       (* 16 (max 0 (1- (length hints))))))
+                 (y (max 0 (/ (- height h) 2)))
+                 (cy (+ y top lispm-ui-title-bar-height))
+                 (ch (- h top bottom lispm-ui-title-bar-height))
                  ;; The pixels left over widen the gaps, so both margins match.
                  (gap (if (> columns 1) (/ (- cw (* 2 margin) (* columns card-width)) (1- columns)) 0))
                  (back-width (lispm-ui-push-button-width (lispm-desktop-tr "Go Back"))))
-      (list :window (list x y w h)
+      (list :viewport (lispm-desktop-platinum-page-viewport width height w h)
+            :window (list x y w h)
             :content (list cx cy cw ch)
+            :blocks blocks :hints hints :hint-top (+ cy 92 area 10)
             :cards (mapcar (lambda (index)
                              (list (+ cx margin (* (% index columns) (+ card-width gap)))
                                    (+ cy 92 (* (/ index columns) (+ card-height 6)))
@@ -225,10 +253,11 @@ Go Back button at the bottom right, when PAGE goes back."
 
 (defun lispm-desktop-assistant--target-at (layout x y)
   "Return what the page of LAYOUT has at X, Y: a choice's index, `back' or nil."
-  (lispm-ui-modal-hit (append (seq-map-indexed (lambda (card index) (cons index card))
-                                                    (plist-get layout :cards))
-                                   (list (cons 'back (plist-get layout :back))))
-                           x y))
+  (when-let* ((point (lispm-desktop-platinum-page-point (plist-get layout :viewport) x y)))
+    (lispm-ui-modal-hit (append (seq-map-indexed (lambda (card index) (cons index card))
+                                                 (plist-get layout :cards))
+                                (list (cons 'back (plist-get layout :back))))
+                        (car point) (cdr point))))
 
 ;;;; Drawing
 
@@ -314,18 +343,19 @@ before the key cap, CAP pixels wide, at the right."
          svg text (- (+ x w) cap 16 (lispm-ui-text-width text 'lispm-ui-list))
          (+ y (/ (- h 16) 2)) 16 ink 'lispm-ui-list)))))
 
-(defun lispm-desktop-assistant--draw-card (svg palette rect choice state focused)
+(defun lispm-desktop-assistant--draw-card (svg palette rect choice state focused block)
   "Draw on SVG the button of CHOICE, (VALUE . PROPERTIES), filling RECT.
 It is a bevel button in PALETTE, in STATE as
 `lispm-ui-draw-bevel-button' takes it, ringed when
-FOCUSED.  It holds the picture of CHOICE's appearance, if any, its label
+FOCUSED.  BLOCK holds the measured content for a full-size card, nil
+for a short row.  It holds the picture of CHOICE's appearance, if any, its label
 and its text, and its key as a key cap in its top right corner; a button
 too short for that, one of a column, holds its label and text on one
 line, the key cap at its right."
   (pcase-let* ((`(,x ,y ,w ,h) rect)
                (properties (cdr choice))
                (ink (plist-get (lispm-ui-bevel-button-colors palette state) :label))
-               (row (< h 120))
+               (row (null block))
                (cap 20))
     (when focused
       (lispm-ui-svg-focus-ring svg x y w h 1 palette))
@@ -333,28 +363,25 @@ line, the key cap at its right."
      svg (lispm-ui-draw-bevel-button palette w h :state state) x y w h)
     (if row
         (lispm-desktop-assistant--draw-row-card svg ink rect properties cap)
-      (lispm-desktop-assistant--draw-block-card svg palette ink rect properties))
+      (lispm-desktop-assistant--draw-block-card svg palette ink rect block))
     (lispm-ui-svg-embed
      svg (lispm-ui-draw-bevel-button
           palette cap cap :label (upcase (char-to-string (plist-get properties :key)))
           :face 'lispm-ui-title)
      (- (+ x w) cap 8) (if row (+ y (/ (- h cap) 2)) (+ y 8)) cap cap)))
 
-(defun lispm-desktop-assistant--draw-block-card (svg palette ink rect properties)
-  "Draw on SVG, in INK, the inside of a choice's button filling RECT, of
-PROPERTIES as a choice has them, as one block in the middle: the
-picture of its appearance, if any, drawn in PALETTE when the appearance
-names no colours, its label and the lines of its text, centred."
+(defun lispm-desktop-assistant--center (svg line x top height ink face)
+  "Centre LINE at X on SVG in INK and FACE, in HEIGHT pixels below TOP.
+Let SVG centre each line.  The SVG font can differ from Emacs's font."
+  (let* ((font (lispm-ui-svg-font face))
+         (baseline (+ top (round (/ (+ height (* 0.7 (plist-get font :size))) 2)))))
+    (lispm-ui-svg-label svg line x baseline ink font)))
+
+(defun lispm-desktop-assistant--draw-block-card (svg palette ink rect block)
+  "Draw the measured BLOCK in RECT on SVG with PALETTE and text INK."
   (pcase-let* ((`(,x ,y ,w ,h) rect)
-               (preview-key (plist-get properties :preview))
-               (preview (or (lispm-desktop-theme-get :preview preview-key)
-                            (alist-get preview-key lispm-desktop-assistant--previews)))
-               (pw (min 120 (max 72 (- w 76))))
-               (ph (min 64 (max 50 (/ (* pw 8) 15))))
-               (lines (lispm-desktop-core--ui-alert-wrap (or (plist-get properties :text) "") (- w 24)
-                                                         'lispm-ui-list))
-               (label (propertize (plist-get properties :label) 'face '(:height 1.25)))
-               (top (+ y (/ (- h (+ (if preview (+ ph 10) 0) 24 (* 16 (length lines)))) 2))))
+               (`(,height ,preview ,pw ,ph ,labels ,lines) block)
+               (top (+ y (/ (- h height) 2))))
     (when preview
       (let* ((base (if-let* ((colors (plist-get preview :colors)))
                        (apply #'lispm-ui-derive-palette colors)
@@ -363,14 +390,12 @@ names no colours, its label and the lines of its text, centred."
         (lispm-desktop-assistant--draw-preview svg (+ x (/ (- w pw) 2)) top pw ph picture
                                                (plist-get preview :code)))
       (setq top (+ top ph 10)))
-    (lispm-ui-svg-content
-     svg label (+ x (/ (- w (lispm-ui-text-width label 'lispm-ui-title)) 2))
-     top 20 ink 'lispm-ui-title)
-    (setq top (+ top 24))
+    (dolist (line labels)
+      (lispm-desktop-assistant--center svg line (+ x (/ w 2)) top 20 ink 'lispm-ui-title)
+      (setq top (+ top 20)))
+    (setq top (+ top 4))
     (dolist (line lines)
-      (lispm-ui-svg-content
-       svg line (+ x (/ (- w (lispm-ui-text-width line 'lispm-ui-list)) 2))
-       top 16 ink 'lispm-ui-list)
+      (lispm-desktop-assistant--center svg line (+ x (/ w 2)) top 16 ink 'lispm-ui-list)
       (setq top (+ top 16)))))
 
 (defun lispm-desktop-assistant--hint (page)
@@ -384,6 +409,15 @@ names no colours, its label and the lines of its text, centred."
             (if (plist-get page :back)
                 (lispm-desktop-tr "Tab moves, Return chooses, DEL goes back, Esc decides later.")
               (lispm-desktop-tr "Tab moves, Return chooses, Esc decides later.")))))
+
+(defun lispm-desktop-assistant--hint-lines (page width)
+  "Wrap PAGE's hint to WIDTH, preferring the break between instructions."
+  (let* ((hint (lispm-desktop-assistant--hint page))
+         (parts (split-string hint "  " t))
+         (fits (lambda (s) (<= (lispm-ui-text-width s 'lispm-ui-small) width))))
+    (cond ((funcall fits hint) (list hint))
+          ((seq-every-p fits parts) parts)
+          (t (lispm-desktop-core--ui-alert-wrap hint width 'lispm-ui-small)))))
 
 (defun lispm-desktop-assistant--draw-progress (svg cx cy cw ch page text)
   "Draw the setup progress bar and status messages of PAGE into SVG."
@@ -421,13 +455,14 @@ and the one PRESSED, an index or `back', held down; under the buttons
 how to choose, then how far along the questions are and Go Back.  A
 page with a :picture shows LispM's λ instead of choices, and its
 :status under it."
-  (let* ((lispm-desktop-look 'platinum)
-         (lispm-ui-look 'platinum)
-         (layout (lispm-desktop-assistant--layout width height page))
-         (svg (svg-create width height))
-         (text (plist-get palette :text))
-         (title (propertize (lispm-desktop-tr "Welcome to LispM") 'face 'lispm-ui-title)))
-    (lispm-ui-svg-fill svg 0 0 width height (plist-get palette :desktop))
+  (pcase-let* ((lispm-desktop-look 'platinum)
+               (lispm-ui-look 'platinum)
+               (layout (lispm-desktop-assistant--layout width height page))
+               (`(,canvas-w ,canvas-h) (plist-get (plist-get layout :viewport) :canvas))
+               (svg (svg-create width height :viewBox (format "0 0 %d %d" canvas-w canvas-h)))
+               (text (plist-get palette :text))
+               (title (propertize (lispm-desktop-tr "Welcome to LispM") 'face 'lispm-ui-title)))
+    (lispm-ui-svg-fill svg 0 0 canvas-w canvas-h (plist-get palette :desktop))
     (pcase-let ((`(,x ,y ,w ,h) (plist-get layout :window))
                 (`(,cx ,cy ,cw ,ch) (plist-get layout :content)))
       (lispm-ui-svg-embed
@@ -463,14 +498,15 @@ page with a :picture shows LispM's λ instead of choices, and its
         (seq-mapn (lambda (choice rect index)
                     (lispm-desktop-assistant--draw-card svg palette rect choice
                                                         (and (eql pressed index) 'pressed)
-                                                        (eql focused index)))
+                                                        (eql focused index)
+                                                        (nth index (plist-get layout :blocks))))
                   (plist-get page :choices) (plist-get layout :cards)
                   (number-sequence 0 (1- (length (plist-get page :choices)))))
-        (let ((hint (lispm-desktop-assistant--hint page)))
-          (lispm-ui-svg-content
-           svg hint (+ cx (/ (- cw (lispm-ui-text-width hint 'lispm-ui-small)) 2))
-           (+ cy 92 lispm-desktop-assistant-card-height 10) 16
-           (lispm-ui-grey palette #x55) 'lispm-ui-small))
+        (let ((top (plist-get layout :hint-top)))
+          (dolist (hint (plist-get layout :hints))
+            (lispm-desktop-assistant--center
+             svg hint (+ cx (/ cw 2)) top 16 (lispm-ui-grey palette #x55) 'lispm-ui-small)
+            (setq top (+ top 16))))
         (lispm-ui-svg-content
          svg (plist-get page :step) (+ cx 20) (- (+ cy ch) 14 lispm-ui-button-height)
          lispm-ui-button-height text 'lispm-ui-list)

@@ -208,16 +208,19 @@ PAGE is a page asking for LispM's password; PALETTE colours it."
          (h lispm-desktop-auth-setup-page-height)
          (x (max 0 (/ (- width w) 2)))
          (y (max 0 (/ (- height h) 2)))
-         (svg (svg-create width height))
+         (viewport (lispm-desktop-platinum-page-viewport width height w h))
+         (canvas (plist-get viewport :canvas))
+         (svg (svg-create width height :viewBox (apply #'format "0 0 %d %d" canvas)))
          (text (or (plist-get palette :text) "#000000"))
-         (muted (or (plist-get palette :muted) "#777777"))
+         (paper (lispm-ui-grey palette #xDD))
+         (muted (lispm-ui-ensure-contrast (or (plist-get palette :muted) "#777777") paper))
          (margin lispm-desktop-auth--setup-page-margin)
          (title (propertize (lispm-desktop-auth--setup-page-title page)
                             'face 'lispm-ui-title)))
-    (lispm-ui-svg-fill svg 0 0 width height
+    (lispm-ui-svg-fill svg 0 0 (car canvas) (cadr canvas)
                        (if (or (> width w) (> height h))
                            (or (plist-get palette :desktop) "#6E6E6E")
-                         (lispm-ui-grey palette #xDD)))
+                         paper))
     (pcase-let* ((`(,left ,top ,right ,bottom) (lispm-desktop-platinum-frame-margins))
                  (cx (+ x left))
                  (cy (+ y top lispm-ui-title-bar-height))
@@ -236,7 +239,7 @@ PAGE is a page asking for LispM's password; PALETTE colours it."
               :label (lispm-desktop-platinum-fit title (plist-get bar :title))
               :label-x (plist-get bar :label-x))
          cx (1+ y) cw lispm-ui-title-bar-height))
-      (lispm-ui-svg-fill svg cx cy cw ch (lispm-ui-grey palette #xDD))
+      (lispm-ui-svg-fill svg cx cy cw ch paper)
       ;; The lock, the heading, and what the page asks for.
       (lispm-desktop-auth--setup-page-lock
        svg palette (+ cx margin) (+ cy 16) 32)
@@ -253,7 +256,9 @@ PAGE is a page asking for LispM's password; PALETTE colours it."
           (lispm-ui-svg-content svg line (+ cx 68) top 16 text 'lispm-ui-list)
           (setq top (+ top 16)))
         ;; The field, named by its label.
-        (setq top (+ top 18))
+        ;; A wrapped introduction still needs room for two lines of feedback
+        ;; above the rule.  Keep at least six pixels between it and the field.
+        (setq top (max (+ cy 76) (+ top 6)))
         (lispm-ui-svg-content svg (lispm-desktop-auth--setup-page-label page)
                               (+ cx margin) top 16 text 'lispm-ui-list)
         (setq top (+ top 20))
@@ -262,7 +267,8 @@ PAGE is a page asking for LispM's password; PALETTE colours it."
         ;; What Return does, or why the password is asked for again.
         (setq top (+ top 32))
         (let ((color (if (plist-get page :message)
-                         (or (plist-get palette :alert-dark) "#CE3131")
+                         (lispm-ui-ensure-contrast
+                          (or (plist-get palette :alert-dark) "#CE3131") paper)
                        muted)))
           (dolist (line (lispm-desktop-core--ui-alert-wrap
                          (lispm-desktop-auth--setup-page-answer page)
@@ -280,12 +286,15 @@ PAGE is a page asking for LispM's password; PALETTE colours it."
          (lispm-ui-look 'platinum)
          (posn (or (event-end event) (event-start event)))
          (window (posn-window posn))
-         (xy (posn-object-x-y posn)))
-    (when (and (windowp window) (consp xy))
+         (pixel (posn-object-x-y posn)))
+    (when (and (windowp window) (consp pixel))
       (let* ((width (window-body-width window t))
              (height (window-body-height window t))
              (w lispm-desktop-auth-setup-page-width)
              (h lispm-desktop-auth-setup-page-height)
+             (xy (lispm-desktop-platinum-page-point
+                  (lispm-desktop-platinum-page-viewport width height w h)
+                  (car pixel) (cdr pixel)))
              (x (max 0 (/ (- width w) 2)))
              (y (max 0 (/ (- height h) 2))))
         (pcase-let* ((`(,left ,top ,right ,bottom) (lispm-desktop-platinum-frame-margins))
@@ -297,7 +306,7 @@ PAGE is a page asking for LispM's password; PALETTE colours it."
                      (button-y (plist-get buttons :y))
                      (`(,cancel-x ,cancel-w ,_) (plist-get buttons :cancel))
                      (`(,confirm-x ,confirm-w ,_) (plist-get buttons :confirm)))
-          (when (and (<= button-y (cdr xy))
+          (when (and xy (<= button-y (cdr xy))
                      (< (cdr xy) (+ button-y lispm-ui-button-height)))
             (cond ((and (<= cancel-x (car xy)) (< (car xy) (+ cancel-x cancel-w))) 'cancel)
                   ((and (<= confirm-x (car xy)) (< (car xy) (+ confirm-x confirm-w))) 'confirm))))))))
