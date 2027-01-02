@@ -55,15 +55,11 @@
 (defvar tls-program)
 ;; Headless BSD Emacs packages (such as NetBSD's `emacs30-nox11') may be
 ;; built without libgnutls.  Emacs then falls back to `tls.el', whose
-;; default `tls-program' uses `%t' and errors in Emacs 30+.  Configure a
-;; verified external TLS client when native GnuTLS is absent.
-(unless (and (fboundp 'gnutls-available-p) (gnutls-available-p))
-  (setq tls-program
-        (delq nil
-              (list (and (executable-find "gnutls-cli")
-                         "gnutls-cli -p %p %h")
-                    (and (executable-find "openssl")
-                         "openssl s_client -connect %h:%p -servername %h -ign_eof -verify_return_error")))))
+;; default `tls-program' uses `%t' and errors in Emacs 30+.  Use
+;; `gnutls-cli' directly when native GnuTLS is absent.
+(when (and (not (and (fboundp 'gnutls-available-p) (gnutls-available-p)))
+           (executable-find "gnutls-cli"))
+  (setq tls-program '("gnutls-cli -p %p %h")))
 
 (defvar native-comp-async-report-warnings-errors)
 (defvar native-comp-async-jobs-number)
