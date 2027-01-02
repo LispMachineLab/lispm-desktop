@@ -232,12 +232,11 @@ jobs:
           release: '10.1'
           mem: 4096
           prepare: |
-            pkgin -y update
-            pkgin -y install curl git
+            /usr/sbin/pkg_add curl git
           run: |
             set -eu
             uname -a
-            export PATH="/usr/pkg/bin:/usr/pkg/sbin:$PATH"
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin:/usr/sbin:$PATH"
             export LISPM_HOME="$HOME/.lispm-ci"
             export LISPM_OPEN=0
             git config --global --add safe.directory '*'

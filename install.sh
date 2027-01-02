@@ -153,72 +153,37 @@ freebsd_emacs_has_xwidgets() {
   [ "$("$1" -Q --batch --eval '(princ (if (featurep (quote xwidget-internal)) "yes" "no"))' 2>/dev/null || true)" = yes ]
 }
 
-check_freebsd() {
-  ARCH=$(uname -m)
-  case $ARCH in
-    amd64 | x86_64) ARCH=amd64 ;;
-    arm64 | aarch64) ARCH=arm64 ;;
-    *) fail "LispM runs on amd64 and arm64 processors on FreeBSD, not on $ARCH" ;;
-  esac
-  case ${LISPM_EMACS:-} in
-    '' | 30 | 31 | 32) ;;
-    *) fail "on FreeBSD LISPM_EMACS is 30, 31, or 32, not $LISPM_EMACS" ;;
-  esac
-  if [ -n "${LISPM_EMACS_BIN:-}" ]; then
-    FREEBSD_EMACS=$LISPM_EMACS_BIN
-  else
-    FREEBSD_EMACS=$(command -v emacs 2>/dev/null || printf '%s\n' /usr/local/bin/emacs)
-  fi
-  SUDO=
-  if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! freebsd_emacs_ok "$FREEBSD_EMACS"; then
-    command -v pkg >/dev/null 2>&1 ||
-      fail "installing packages on FreeBSD takes pkg, which is not installed"
-    if [ "$(id -u)" = 0 ]; then
-      SUDO=
-    elif command -v sudo >/dev/null 2>&1; then
-      SUDO=sudo
-    elif command -v doas >/dev/null 2>&1; then
-      SUDO=doas
-    else
-      fail "installing packages with pkg takes root, sudo, or doas; install emacs (30.1+), git, and curl first, or run as root"
-    fi
-  fi
-}
+check_freebsd() { check_bsd freebsd; }
+check_netbsd() { check_bsd netbsd; }
 
-check_netbsd() {
+check_bsd() {
+  bsd_os=$1
+  if [ "$bsd_os" = netbsd ]; then bsd_name=NetBSD bsd_default_emacs=/usr/pkg/bin/emacs; else bsd_name=FreeBSD bsd_default_emacs=/usr/local/bin/emacs; fi
   ARCH=$(uname -m)
   case $ARCH in
     amd64 | x86_64) ARCH=amd64 ;;
     arm64 | aarch64) ARCH=arm64 ;;
     evbarm)
-      case $(uname -p 2>/dev/null || true) in
-        aarch64 | aarch64eb) ARCH=arm64 ;;
-        *) fail "LispM runs on amd64 and arm64 processors on NetBSD, not on $ARCH" ;;
-      esac ;;
-    *) fail "LispM runs on amd64 and arm64 processors on NetBSD, not on $ARCH" ;;
+      [ "$bsd_os" = netbsd ] || fail "LispM runs on amd64 and arm64 processors on $bsd_name, not on $ARCH"
+      case $(uname -p 2>/dev/null || true) in aarch64 | aarch64eb) ARCH=arm64 ;; *) fail "LispM runs on amd64 and arm64 processors on $bsd_name, not on $ARCH" ;; esac ;;
+    *) fail "LispM runs on amd64 and arm64 processors on $bsd_name, not on $ARCH" ;;
   esac
-  case ${LISPM_EMACS:-} in
-    '' | 30 | 31 | 32) ;;
-    *) fail "on NetBSD LISPM_EMACS is 30, 31, or 32, not $LISPM_EMACS" ;;
-  esac
-  if [ -n "${LISPM_EMACS_BIN:-}" ]; then
-    NETBSD_EMACS=$LISPM_EMACS_BIN
-  else
-    NETBSD_EMACS=$(command -v emacs 2>/dev/null || printf '%s\n' /usr/pkg/bin/emacs)
-  fi
-  SUDO=
-  if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! freebsd_emacs_ok "$NETBSD_EMACS"; then
-    command -v pkgin >/dev/null 2>&1 ||
-      fail "installing packages on NetBSD takes pkgin, which is not installed"
-    if [ "$(id -u)" = 0 ]; then
-      SUDO=
-    elif command -v sudo >/dev/null 2>&1; then
-      SUDO=sudo
-    elif command -v doas >/dev/null 2>&1; then
-      SUDO=doas
+  case ${LISPM_EMACS:-} in '' | 30 | 31 | 32) ;; *) fail "on $bsd_name LISPM_EMACS is 30, 31, or 32, not $LISPM_EMACS" ;; esac
+  BSD_EMACS=${LISPM_EMACS_BIN:-$(command -v emacs 2>/dev/null || printf '%s\n' "$bsd_default_emacs")}
+  SUDO='' BSD_PKG_MGR=''
+  if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! freebsd_emacs_ok "$BSD_EMACS"; then
+    if [ "$bsd_os" = netbsd ]; then
+      if command -v pkgin >/dev/null 2>&1; then BSD_PKG_MGR=pkgin
+      elif command -v pkg_add >/dev/null 2>&1; then BSD_PKG_MGR=pkg_add
+      else fail "installing packages on NetBSD takes pkgin or pkg_add, which is not installed"; fi
     else
-      fail "installing packages with pkgin takes root, sudo, or doas; install emacs (30.1+), git, and curl first, or run as root"
+      command -v pkg >/dev/null 2>&1 || fail "installing packages on FreeBSD takes pkg, which is not installed"
+      BSD_PKG_MGR=pkg
     fi
+    if [ "$(id -u)" = 0 ]; then SUDO=''
+    elif command -v sudo >/dev/null 2>&1; then SUDO=sudo
+    elif command -v doas >/dev/null 2>&1; then SUDO=doas
+    else fail "installing packages with $BSD_PKG_MGR takes root, sudo, or doas; install emacs (30.1+), git, and curl first, or run as root"; fi
   fi
 }
 
@@ -299,8 +264,7 @@ settle_places() {
   BACKUP=$LISPM_HOME/backup/LispM.app
   case $OS in
     linux) EMACS_PROGRAM=$LINUX_EMACS ;;
-    freebsd) EMACS_PROGRAM=$FREEBSD_EMACS ;;
-    netbsd) EMACS_PROGRAM=$NETBSD_EMACS ;;
+    freebsd | netbsd) EMACS_PROGRAM=$BSD_EMACS ;;
     *) EMACS_PROGRAM=$APP/Contents/MacOS/Emacs ;;
   esac
   # The launcher finds the user profile through the home directory of whoever
@@ -824,21 +788,13 @@ file_size() {
   fi
 }
 
-# Print the SHA-256 of FILE.
-# Leave sha256 available to command -v and to FreeBSD's sha256 -q,
-# and fall back to NetBSD's cksum -q -a sha256 when needed.
+# Print the SHA-256 of FILE (GNU sha256sum, FreeBSD sha256, macOS shasum, NetBSD cksum).
 file_sha256() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
-  elif command -v sha256 >/dev/null 2>&1; then
-    sha256 -q "$1"
-  elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | cut -d' ' -f1
-  elif command -v cksum >/dev/null 2>&1; then
-    cksum -q -a sha256 "$1"
-  else
-    fail "computing SHA-256 requires sha256sum, sha256, shasum, or cksum"
-  fi
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  elif command -v sha256 >/dev/null 2>&1; then sha256 -q "$1"
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
+  elif command -v cksum >/dev/null 2>&1; then cksum -q -a sha256 "$1"
+  else fail "computing SHA-256 requires sha256sum, sha256, shasum, or cksum"; fi
 }
 
 # Download URL to FILE, or the rest of it when FILE holds its start.  A
@@ -915,74 +871,43 @@ install_linux_emacs() {
   linux_apt "$deb" git ca-certificates
 }
 
-# Install GNU Emacs (30.1+), git, and curl with FreeBSD pkg when missing.
-install_freebsd_emacs() {
-  need_git=
-  need_curl=
-  need_emacs=
-  command -v git >/dev/null 2>&1 || need_git=git
-  command -v curl >/dev/null 2>&1 || need_curl=curl
-  if ! freebsd_emacs_ok "$EMACS_PROGRAM"; then
-    if [ -n "${LISPM_EMACS_BIN:-}" ]; then
-      fail "LISPM_EMACS_BIN ($LISPM_EMACS_BIN) is not GNU Emacs 30.1 or later"
-    fi
-    case ${LISPM_EMACS:-} in
-      31 | 32) need_emacs=emacs-devel ;;
-      *) need_emacs=emacs ;;
-    esac
-  fi
-  if [ -n "$need_git" ] || [ -n "$need_curl" ] || [ -n "$need_emacs" ]; then
-    # shellcheck disable=SC2086
-    set -- $need_emacs $need_git $need_curl
-    say "Installing $* with pkg"
-    if [ -n "$SUDO" ]; then
-      note "$SUDO may ask for your password."
-    fi
-    $SUDO env ASSUME_ALWAYS_YES=yes pkg install -y "$@" ||
-      fail "pkg could not install $*"
-    if [ -n "$need_emacs" ]; then
-      EMACS_PROGRAM=$(command -v emacs 2>/dev/null || printf '%s\n' /usr/local/bin/emacs)
-    fi
-  fi
-  freebsd_emacs_ok "$EMACS_PROGRAM" ||
-    fail "LispM needs GNU Emacs 30.1 or later on FreeBSD (try pkg install emacs or emacs-devel)"
-  if ! freebsd_emacs_has_xwidgets "$EMACS_PROGRAM"; then
-    note "Note: $EMACS_PROGRAM was built without xwidgets (FreeBSD's default pkg disables XWIDGETS)."
-    note "LispM Browser requires xwidgets; to enable it, build editors/emacs from FreeBSD ports with XWIDGETS=on."
-  fi
-}
+# Install GNU Emacs (30.1+), git, and curl on FreeBSD or NetBSD when missing.
+install_freebsd_emacs() { install_bsd_emacs freebsd; }
+install_netbsd_emacs() { install_bsd_emacs netbsd; }
 
-# Install GNU Emacs (30.1+), git, and curl with NetBSD pkgin when missing.
-install_netbsd_emacs() {
-  need_git=
-  need_curl=
-  need_emacs=
+install_bsd_emacs() {
+  bsd_os=$1 need_git='' need_curl='' need_emacs=''
   command -v git >/dev/null 2>&1 || need_git=git
   command -v curl >/dev/null 2>&1 || need_curl=curl
   if ! freebsd_emacs_ok "$EMACS_PROGRAM"; then
-    if [ -n "${LISPM_EMACS_BIN:-}" ]; then
-      fail "LISPM_EMACS_BIN ($LISPM_EMACS_BIN) is not GNU Emacs 30.1 or later"
-    fi
-    need_emacs=emacs
+    [ -z "${LISPM_EMACS_BIN:-}" ] || fail "LISPM_EMACS_BIN ($LISPM_EMACS_BIN) is not GNU Emacs 30.1 or later"
+    case $bsd_os.${LISPM_EMACS:-} in freebsd.31 | freebsd.32) need_emacs=emacs-devel ;; *) need_emacs=emacs ;; esac
   fi
   if [ -n "$need_git" ] || [ -n "$need_curl" ] || [ -n "$need_emacs" ]; then
     # shellcheck disable=SC2086
     set -- $need_emacs $need_git $need_curl
-    say "Installing $* with pkgin"
-    if [ -n "$SUDO" ]; then
-      note "$SUDO may ask for your password."
-    fi
-    $SUDO pkgin -y install "$@" ||
-      fail "pkgin could not install $*"
-    if [ -n "$need_emacs" ]; then
-      EMACS_PROGRAM=$(command -v emacs 2>/dev/null || printf '%s\n' /usr/pkg/bin/emacs)
-    fi
+    if [ "$bsd_os" = netbsd ]; then mgr=${BSD_PKG_MGR:-$(command -v pkgin >/dev/null 2>&1 && printf pkgin || printf pkg_add)} bsd_default_emacs=/usr/pkg/bin/emacs
+    else mgr=pkg bsd_default_emacs=/usr/local/bin/emacs; fi
+    say "Installing $* with $mgr"
+    [ -z "$SUDO" ] || note "$SUDO may ask for your password."
+    case $mgr in
+      pkg) $SUDO env ASSUME_ALWAYS_YES=yes pkg install -y "$@" ;;
+      pkgin) $SUDO pkgin -y install "$@" ;;
+      pkg_add) $SUDO pkg_add "$@" ;;
+    esac || fail "$mgr could not install $*"
+    [ -z "$need_emacs" ] || EMACS_PROGRAM=$(command -v emacs 2>/dev/null || printf '%s\n' "$bsd_default_emacs")
   fi
-  freebsd_emacs_ok "$EMACS_PROGRAM" ||
-    fail "LispM needs GNU Emacs 30.1 or later on NetBSD (try pkgin install emacs)"
+  if [ "$bsd_os" = netbsd ]; then
+    bsd_err="LispM needs GNU Emacs 30.1 or later on NetBSD (try pkgin install emacs)"
+    bsd_xw_why="NetBSD's default pkgin emacs disables xwidgets" bsd_xw_how="build editors/emacs30 from pkgsrc with xwidgets enabled"
+  else
+    bsd_err="LispM needs GNU Emacs 30.1 or later on FreeBSD (try pkg install emacs or emacs-devel)"
+    bsd_xw_why="FreeBSD's default pkg disables XWIDGETS" bsd_xw_how="build editors/emacs from FreeBSD ports with XWIDGETS=on"
+  fi
+  freebsd_emacs_ok "$EMACS_PROGRAM" || fail "$bsd_err"
   if ! freebsd_emacs_has_xwidgets "$EMACS_PROGRAM"; then
-    note "Note: $EMACS_PROGRAM was built without xwidgets (NetBSD's default pkgin emacs disables xwidgets)."
-    note "LispM Browser requires xwidgets; to enable it, build editors/emacs30 from pkgsrc with xwidgets enabled."
+    note "Note: $EMACS_PROGRAM was built without xwidgets ($bsd_xw_why)."
+    note "LispM Browser requires xwidgets; to enable it, $bsd_xw_how."
   fi
 }
 
