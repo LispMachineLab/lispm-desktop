@@ -74,6 +74,7 @@
 (require 'lispm-desktop-i18n)
 
 (declare-function lispm-desktop-activate "lispm-desktop-surface" ())
+(declare-function lispm-desktop-icon-side "surface/lispm-desktop-surface-render" ())
 (declare-function lispm-desktop-strip-edges "lispm-desktop-strip" ())
 (declare-function lispm-desktop-strip-select "lispm-desktop-strip" ())
 (declare-function lispm-desktop-finder-home "lispm-desktop-finder" ())
@@ -366,6 +367,28 @@ words between the sequences dimmed."
   "Return a blank line HEIGHT pixels tall."
   (concat (propertize " " 'display `(space :height (,height))) "\n"))
 
+(defun lispm-desktop-guide--navigation-width (back forward)
+  "Return pixels reserved at the right for BACK and FORWARD.
+Include the focus ring, gap, default ring and the right inset."
+  (+ (lispm-ui-push-button-width back) 4 6
+     (lispm-ui-push-button-width forward) 10 14))
+
+(defun lispm-desktop-guide--fit-buttons (frame)
+  "Widen FRAME on opening when the translated controls need more room."
+  (let* ((window (frame-root-window frame))
+         (required
+          (with-current-buffer (window-buffer window)
+            (+ (- lispm-desktop-guide--margin 4)
+               (lispm-ui-push-button-width (lispm-desktop-tr "Skip")) 4 6
+               (lispm-ui-push-button-width (lispm-desktop-tr "Show Me")) 4 6
+               (lispm-desktop-guide--navigation-width
+                (lispm-desktop-tr "Back") (lispm-desktop-tr "Next")))))
+         (extra (- required (window-body-width window t))))
+    (when (and (> extra 0) (not (lispm-desktop-app-window-rolled-p frame)))
+      ;; The window manager caps the request to the available desktop.
+      (lispm-desktop-apps-apply-window-geometry
+       frame (list nil nil (+ (frame-text-width frame) extra) nil)))))
+
 (defun lispm-desktop-guide--insert-buttons (step first last)
   "Insert the guide's buttons for STEP: at the left Skip, but on the LAST
 step, and Show Me, when STEP shows something; at the right Back, but on
@@ -379,12 +402,8 @@ the FIRST step, and Next, or Done on the LAST, which Return presses."
                                  :help (lispm-desktop-tr "Do what this step shows")))
   (let* ((back (lispm-desktop-tr "Back"))
          (forward (if last (lispm-desktop-tr "Done") (lispm-desktop-tr "Next")))
-         ;; The buttons' images: room for a focus ring about Back, for
-         ;; the default ring about Next, see `lispm-ui-push-button'.
-         (width (+ (lispm-ui-push-button-width back) 4
-                   6
-                   (lispm-ui-push-button-width forward) 10)))
-    (insert (propertize " " 'display `(space :align-to (- right (,(+ width 14))))))
+         (width (lispm-desktop-guide--navigation-width back forward)))
+    (insert (propertize " " 'display `(space :align-to (- right (,width)))))
     (lispm-ui-insert-push-button back #'lispm-desktop-guide-previous
                                  :help (lispm-desktop-tr "The step before") :disabled first)
     (insert (propertize " " 'display '(space :width (6))))
@@ -400,6 +419,8 @@ icon and title, what it says, its keys, and the buttons, Back but on the
 FIRST step, Done on the LAST, LIFT pixels lower than right under the keys."
   (let* ((properties (cdr step))
          (keys (lispm-desktop-guide--keys step))
+         ;; A dark look can be active over a light Emacs theme.
+         (ink (or (lispm-ui-color :text) (face-foreground 'default nil t)))
          (indent `(space :width (,lispm-desktop-guide--margin)))
          (caps (mapcar (lambda (entry) (lispm-desktop-guide--key-caps (car entry))) keys))
          (column (+ lispm-desktop-guide--margin 12
@@ -412,7 +433,8 @@ FIRST step, Done on the LAST, LIFT pixels lower than right under the keys."
                         'line-prefix indent)
             "\n")
     (insert (lispm-desktop-guide--gap 8))
-    (insert (propertize (lispm-desktop-tr (plist-get properties :text)) 'line-prefix indent 'wrap-prefix indent)
+    (insert (propertize (lispm-desktop-tr (plist-get properties :text))
+                        'face `(:foreground ,ink) 'line-prefix indent 'wrap-prefix indent)
             "\n")
     (when keys
       (insert (lispm-desktop-guide--gap 10))
@@ -420,7 +442,7 @@ FIRST step, Done on the LAST, LIFT pixels lower than right under the keys."
                   (insert (propertize (concat cap
                                               (propertize " " 'display `(space :align-to (,column)))
                                               (propertize (lispm-desktop-tr (nth 1 entry))
-                                                          'face 'lispm-ui-small))
+                                                          'face `(:inherit lispm-ui-small :foreground ,ink)))
                                       'line-prefix indent
                                       'wrap-prefix `(space :align-to (,column)))
                           "\n"))
@@ -477,6 +499,7 @@ window's bottom, as Apple Guide kept its own."
 (defun lispm-desktop-guide--fit (frame)
   "Make FRAME, the guide's window, as tall as its tallest step at its width,
 so that no step moves its buttons out of sight."
+  (lispm-desktop-guide--fit-buttons frame)
   (let* ((window (frame-root-window frame))
          (steps (lispm-desktop-guide--steps))
          (height (if (lispm-desktop-guide--measure-p window)
