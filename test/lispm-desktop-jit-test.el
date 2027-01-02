@@ -33,12 +33,39 @@
     (lispm-desktop-native-comp--prepare-workers)
     (lispm-desktop-native-comp--prepare-workers)
     (dolist (worker '(nil t))
-      (let ((comp-async-compilation worker) (comp-post-pass-hooks nil))
+      (let ((comp-async-compilation worker) (comp-post-pass-hooks nil)
+            (noninteractive t) (system-type 'darwin) calls)
         ;; Like comp-run, send the form through its printed representation.
-        (eval (read (prin1-to-string native-comp-async-env-modifier-form)) t)
+        (let* ((form (read (prin1-to-string native-comp-async-env-modifier-form)))
+               ;; Leave the test process and the native compiler untouched.
+               (probe (cl-subst 'always 'file-executable-p form))
+               (run (cl-subst 'lispm-desktop-test--renice 'call-process probe)))
+          (cl-letf (((symbol-function 'lispm-desktop-test--renice)
+                     (lambda (&rest args) (push args calls) 1)))
+            (eval run t)))
+        (should (equal calls (and worker
+                                  `(("/usr/bin/renice" nil nil nil "-n" "10" "-p"
+                                     ,(number-to-string (emacs-pid)))))))
         (let ((hooks (alist-get 'comp--final comp-post-pass-hooks)))
           (should (= (if worker 2 1) (length hooks)))
           (should (eq #'ignore (car (last hooks)))))))))
+
+(ert-deftest lispm-desktop-file-completion-users-live-for-one-prompt ()
+  "Only a file prompt shares a lookup and each caller owns its strings."
+  (with-temp-buffer
+    (setq-local minibuffer-exit-hook nil)
+    (let ((minibuffer-completing-file-name t) (count 0))
+      (cl-flet ((users ()
+                  (lispm-desktop-packages--users-for-completion
+                   (lambda () (list (format "user%d" (cl-incf count)))))))
+        (should (equal (users) '("user1")))
+        (cl-letf (((symbol-function 'minibufferp) (lambda (&optional _buffer) t)))
+          (let ((minibuffer-completing-file-name nil))
+            (should (equal (users) '("user2"))))
+          (aset (car (users)) 0 ?X)
+          (should (equal (users) '("user3")))
+          (run-hooks 'minibuffer-exit-hook)
+          (should (equal (users) '("user4"))))))))
 
 (ert-deftest lispm-desktop-jit-missing-trampolines ()
   "Respect custom caches and only ask a compiler for missing files."

@@ -37,11 +37,16 @@ loaded from that cache by the end of the run. Zero fails the check.
 The count excludes trampolines and libraries shipped with Emacs.
 The test does not wait for the compilation queue to drain.
 
-On macOS, Desktop's compiler workers load new libraries via their late
+On macOS, Desktop asks each background compiler to lower its own CPU
+priority. Desktop's compiler workers load new libraries via their late
 entry point first. The main process then loads and registers the compiled
 functions as usual. At startup Desktop also builds missing trampolines
-for Magit's two file-hook dependencies in the background. Both changes
+for Magit's two file-hook dependencies in the background. These changes
 apply to normal interactive sessions.
+
+In a macOS file prompt, the first completion of a home directory such
+as `~user` looks up the system user names. Further completion requests
+in that prompt reuse the list. Accepting or quitting the prompt clears it.
 
 The desktop Control Strip must be visible throughout the run. Before and
 after each action the test checks the desktop, its Control Strip child

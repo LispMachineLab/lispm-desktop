@@ -114,8 +114,29 @@ then be called without the click's event."
                      (fboundp 'lispm-desktop-deps-prefetch-packages))
             (lispm-desktop-deps-prefetch-packages reqs)))))))
 
+(defvar-local lispm-desktop-packages--file-users nil
+  "System user names for the current file prompt, cleared on exit.")
+
+(defun lispm-desktop-packages--forget-file-users ()
+  "Discard the current prompt's user names, including on quit."
+  (kill-local-variable 'lispm-desktop-packages--file-users))
+
+(defun lispm-desktop-packages--users-for-completion (lookup)
+  "Call LOOKUP once per file prompt for home directory completion.
+For a partial ~user, Emacs consults the same directory service for
+completion boundaries and again for the candidates.  Return private
+copies so callers cannot change the remaining completions."
+  (if (not (and minibuffer-completing-file-name (minibufferp)))
+      (funcall lookup)
+    (unless lispm-desktop-packages--file-users
+      (add-hook 'minibuffer-exit-hook #'lispm-desktop-packages--forget-file-users nil t)
+      (setq lispm-desktop-packages--file-users (funcall lookup)))
+    (mapcar #'copy-sequence lispm-desktop-packages--file-users)))
+
 (defun lispm-desktop-setup-completion-packages ()
   "Configure Orderless, Consult, Embark, Corfu, and Cape completion packages."
+  (when (and (lispm-desktop-macos-p) (not noninteractive))
+    (advice-add 'system-users :around #'lispm-desktop-packages--users-for-completion))
   (use-package orderless
     :init
     (setq completion-styles '(orderless basic)

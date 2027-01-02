@@ -111,6 +111,13 @@ xcrun says where it is: the one started as Emacs started, else one waited for."
   '(when (and (bound-and-true-p comp-async-compilation)
               (boundp 'comp-post-pass-hooks)
               (fboundp 'comp-ctxt-with-late-load))
+     ;; Run here so only the compiler and its children yield to the UI.
+     ;; A sandbox may deny the priority change.  Still compile as usual.
+     (when (and noninteractive (eq system-type 'darwin)
+                (file-executable-p "/usr/bin/renice"))
+       (with-demoted-errors "LispM compiler priority: %S"
+         (call-process "/usr/bin/renice" nil nil nil
+                       "-n" "10" "-p" (number-to-string (emacs-pid)))))
      (push (lambda (file)
              (with-demoted-errors "LispM first native load: %S"
                (when (and (stringp file) (comp-ctxt-with-late-load comp-ctxt))
