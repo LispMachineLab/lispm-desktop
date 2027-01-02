@@ -1,9 +1,10 @@
-"""Exercise the independent PNG gate with synthetic screenshots."""
+"""Exercise the independent PNG gate with synthetic and recorded screenshots."""
 
 # SPDX-License-Identifier: AGPL-3.0-or-later
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,6 +15,67 @@ from PIL.PngImagePlugin import PngInfo
 
 SCRIPT = Path(__file__).resolve().parents[1] / ".github" / "actions" / "visual-baseline" / "verify.py"
 KEY = "chat/welcome.png"
+
+
+class VisualRejectionTest(unittest.TestCase):
+    """Exercise the gate's negative assertion even while the PR base uses an older action."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.case = "lispm-desktop-visual-general"
+        self.base = self.root / "base"
+        source = Path(__file__).parent / "visual/baselines" / self.case
+        run = self.root / "actual/run-1"
+        (self.base / self.case).mkdir(parents=True)
+        events = []
+        for name in ("focus", "vim"):
+            with Image.open(source / f"{name}.png") as image:
+                events.append(dict(checkpoint=name, width=image.width, height=image.height))
+            shutil.copyfile(source / f"{name}.png", self.base / self.case / f"{name}.png")
+        shutil.copytree(self.base, run)
+        report = {"passed": True, "cases": [dict(name=self.case, passed=True, events=events)]}
+        (run / "report.json").write_text(json.dumps(report), encoding="utf-8")
+        self.target = run / self.case / "vim.png"
+
+    def probe(self, old="focus", *extra):
+        return subprocess.run(
+            [sys.executable, "-I", SCRIPT.with_name("assert_failure.py"),
+             "--baseline", self.base, "--actual", self.root / "actual",
+             "--swap", self.case, old, "vim", *extra],
+            capture_output=True, text=True, timeout=10,
+        )
+
+    def test_reject_stale_focus_and_preserve_capture(self):
+        original = self.target.read_bytes()
+        result = self.probe()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(original, self.target.read_bytes())
+        self.assertIn("vim.png rejected", result.stdout)
+
+    def test_candidate_is_the_active_reference(self):
+        candidate = shutil.copytree(self.base, self.root / "candidate")
+        (self.base / self.case / "vim.png").unlink()
+        result = self.probe("focus", "--candidate", candidate)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+    def test_unexpected_success_fails_the_probe(self):
+        result = self.probe("vim")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("got 0", result.stderr)
+
+    def test_invalid_evidence_cannot_pass_as_a_pixel_mismatch(self):
+        self.target.with_name("focus.png").write_bytes(b"invalid")
+        result = self.probe()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("got 2", result.stderr)
+
+    def test_unrelated_difference_cannot_pass_the_probe(self):
+        self.target.with_name("focus.png").write_bytes(self.target.read_bytes())
+        result = self.probe()
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Expected only a pixel mismatch", result.stderr)
 
 
 class VisualBaselineTest(unittest.TestCase):

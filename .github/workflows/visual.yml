@@ -99,5 +99,6 @@ jobs:
       - uses: ./policy/.github/actions/visual-baseline
         with:
           artifact: visual-results
+          assert-fail: lispm-desktop-visual-general focus vim
           seed-base: a62fe0c240d517dc8aadbb80aec0e8ffbde9cf5e
           seed-tree: 3c3b0e5ba5b22813c99a3ed7d60411342010a278

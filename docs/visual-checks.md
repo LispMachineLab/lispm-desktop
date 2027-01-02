@@ -71,6 +71,12 @@ Only the exact pre-installation commit and its recorded PNG tree can
 initialize the baseline. Other release profiles remain separate from this
 Linux default-profile comparison.
 
+After a successful comparison, CI checks that the verifier can fail. In
+a temporary copy it substitutes `focus.png` for `vim.png` in General while
+keeping the passing report. The verifier must exit 1 and identify a pixel
+mismatch at that checkpoint alone. An unexpected pass, invalid input or
+unrelated error fails CI. The same test applies to proposed references.
+
 To reproduce the comparison, unpack `visual-results` into a directory
 containing one `run-*` folder and choose a fresh output directory. Use
 Python 3.10+ with Pillow and the checkout at the PR base.
