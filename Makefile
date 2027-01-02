@@ -58,6 +58,7 @@ test:
 	  -L test/visual -L test/interaction -l test/lispm-desktop-automation-input-test.el \
 	  -l test/lispm-desktop-interaction-test.el \
 	  -l test/lispm-desktop-jit-test.el \
+	  -l test/lispm-desktop-scene-test.el \
 	  -l test/lispm-desktop-visual-pixels-test.el \
 	  -l test/lispm-desktop-visual-test.el \
 	  -l test/lispm-desktop-visual-controls-test.el \

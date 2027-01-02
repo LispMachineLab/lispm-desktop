@@ -15,6 +15,7 @@
 (require 'lispm-desktop-guide)
 (require 'lispm-desktop-surface)
 (require 'lispm-desktop-visual)
+(require 'lispm-desktop-visual-scene)
 
 (declare-function lispm-desktop-visual--icon "lispm-desktop-visual-scenarios" (id))
 (declare-function lispm-desktop-finder-frame "lispm-desktop-finder" ())
@@ -255,7 +256,9 @@
     (should (eq guide (selected-frame)))
     (should (frame-visible-p guide))
     (let* ((finder (lispm-desktop-finder-frame))
-           (marked (lispm-desktop-visual-capture "home-ring" :window screen)))
+           (marked (lispm-desktop-visual-capture "home-ring" :window screen))
+           (scene (when (eq lispm-desktop-look 'platinum)
+                    (lispm-desktop-visual-scene-check screen "home"))))
       (should (frame-visible-p finder))
       (let ((order (lispm-desktop-apps-windows-in-order screen)))
         (should (memq finder (cdr (memq guide order)))))
@@ -272,6 +275,7 @@
       (should-not lispm-desktop-guide--undo)
       (should (eq guide (selected-frame)))
       (let ((moved (lispm-desktop-visual-capture "editor-ring" :window screen)))
+        (when scene (lispm-desktop-visual-scene-check screen "editor" scene))
         (lispm-desktop-visual--require-ring idle moved editor)
         ;; The two icons can be vertically adjacent.  Check the band through
         ;; Home's centre, including both sides of its old ring.
