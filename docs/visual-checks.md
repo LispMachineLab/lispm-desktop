@@ -17,6 +17,71 @@ Emacs, bounds the run and checks the report. LispM drives its own keymaps,
 takes screenshots and decides pass or fail with ERT. ImageMagick counts
 changed pixels locally. No screen recording, OCR, model or OS mouse is used.
 
+## Replay a drawing without a running desktop
+
+Save this single data form as `demo.sexp`. Children paint in order in pixels
+from the top left. A group gives a stable name to related drawing commands.
+
+```lisp
+(scene 1 96 64
+  (rect 0 0 96 64 "#F5F5F5")
+  (group "status"
+    (circle 48 32 22 "#247653")
+    (path "M37 32L45 40L60 24" "none" "#FFFFFF" 4)))
+```
+
+```sh
+emacs -Q --batch -l lisp/lispm-desktop-scene.el \
+  -f lispm-desktop-scene-batch demo.sexp demo.png
+```
+
+Use `demo.svg` for a vector image with just Emacs. PNG output and capture
+also need `rsvg-convert` (`librsvg2-bin` on Debian). In Lisp, pass the data
+directly to `lispm-desktop-scene-svg` or `lispm-desktop-scene-png`. The
+renderer takes no display, window, buffer, font, theme or working directory
+from the application. It accepts data, never arbitrary Lisp expressions.
+
+| Node | Meaning |
+| --- | --- |
+| `(rect x y width height fill)` | Solid rectangle |
+| `(circle cx cy radius fill)` | Solid circle |
+| `(path d fill stroke pen)` | SVG path data, round caps and joins |
+| `(group name node ...)` | Unique string name with ordered children |
+| `(label text ink x baseline outline ...)` | Readable text for assertions, relative glyph paths for painting |
+| `(sprite x y width height data)` | One embedded, non-interlaced, 8-bit RGB or RGBA PNG in base64 |
+
+Paths use explicit uppercase M, L, H, V, Q, C and Z commands with space-separated decimal coordinates.
+Paint is an absolute `#RRGGBB` string or `"none"`. To change the wording of
+a label, regenerate its outlines when capturing. A renderer needs no font
+files because the scene already contains those outlines.
+
+To test layout, load `lispm-desktop-scene-geometry` and call
+`(lispm-desktop-scene-check-label label rect :align 'center :tolerance 2 :baseline 18)`.
+The assertion measures the actual glyph outlines including Bézier extrema
+before clipping. A two-pixel optical tolerance applies to centering only.
+Overflow and a wrong baseline still fail. It measures visible ink. Spaces and text
+omitted before drawing need separate checks.
+
+The first capture adapter reads the **default Platinum desktop icon layer**.
+To save it from a running Desktop with that surface displayed, evaluate
+
+```elisp
+(require 'lispm-desktop-scene-surface)
+(with-current-buffer (lispm-desktop-buffer)
+  (lispm-desktop-scene-write
+   (lispm-desktop-scene-surface (plist-get (cdr lispm-desktop--image) :data)
+                                lispm-desktop--hits)
+   "~/desktop.sexp"))
+```
+
+The adapter checks icon geometry against the actual hit regions. It refuses
+external wallpaper and unsupported layers. The Guide test checks the Home
+and Editor targets directly in the data, including deliberately missing
+and misplaced marks. It replays Home in a fresh batch process with an empty
+font configuration and checks the result against the original drawing.
+The only allowance is one level per 8-bit channel for alpha rounding.
+The existing screenshot checks continue to run on all their original scenes.
+
 ## Pick the cost and scope
 
 | Command | What runs |

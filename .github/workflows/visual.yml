@@ -33,7 +33,7 @@ jobs:
         run: |
           apt-get update -q
           DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-            ca-certificates git make python3 emacs-gtk imagemagick xvfb xauth \
+            ca-certificates git make python3 emacs-gtk imagemagick librsvg2-bin xvfb xauth \
             fonts-dejavu-core fonts-dejavu-mono fonts-noto-cjk
       - uses: actions/checkout@v7
         with:
@@ -57,6 +57,10 @@ jobs:
           ref: 5384bf1b26e389932a6b15c1d1b9a57d97307916
           path: .deps/lispm-auth
           persist-credentials: false
+      - name: Test standalone scene rendering without a display
+        run: |
+          command -v rsvg-convert && command -v magick || exit 1
+          emacs -Q --batch -L lisp -l test/lispm-desktop-scene-test.el -f ert-run-tests-batch-and-exit
       - name: Test visual scenarios
         env:
           VISUAL_PROFILE: ${{ inputs.profile || 'default' }}
