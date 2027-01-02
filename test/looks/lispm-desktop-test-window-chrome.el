@@ -27,6 +27,29 @@
 
 ;;; Code:
 
+(ert-deftest lispm-desktop-platinum-measures-the-displayed-placards-once ()
+  "Share one rendering within a draw and refresh it on the next draw."
+  (let* ((original '("outer"))
+         (mode-line-format original)
+         (gap (propertize " " 'display '(space :align-to (100))))
+         (calls 0)
+         right)
+    (cl-letf (((symbol-function 'lispm-desktop-platinum-mode-line-right)
+               (lambda () (cl-incf calls) right))
+              ;; Batch Emacs has no displayed mode line to measure.
+              ((symbol-function 'format-mode-line)
+               (lambda (marker)
+                 (should (eq marker 'mode-line-format-right-align))
+                 (should (eq (cadr (memq marker mode-line-format)) right))
+                 gap)))
+      (dolist (text '("100%%" "changed"))
+        (setq right (propertize text 'keymap lispm-desktop-platinum--grow-map))
+        (let ((line (lispm-desktop-platinum--aligned-right)))
+          (should (eq (cadr line) gap))
+          (should (eq (caddr line) right))
+          (should (eq mode-line-format original))))
+      (should (= calls 2)))))
+
 (ert-deftest lispm-desktop-test-finder-first-frame-clears-left-icon-column ()
   "Keep a margin outside the frame when the desktop has room for it."
   (let ((room 1200)

@@ -307,10 +307,17 @@ resized; tiled and side windows cannot."
               (lispm-desktop-platinum-space (if (lispm-desktop-tty-p) 1 16)))
             (lispm-desktop-platinum-space (lispm-desktop-px 3)))))
 
+(defun lispm-desktop-platinum--aligned-right ()
+  "Measure and show the same right-hand placards for this window."
+  ;; Emacs formats everything after the alignment marker to measure it.
+  ;; Give it the rendered string so it needn't build the placards twice.
+  (let* ((right (lispm-desktop-platinum-mode-line-right))
+         (mode-line-format (list 'mode-line-format-right-align right)))
+    (list "" (format-mode-line 'mode-line-format-right-align) right)))
+
 (defconst lispm-desktop-platinum-mode-line-format
   '((:eval (lispm-desktop-platinum-mode-line-left))
-    mode-line-format-right-align
-    (:eval (lispm-desktop-platinum-mode-line-right)))
+    (:eval (lispm-desktop-platinum--aligned-right)))
   "The mode line of every window: its bottom edge, laid out as Mac OS 9's.")
 
 ;;;; Window frames
