@@ -893,7 +893,7 @@ install_bsd_emacs() {
     case $mgr in
       pkg) $SUDO env ASSUME_ALWAYS_YES=yes pkg install -y "$@" ;;
       pkgin) $SUDO pkgin -y install "$@" ;;
-      pkg_add) $SUDO pkg_add "$@" ;;
+      pkg_add) $SUDO pkg_add -U "$@" ;;
     esac || fail "$mgr could not install $*"
     [ -z "$need_emacs" ] || EMACS_PROGRAM=$(command -v emacs 2>/dev/null || printf '%s\n' "$bsd_default_emacs")
   fi

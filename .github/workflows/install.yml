@@ -232,7 +232,7 @@ jobs:
           release: '10.1'
           mem: 4096
           prepare: |
-            /usr/sbin/pkg_add curl git
+            /usr/sbin/pkg_add -U curl git
           run: |
             set -eu
             uname -a
