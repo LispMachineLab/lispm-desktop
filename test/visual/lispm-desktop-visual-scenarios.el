@@ -161,6 +161,7 @@
 (ert-deftest lispm-desktop-visual-genera-welcome ()
   "Capture the full native Genera workstation welcome screen and Who-Line."
   :tags '(lispm-visual)
+  (lispm-desktop-genera--desktop-version)
   (let ((lispm-desktop-look 'genera)
         (lispm-desktop-theme 'genera)
         (lispm-desktop-directory "/opt/lispm-desktop/")
@@ -174,10 +175,15 @@
       (lispm-desktop-visual--with-listener
        'desktop
        (lambda (prompt)
-         (lispm-desktop-visual-wait-for-text "This machine is LISPM-HOST")
-         (lispm-desktop-visual-wait-for-text "Dynamic Lisp Listener 1")
-         (lispm-desktop-visual-wait-for-text (concat prompt "█"))
-         (lispm-desktop-visual-capture "ready"))))))
+         (let ((remap (face-remap-add-relative 'default :background "#FFFFFF" :foreground "#000000")))
+           (unwind-protect
+               (progn
+                 (redisplay t)
+                 (lispm-desktop-visual-wait-for-text "This machine is LISPM-HOST")
+                 (lispm-desktop-visual-wait-for-text "Dynamic Lisp Listener 1")
+                 (lispm-desktop-visual-wait-for-text (concat prompt "█"))
+                 (lispm-desktop-visual-capture "ready"))
+             (face-remap-remove-relative remap))))))))
 
 (defun lispm-desktop-visual--focus-action (action ready previous)
   "Focus ACTION and check its pixels and those of PREVIOUS against READY."
