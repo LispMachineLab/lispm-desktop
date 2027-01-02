@@ -31,12 +31,7 @@
               (lispm-desktop-installer-screen-start)
               (require 'lispm-desktop-deps)
               (lispm-desktop-deps-enable-fast-install)
-              (lispm-desktop-installer-screen-watch-deps)
-              (lispm-desktop-deps-prefetch-projects)
-              (when (locate-library "lispm-kit-i18n")
-                (lispm-desktop-installer-screen-complete 'lispm-ui))
-              (require 'lispm-desktop)
-              (lispm-desktop-installer-screen-complete 'desktop)
+              (lispm-desktop-deps-bootstrap (lambda () (require 'lispm-desktop)))
               (setq started t))
           (error
            (when (fboundp 'lispm-desktop-deps-disable-fast-install)

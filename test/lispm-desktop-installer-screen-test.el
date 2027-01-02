@@ -221,6 +221,49 @@
                     #'lispm-desktop-installer-screen-stop)))
       (should lispm-desktop-installer-screen--failure))))
 
+(ert-deftest lispm-desktop-installer-screen-test-small-notices ()
+  "Keep every action on the first screen of a short, narrow pane."
+  (save-window-excursion
+    (lispm-desktop-installer-screen-test--isolated
+      (split-window-right 36)
+      (split-window-below 14)
+      (dolist (lispm-desktop-installer-screen-language '(en-US en-GB zh-Hans zh-Hant ja fr de))
+        (dolist (locked '(nil t))
+          (if locked
+              (lispm-desktop-installer-screen-locked #'ignore #'ignore)
+            (lispm-desktop-installer-screen-fail "Preparing: lispm-ui"))
+          (with-current-buffer (window-buffer)
+            (let ((flat (replace-regexp-in-string "[ \n]" "" (buffer-string))))
+              (should (= (window-start) (point-min)))
+              (should (<= (count-lines (point-min) (point-max)) (window-body-height)))
+              (dolist (row (split-string (buffer-string) "\n" t))
+                (should (<= (string-width row) (window-body-width))))
+              (dolist (instruction (if locked
+                                       '("Press Return or r to unlock and start LispM."
+                                         "Press C-r to reset a forgotten password and start LispM."
+                                         "Press q to quit.")
+                                     '("Press q to dismiss this page.")))
+                (should (string-search
+                         (string-replace " " "" (lispm-desktop-installer-screen--tr instruction))
+                         flat)))))
+          (lispm-desktop-installer-screen-stop))))))
+
+(ert-deftest lispm-desktop-installer-screen-test-dismiss-before-long-stage ()
+  "Keep the dismissal key visible even if the failed operation takes many rows."
+  (save-window-excursion
+    (lispm-desktop-installer-screen-test--isolated
+      (split-window-right 36)
+      (split-window-below 14)
+      (lispm-desktop-installer-screen-fail (apply #'concat (make-list 30 "Preparing package ")))
+      (with-current-buffer (window-buffer)
+        (should (> (count-lines (point-min) (point-max)) (window-body-height)))
+        (goto-char (point-min))
+        (forward-line (window-body-height))
+        (let ((visible (buffer-substring-no-properties (point-min) (point))))
+          (should (string-search "Pressqtodismissthispage."
+                                 (replace-regexp-in-string "[ \n]" "" visible)))
+          (should-not (string-search "Correct the problem" visible)))))))
+
 (ert-deftest lispm-desktop-installer-screen-test-i18n-and-substage-progress ()
   (lispm-desktop-installer-screen-test--isolated
     (let ((lispm-desktop-installer-screen--active t)

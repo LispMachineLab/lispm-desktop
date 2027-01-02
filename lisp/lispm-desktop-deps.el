@@ -70,6 +70,8 @@
 (require 'lispm-desktop-store-installer)
 
 (declare-function lispm-desktop-tr "lispm-desktop-i18n" (message &rest args))
+(declare-function lispm-desktop-installer-screen-watch-deps "lispm-desktop-installer-screen" ())
+(declare-function lispm-desktop-installer-screen-complete "lispm-desktop-installer-screen" (stage))
 (declare-function lispm-finder-choose-file "lispm-finder-choose" (&rest keys))
 (declare-function package-desc-archive-location "package" (desc))
 
@@ -802,6 +804,36 @@ its :version, is brought up to date, see `lispm-desktop-deps--catch-up'."
         (dolist (dep missing)
           (unless (package-installed-p (car dep) (cadr dep))
             (package-install (car dep))))))))
+
+;;;; Startup
+
+(defun lispm-desktop-deps-bootstrap (load-desktop)
+  "Watch startup stages while prefetching projects and calling LOAD-DESKTOP.
+The installer screen must already be started.  Count Desktop only after
+its loader returns successfully."
+  (lispm-desktop-installer-screen-watch-deps)
+  (lispm-desktop-deps-prefetch-projects)
+  (when (locate-library "lispm-kit-i18n")
+    (lispm-desktop-installer-screen-complete 'lispm-ui))
+  (funcall load-desktop)
+  (lispm-desktop-installer-screen-complete 'desktop))
+
+(defun lispm-desktop-deps-ensure-startup ()
+  "Make the projects required by Desktop loadable in startup order."
+  (lispm-desktop-deps-ensure 'lispm-ui)
+  (lispm-desktop-deps-ensure 'lispm-finder)
+  (lispm-desktop-deps-ensure 'lispm-browser)
+  ;; Agent depends on Auth, but an unavailable Auth must not block Desktop.
+  (condition-case err
+      (progn
+        (lispm-desktop-deps-ensure-auth)
+        (when (fboundp 'lispm-desktop-installer-screen-complete)
+          (lispm-desktop-installer-screen-complete 'lispm-auth)))
+    (error (display-warning 'lispm-desktop
+                            (format "LispM Auth could not be installed: %s. Password protection is unavailable."
+                                    (error-message-string err)) :warning)))
+  (lispm-desktop-deps-ensure 'lispm)
+  (lispm-desktop-deps-ensure 'lispm-kernel))
 
 ;;;; Saying what installs
 

@@ -55,7 +55,7 @@
           (unless (and (display-graphic-p) (image-type-available-p 'svg))
             (error "Visual checks require a graphical Emacs with SVG support"))
           ;; Fail before Desktop dependency discovery can try package-vc.
-          (dolist (library '("lispm-kit-i18n" "lispm-ui" "lispm-exec"))
+          (dolist (library '("lispm-kit-i18n" "lispm-ui" "lispm-exec" "lispm-auth"))
             (unless (locate-library library)
               (error "Missing local library %s" library)))
           (lispm-desktop-visual--discover)
