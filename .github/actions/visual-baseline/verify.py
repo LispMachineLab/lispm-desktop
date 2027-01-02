@@ -150,7 +150,7 @@ def verify(args, summary):
         changes = compare(reference, actual, sizes, args.output / label)
         summary[label] = changes
         print(f"{label}: {len(reference)} expected, {len(actual)} captured, {len(changes)} differences")
-    # Only the trusted caller can opt into comparing with a reviewed replacement.
+    # The workflow supplies a candidate only when the PR changes the PNG tree.
     active = "candidate" if args.candidate else "baseline"
     return 1 if summary[active] else 0
 

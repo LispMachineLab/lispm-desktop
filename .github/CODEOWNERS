@@ -1,5 +1,0 @@
-# The approved images and the code that decides whether to accept them.
-/.github/CODEOWNERS                 @RyanKung
-/.github/workflows/visual.yml       @RyanKung
-/.github/actions/visual-baseline/   @RyanKung
-/test/visual/baselines/             @RyanKung

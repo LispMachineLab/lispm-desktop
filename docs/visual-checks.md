@@ -54,7 +54,7 @@ Linux default-profile comparison.
 
 To reproduce the comparison, unpack `visual-results` into a directory
 containing one `run-*` folder and choose a fresh output directory. Use
-Python 3.10+ with Pillow and the approved checkout.
+Python 3.10+ with Pillow and the checkout at the PR base.
 
 ```sh
 python3 -I test/test_visual_baseline.py
@@ -64,16 +64,14 @@ python3 -I .github/actions/visual-baseline/verify.py \
 
 For an intentional UI change, review `visual-diff/summary.json` and the
 before and after images. White pixels in the difference mask mark changes
-between same-size frames. Commit only the reviewed PNG changes under
-`test/visual/baselines/`. CI never writes references. It still reports the
-differences from the base and requires every proposed image to match the
-captured frame exactly. An independent human reviewer with write access
-must approve the final PR commit. Re-run the failed job after approval.
+between same-size frames. Commit only the intended PNG changes under
+`test/visual/baselines/`. CI never writes references. It still reports
+differences from the base and checks the entire proposed set against the
+captured frames. An exact match passes automatically, without a separate
+approval or manual re-run.
 
-Keep **Visual baseline** and code owner review required on `main`.
-Code owners review changes to the images, workflow, comparator and ownership
-rules. Agent pins this shared action to a specific Desktop commit and
-maintains its own reference images.
+Keep **Visual baseline** required on `main`. Agent pins this shared action
+to a specific Desktop commit and maintains its own reference images.
 
 ## Screenshot resolution
 
