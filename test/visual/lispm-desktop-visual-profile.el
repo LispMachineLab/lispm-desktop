@@ -17,15 +17,16 @@
       native-comp-enable-subr-trampolines nil
       inhibit-startup-screen t
       initial-frame-alist
-      '((no-accept-focus . t) (no-focus-on-map . t)
+      `((no-accept-focus . t) (no-focus-on-map . t)
         (undecorated . t) (z-group . below)
-        (width . 100) (height . 34)
+        (width . ,(string-to-number (getenv "LISPM_VISUAL_COLS")))
+        (height . ,(string-to-number (getenv "LISPM_VISUAL_ROWS")))
         (menu-bar-lines . 0) (tool-bar-lines . 0)
         (internal-border-width . 0) (vertical-scroll-bars . nil)))
 
 ;; The launcher can time out while a background Cocoa instance still
 ;; waits for input.  Stop this disposable process as well.
-(run-at-time 75 nil #'kill-emacs 2)
+(run-at-time 140 nil #'kill-emacs 2)
 
 (provide 'lispm-desktop-visual-profile)
 ;;; lispm-desktop-visual-profile.el ends here

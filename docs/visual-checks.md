@@ -10,12 +10,56 @@ make test-visual
 ```
 
 The second command starts a fresh graphical Emacs with a temporary home.
-It loads the Desktop surface, editor, UI and local process library.
+It loads the Desktop surface, editor, bundled Finder, UI and local process library.
 It disables the built-in agent and does not load the user's init file,
 Agent checkout, model client or package installer. Python only launches
 Emacs, bounds the run and checks the report. LispM drives its own keymaps,
 takes screenshots and decides pass or fail with ERT. ImageMagick counts
 changed pixels locally. No screen recording, OCR, model or OS mouse is used.
+
+## Pick the cost and scope
+
+| Command | What runs |
+| --- | --- |
+| `make test-visual` | One English Platinum session, PNGs up to 640×480 |
+| `make test-visual VISUAL_PROFILE=all` | All release profiles, one private process per profile |
+| `make test-visual VISUAL_PROFILE=compact` | Only the narrow Win3 session in Simplified Chinese |
+| `make test-visual VISUAL_RESOLUTION=320x240` | Smaller artifacts for quick local checks |
+| `make test-visual VISUAL_PROFILE=all VISUAL_RESOLUTION=native` | Full detail for release review |
+
+The [workflow](../.github/workflows/visual.yml) runs the default profile
+on pull requests touching the visual surfaces or harness. Run **Visual checks**
+manually for the release matrix. The job uses Xvfb, runs one Make target and
+keeps the output for seven days. New scenario files require no YAML edits.
+
+The [profile table](../scripts/test-visual.py) pairs the seven language
+catalogs with Platinum, Win3, OS/2, Neon, Phosphor and Genera at different
+frame sizes. Each profile checks that Desktop, UI and Finder have named
+catalogs for its language before taking screenshots.
+`all` checks for catalogs missing from the table. It tries
+every profile even if an earlier one fails. The table samples combinations.
+It does not cover every permutation of fonts, platforms, languages and sizes.
+
+### Screenshot resolution
+
+`VISUAL_RESOLUTION` sets a **maximum PNG size** in physical pixels. It
+preserves the aspect ratio, never enlarges the frame and does not change
+layout or input coordinates. A 1432×1088 Retina frame fits into 640×480 as
+632×480. For one-pixel lines, small color changes or an exact release
+reference, use `native`. Downsampling can hide fine differences.
+
+```elisp
+;; The ordinary screenshot API still defaults to native resolution.
+(lispm-desktop-automation-screenshot :window 'selected :resolution '(640 480))
+;; A single critical checkpoint can override the suite default.
+(lispm-desktop-visual-capture "hairline" :resolution 'native)
+```
+
+The `desktop_screenshot` tool accepts `resolution` as a string such as
+`"640x480"` or `"native"`. AppKit draws into a bitmap at the requested
+size. With `x-export-frames` or an older loaded NS snapshot module,
+ImageMagick resizes the native PNG locally if necessary. The capture
+returns the actual dimensions and scale on each axis.
 
 ## Requirements and artifacts
 
@@ -36,22 +80,28 @@ a passing `report.json`. A missing report, timeout, empty suite, skipped
 scenario, missing checkpoint, setup error or failed assertion blocks the
 check. A process that fails during startup may only leave a log.
 
-The report records the display, font, look, language, test names, PNG paths,
-dimensions, scale factors, compared regions and changed pixel counts.
+The report records the display, font, look, language, frame and PNG sizes,
+covered and missing IDs, test names, PNG paths, step inputs, scale factors,
+compared regions and changed pixel counts. Use synthetic test data only.
+The matrix has an overall `report.json` and one report per profile.
 On a pixel mismatch, `NAME.diff.png` marks changed pixels in white within
-the compared area. The runner also tries to capture `failure.png` before
-ERT restores its windows. A failed diagnostic leaves the original error intact.
+the compared area. The runner also tries to capture `failure.png` at native
+resolution before ERT restores its windows. A failed diagnostic leaves
+the original error intact.
 
 ## Two ways to check a release
 
-1. **Transition checks** run on every invocation. Selecting Home must
-   change the icon and label pixels and leave the editor icon alone. Down reverses those
-   roles. Escape must restore the original desktop pixel for pixel. On the
-   welcome screen, Tab must visibly focus the New File button. Clicking
-   the command prompt restores it. Typing and submitting `(+ 40 2)` must
-   show the local result `42`. A second expression yields `52`. The pixels
-   of the first result digit must change in place, so clearing the input
-   cannot satisfy the assertion. These checks need no reference images.
+1. **Transition checks** run on every invocation without reference images.
+   The desktop walks its registered icons by mouse and keyboard. It
+   checks the look's selection treatment, an unaffected peer, wraparound
+   and exact restoration. Genera has a root Listener instead of icons,
+   so it checks editing, abort and recovery. The editor walks every
+   available welcome action in both directions, verifies each focus
+   indicator and clicks back into the prompt. The Listener checks editing,
+   history and local evaluation. Changing `42` to `52` must change the first
+   digit in place. Finder operates on a private directory and checks
+   hidden files, click selection, range extension and contraction, select
+   all, prefix search, opening a folder, history and parent navigation.
 2. **Reference checks** additionally compare every named checkpoint with
    its image from a reviewed run. Use this mode to catch a persistent
    layout or color change that survives a round trip.
@@ -61,41 +111,49 @@ make test-visual LISPM_UI=../lispm-ui LISPM_KERNEL=../lispm-kernel/lisp \
   VISUAL_BASELINE=/path/to/reviewed/run-directory
 ```
 
-Keep separate references per platform, Emacs build, fonts, scale and
-window geometry. Keep the reference directory outside the new run.
+Keep separate references per platform, Emacs build, fonts, resolution,
+scale and window geometry. For `VISUAL_PROFILE=all` give the matrix root
+as `VISUAL_BASELINE`. For a single profile use its own directory.
+Keep the reference directory outside the new run.
 The runner never creates or updates a reference. Missing images and
-different dimensions fail. Review intentional changes before promoting a
-new run. The default suite uses English and Platinum, and covers two real
-views. It does not exercise installation, the complete startup sequence
-or other applications.
+different dimensions fail. A reviewed checkpoint that is no longer
+exercised fails too. Review intentional changes before promoting a
+new run. These checks do not launch every application, run installation
+or drive the entire startup sequence.
 
 ## Add a scenario
 
-Add a trusted ERT test tagged `lispm-visual` to
-[the scenarios](../test/visual/lispm-desktop-visual-scenarios.el). Choose
+Add a trusted ERT test tagged `lispm-visual` to a file named
+`test/visual/*-scenarios.el`. The launcher discovers these files in
+sorted order. See [Finder](../test/visual/lispm-desktop-finder-scenarios.el)
+and [Desktop](../test/visual/lispm-desktop-visual-scenarios.el). Choose
 a unique test name and checkpoint names using letters, digits, underscores
 or hyphens. Reserve `failure` for diagnostics. Mount a deterministic fixture,
 then exercise the normal input handlers. The tests share a process. Bind
 or reset any extra state your scenario introduces.
 
 ```elisp
-(ert-deftest lispm-desktop-visual-previous-icon ()
-  "Press Up on a clean desktop and check that selection wraps."
+(ert-deftest lispm-desktop-visual-prompt-round-trip ()
+  "Type and clear a local expression."
   :tags '(lispm-visual)
-  (switch-to-buffer (lispm-desktop-buffer))
-  (lispm-desktop--render (selected-window))
-  (should-not lispm-desktop--selected)
-  (let ((idle (lispm-desktop-visual-capture "idle")))
-    (lispm-desktop-automation-key "<up>")
-    (should (eq lispm-desktop--selected 'trash))
-    (lispm-desktop-visual-compare
-     idle (lispm-desktop-visual-capture "trash")
-     :region (lispm-desktop-visual--icon 'trash) :min 32 :max nil)
-    (lispm-desktop-automation-key "<escape>")
-    (lispm-desktop-visual-compare
-     idle (lispm-desktop-visual-capture "restored"))))
+  (lispm-desktop-visual--with-listener
+   'editor
+   (lambda (prompt)
+     (let ((idle (lispm-desktop-visual-step "idle" :see (concat prompt "█"))))
+       (lispm-desktop-visual-step "input" :type "7" :see "7█" :changed idle)
+       (lispm-desktop-visual-step "clear" :key "DEL" :same idle)
+       (should (equal lispm-desktop-genera--listener-input ""))))))
 ```
 
+- `lispm-desktop-visual-step` accepts one of `:key`, `:type` or `:click`
+  (visible text). It optionally waits for `:see`, takes the named shot,
+  compares it with `:changed` or `:same` and returns the capture. Add
+  `:region` to isolate the control and `:min` to require more changed pixels.
+- For a registry of controls, declare expected IDs before traversal with
+  `(lispm-desktop-visual-expect-coverage 'toolbar ids)`. After each control's
+  assertions, call `(lispm-desktop-visual-cover 'toolbar id)`. Empty lists,
+  duplicate entries, unknown IDs or unvisited controls fail the scenario.
+  Counts describe these declared checks only.
 - `lispm-desktop-automation-key` sends one bound Emacs key sequence.
   `lispm-desktop-automation-type` plays characters through the keymap,
   including control characters. Only supply trusted fixtures.
