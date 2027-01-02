@@ -15,6 +15,7 @@
 (declare-function lispm-desktop-visual-run "lispm-desktop-visual" (output &optional baseline))
 (declare-function lispm-ui-look-apply "lispm-ui-look-presets" (look &optional palette))
 (declare-function lispm-desktop-automation-parse-resolution "lispm-desktop-automation" (value))
+(declare-function lispm-kit-i18n-catalog "lispm-kit-i18n" (domain &optional language))
 (defvar lispm-desktop-language)
 (defvar lispm-desktop-languages)
 (defvar lispm-ui-language)
@@ -31,6 +32,16 @@
   (dolist (file (directory-files lispm-desktop-visual--source t
                                  "\\`[[:alnum:]_-]+-scenarios\\.el\\'"))
     (load file nil t t)))
+
+(defun lispm-desktop-visual--check-language (language)
+  "Require the catalogs for LANGUAGE before testing localized layouts."
+  (unless (assq language lispm-desktop-languages)
+    (error "Unknown visual language %s" language))
+  ;; Kit returns an unnamed, empty catalog for a missing file.  English
+  ;; catalogs can legitimately have no translated strings.
+  (dolist (domain '(lispm-desktop lispm-ui lispm-finder))
+    (unless (plist-get (lispm-kit-i18n-catalog domain language) :name)
+      (error "Missing or unnamed %s catalog for %s" domain language))))
 
 (defun lispm-desktop-visual-main ()
   "Run release scenarios and exit the test process."
@@ -55,8 +66,7 @@
                  (*lispm-desktop-visual-resolution*
                   (lispm-desktop-automation-parse-resolution (getenv "LISPM_VISUAL_RESOLUTION")))
                  (echo-keystrokes 0))
-            (unless (assq lispm-desktop-language lispm-desktop-languages)
-              (error "Unknown visual language %s" lispm-desktop-language))
+            (lispm-desktop-visual--check-language lispm-desktop-language)
             (pcase look
               ('win3 (require 'lispm-desktop-win3))
               ('os2 (require 'lispm-desktop-os2))

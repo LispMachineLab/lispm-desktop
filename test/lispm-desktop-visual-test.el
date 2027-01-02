@@ -12,6 +12,17 @@
 
 (require 'ert-x)
 (require 'lispm-desktop-visual)
+(require 'lispm-desktop-visual-main)
+
+(ert-deftest lispm-desktop-visual-test-rejects-missing-localized-catalogs ()
+  "Reject a silent fallback to source strings in any rendered domain."
+  (dolist (missing '(lispm-desktop lispm-ui lispm-finder nil))
+    (cl-letf (((symbol-function 'lispm-kit-i18n-catalog)
+               (lambda (domain _language)
+                 (unless (eq domain missing) '(:name "English (US)")))))
+      (if missing
+          (should-error (lispm-desktop-visual--check-language 'en-US))
+        (lispm-desktop-visual--check-language 'en-US)))))
 
 (cl-defun lispm-desktop-visual-test--shot (&key path &allow-other-keys)
   "Record the displayed buffer name at PATH as a fake Retina capture."

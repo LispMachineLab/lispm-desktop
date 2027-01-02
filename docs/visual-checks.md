@@ -34,7 +34,9 @@ keeps the output for seven days. New scenario files require no YAML edits.
 
 The [profile table](../scripts/test-visual.py) pairs the seven language
 catalogs with Platinum, Win3, OS/2, Neon, Phosphor and Genera at different
-frame sizes. `all` checks for catalogs missing from the table. It tries
+frame sizes. Each profile checks that Desktop, UI and Finder have named
+catalogs for its language before taking screenshots.
+`all` checks for catalogs missing from the table. It tries
 every profile even if an earlier one fails. The table samples combinations.
 It does not cover every permutation of fonts, platforms, languages and sizes.
 
