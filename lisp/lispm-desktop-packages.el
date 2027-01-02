@@ -187,6 +187,25 @@ then be called without the click's event."
                          evil-emacs-state-map))
         (lispm-desktop-bind-clipboard-keys map)))))
 
+(defun lispm-desktop-packages--possible-worktree-p (&optional file)
+  "Let Magit check FILE or this buffer when Git could find a repository.
+Magit's auto-revert hook can run twice during mode selection.  Outside
+a repository each check otherwise launches Git twice.  Only rule out
+ordinary local directories, without caching across visits."
+  (or file (not buffer-file-name)
+      (getenv "GIT_DIR") (getenv "GIT_WORK_TREE")
+      (file-remote-p default-directory) (file-remote-p buffer-file-name)
+      (condition-case nil
+          ;; Git searches physical parents, including those above HOME.
+          ;; A linked worktree has a .git file, a bare repository a HEAD.
+          (let ((dir (file-truename default-directory)))
+            (while (and dir
+                        (not (file-exists-p (expand-file-name ".git" dir)))
+                        (not (file-exists-p (expand-file-name "HEAD" dir))))
+              (setq dir (file-name-parent-directory dir)))
+            dir)
+        (file-error t))))
+
 (defun lispm-desktop-setup-common-packages ()
   "Set up common packages."
   (setq make-backup-files nil
@@ -217,6 +236,9 @@ then be called without the click's event."
 
   (use-package magit
     :commands magit-status)
+  (with-eval-after-load 'magit-autorevert
+    (advice-add 'magit-turn-on-auto-revert-mode-if-desired :before-while
+                #'lispm-desktop-packages--possible-worktree-p))
 
   (use-package vertico
     :init (vertico-mode 1))
@@ -276,9 +298,8 @@ then be called without the click's event."
     (yas-global-mode 1)))
 
 (defun lispm-desktop-setup-tab-bar ()
-  "Set up the tab bar, which the desktop's menu bar is drawn on, and its
-tabs as workspaces, each owning its own buffers.  LispM's terminal has
-neither."
+  "Set up the desktop menu bar and workspace tabs on the tab bar.
+Each workspace owns its buffers.  LispM's terminal has neither."
   ;; The tab bar is the menu bar; its items come from `lispm-desktop-setup-platinum'.
   (use-package tab-bar
     :ensure nil

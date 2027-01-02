@@ -39,23 +39,29 @@
 ;; lispm-desktop-early.el mends both before anything is compiled, and the
 ;; App Store's installer does in the Emacs of its own it runs with -Q,
 ;; where advice on primitives compiles trampolines at once.
+;;
+;; In an interactive session, move the first load of newly compiled
+;; libraries and the compilation of file-hook trampolines off the UI
+;; thread.  Emacs still handles all advice and JIT registration.
 
 ;;; Code:
 
 (defvar native-comp-driver-options)
+(defvar native-comp-async-env-modifier-form)
+(defvar native-comp-eln-load-path)
+(declare-function comp-eln-load-path-eff "comp-common" ())
+(declare-function comp-trampoline-filename "comp-common" (subr-name))
 
 (defconst lispm-desktop-native-comp--tools-sdk-lib
   "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/lib"
   "Where the command line tools keep the SDK's libraries.")
 
 (defvar lispm-desktop-native-comp--xcrun nil
-  "The xcrun started as Emacs starts to say where the SDK of xcode-select's
-choice is, a process, or nil.")
+  "The xcrun process locating the selected SDK at startup, or nil.")
 
 (defun lispm-desktop-native-comp--ask-xcrun ()
-  "Start xcrun saying where the SDK of xcode-select's choice is, in the
-background: it takes most of a tenth of a second, which comp.el's loading
-then need not wait for.  Emacs starts it, as nothing else runs this early."
+  "Ask xcrun for the selected SDK in the background.
+Start the lookup early so loading comp.el can overlap it."
   (setq lispm-desktop-native-comp--xcrun
         (ignore-errors
           (make-process :name "lispm-xcrun" :buffer (generate-new-buffer " *lispm-xcrun*" t)
@@ -63,8 +69,7 @@ then need not wait for.  Emacs starts it, as nothing else runs this early."
                         :connection-type 'pipe :noquery t :sentinel #'ignore))))
 
 (defun lispm-desktop-native-comp--xcrun-said ()
-  "Return the SDK the xcrun started as Emacs started said, waiting for the
-rest of it, or nil when it failed."
+  "Wait for the startup xcrun and return its SDK path, or nil on failure."
   (let ((process lispm-desktop-native-comp--xcrun))
     (setq lispm-desktop-native-comp--xcrun nil)
     (while (process-live-p process)
@@ -97,21 +102,82 @@ xcrun says where it is: the one started as Emacs started, else one waited for."
   "The driver options comp.el gives macOS, which it would have once loaded.")
 
 (defun lispm-desktop-native-comp--driver-options (options)
-  "Return OPTIONS, native compilation's driver options, building for macOS
-11 or later unless they say for which already."
+  "Return OPTIONS with a macOS 11 target unless one is already set."
   (if (string-search "-mmacosx-version-min=" (mapconcat #'identity options " "))
       options
     (append options '("-mmacosx-version-min=11.0"))))
 
+(defconst lispm-desktop-native-comp--worker-form
+  '(when (and (bound-and-true-p comp-async-compilation)
+              (boundp 'comp-post-pass-hooks)
+              (fboundp 'comp-ctxt-with-late-load))
+     (push (lambda (file)
+             (with-demoted-errors "LispM first native load: %S"
+               (when (and (stringp file) (comp-ctxt-with-late-load comp-ctxt))
+                 (native-elisp-load file t))))
+           (alist-get 'comp--final comp-post-pass-hooks)))
+  "Load each new ELN on macOS in its compiler process first.
+Use only the late entry point, which does not run the package's top
+level.  The parent still loads and registers the result as usual,
+even if this optional first load fails.")
+
+(defun lispm-desktop-native-comp--prepare-workers ()
+  "Keep the existing compiler setup and append our worker form once."
+  (let ((form (bound-and-true-p native-comp-async-env-modifier-form)))
+    (unless (and (eq (car-safe form) 'progn)
+                 (member lispm-desktop-native-comp--worker-form (cdr form)))
+      (setq native-comp-async-env-modifier-form
+            `(progn ,form ,lispm-desktop-native-comp--worker-form)))))
+
+(defun lispm-desktop-native-comp--build-trampolines (names)
+  "Start one batch compiler for the missing trampolines in NAMES."
+  ;; Run the SDK fix before the subprocess inherits LIBRARY_PATH.
+  (require 'comp)
+  (let ((default-directory invocation-directory)
+        (print-length nil) (print-level nil))
+    (make-process
+     :name "lispm-file-advice" :noquery t :connection-type 'pipe
+     :command
+     (list (expand-file-name invocation-name invocation-directory)
+           "-Q" "--batch" "--eval"
+           (prin1-to-string
+            `(progn
+               (require 'comp)
+               (let ((native-comp-eln-load-path ',native-comp-eln-load-path)
+                     (native-comp-driver-options ',native-comp-driver-options)
+                     (comp-running-batch-compilation t))
+                 (mapc #'comp-trampoline-compile ',names)))))
+     :sentinel #'ignore)))
+
+(defun lispm-desktop-native-comp--prepare-file-advice ()
+  "Build missing trampolines for Magit's file hooks in the background.
+On the first visit Magit loads llama and with-editor, which advise
+these primitives.  Let Emacs find the results in its normal ABI cache.
+If the worker fails or the user visits a file first, Emacs still
+installs the advice in the usual way."
+  (when (and (eq (bound-and-true-p native-comp-enable-subr-trampolines) t)
+             (bound-and-true-p native-comp-jit-compilation)
+             (not (bound-and-true-p comp-no-spawn))
+             (not (get-process "lispm-file-advice"))
+             (require 'comp-common nil t))
+    (let ((dirs (comp-eln-load-path-eff)) missing)
+      (dolist (name '(all-completions make-process))
+        (let ((file (comp-trampoline-filename name)))
+          (unless (locate-file file dirs '(""))
+            (push name missing))))
+      (when missing
+        (lispm-desktop-native-comp--build-trampolines missing)))))
+
 (defun lispm-desktop-native-comp-mend ()
-  "Make native compilation work on macOS: build for macOS 11 or later, and
-link with the chosen developer directory's SDK.
-The driver options are set at once, not only once comp.el is loaded: the
-Emacsen compiling packages in the background take the ones this Emacs has
-when it starts them, which comp-run.el does before comp.el is loaded."
+  "Configure native compilation and its background workers on macOS.
+Target macOS 11 or later and link with the selected SDK.  Set driver
+options early because comp-run.el can start workers before comp.el
+loads.  Interactive sessions also prepare file advice in parallel."
   (when (and (eq system-type 'darwin)
              (fboundp 'native-comp-available-p)
              (native-comp-available-p))
+    (unless noninteractive
+      (lispm-desktop-native-comp--prepare-workers))
     ;; comp.el's defcustom keeps a value set before it is loaded.
     (setq native-comp-driver-options
           (lispm-desktop-native-comp--driver-options
@@ -128,7 +194,10 @@ when it starts them, which comp-run.el does before comp.el is loaded."
       (when-let* ((paths (getenv "LIBRARY_PATH"))
                   ((string-search lispm-desktop-native-comp--tools-sdk-lib paths))
                   (lib (lispm-desktop-native-comp--sdk-lib)))
-        (setenv "LIBRARY_PATH" (lispm-desktop-native-comp--library-path paths lib))))))
+        (setenv "LIBRARY_PATH" (lispm-desktop-native-comp--library-path paths lib))))
+    (unless noninteractive
+      (with-demoted-errors "Preparing file advice: %S"
+        (lispm-desktop-native-comp--prepare-file-advice)))))
 
 (provide 'lispm-desktop-native-comp)
 ;;; lispm-desktop-native-comp.el ends here

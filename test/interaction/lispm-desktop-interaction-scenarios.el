@@ -49,6 +49,7 @@
 (defun lispm-desktop-interaction--start ()
   "Verify application identity, initial desktop and kernel handshake."
   (should (eq window-system 'ns))
+  (should (lispm-desktop-interaction--native-jit-p))
   (should (file-equal-p invocation-directory
                         (expand-file-name "Contents/MacOS" (getenv "LISPM_CHECK_APP"))))
   (should (file-equal-p user-emacs-directory (getenv "LISPM_STATE_DIR")))
@@ -68,18 +69,33 @@
      "Kernel handshake" (lambda () (lispm-kernel-runtime-hello runtime)) 10)
     runtime))
 
+(defun lispm-desktop-interaction--click (position)
+  "Dispatch a primary press and release at POSITION through its live keymap."
+  (lispm-desktop-display--teach-mouse-events)
+  (lispm-desktop-automation--play
+   (window-frame (posn-window position))
+   (vector (list 'down-mouse-1 position) (list 'mouse-1 position))))
+
 (defun lispm-desktop-interaction--open-editor (_index)
   "Select the live Emacs desktop icon and press Return."
-  (pcase-let ((`(,_ ,left ,top ,right ,_) (assq 'editor lispm-desktop--hits))
-              (`(,x ,y . ,_) (window-inside-pixel-edges)))
-    ;; Avoid compiling trampolines for the automation driver's synthetic
-    ;; pointer functions.  Never move the machine's real pointer.
-    (let ((native-comp-enable-subr-trampolines nil))
-      (lispm-desktop-automation-click (+ x (/ (+ left right) 2))
-                                      (+ y top (/ lispm-desktop-icon-size 2))
-                                      :window 'desktop)))
-  (unless (eq lispm-desktop--selected 'editor)
-    (signal 'lispm-desktop-interaction-error '("Missed editor icon")))
+  (pcase-let* ((frame (lispm-desktop-automation--input-frame 'desktop))
+               (window (frame-selected-window frame))
+               (buffer (window-buffer window))
+               (hits (buffer-local-value 'lispm-desktop--hits buffer))
+               (`(,_ ,left ,top ,right ,_) (should (assq 'editor hits)))
+               (`(,x ,y . ,_) (window-inside-pixel-edges window))
+               (position (posn-at-x-y (+ x (/ (+ left right) 2))
+                                      (+ y top (/ lispm-desktop-icon-size 2)) frame)))
+    (unless (and position (eq (posn-window position) window) (not (posn-area position))
+                 (eq (lispm-desktop--item-at (list 'down-mouse-1 position)) 'editor))
+      (signal 'lispm-desktop-interaction-error '("Missing editor icon")))
+    ;; The desktop drag tracker polls even on release.  Both its anchor
+    ;; and its sample are in window body pixels.  Tabs use the events alone.
+    (cl-letf (((symbol-function 'lispm-desktop--pointer)
+               (lambda (target) (and (eq target window) (posn-x-y position)))))
+      (lispm-desktop-interaction--click position))
+    (unless (eq (buffer-local-value 'lispm-desktop--selected buffer) 'editor)
+      (signal 'lispm-desktop-interaction-error '("Missed editor icon"))))
   (lispm-desktop-automation-key "RET" :window 'desktop))
 
 (defun lispm-desktop-interaction--sidebar-p (view)
@@ -109,8 +125,7 @@
                        (posn-at-point point strip)))))
     (unless (and position (eq view (lispm-desktop-editor--tab-at position)))
       (signal 'lispm-desktop-interaction-error (list "Missing tab" view)))
-    (let ((native-comp-enable-subr-trampolines nil))
-      (lispm-desktop-automation--click-position position))))
+    (lispm-desktop-interaction--click position)))
 
 (defun lispm-desktop-interaction--tabs ()
   "Alternate the Shells and Agents tabs with the live session list enabled."
@@ -197,6 +212,25 @@ Require ordered chunks, progress during input and a bounded drain."
               (list "Kernel stalled or restarted" sent during completed chunks)))
     (list :kernelJobs sent :completedDuringInput during :chunks chunks)))
 
+(defun lispm-desktop-interaction--git-file (source)
+  "Visit a tracked copy of SOURCE and check Magit's auto-revert hook."
+  (let* ((directory (expand-file-name "~/repo/"))
+         (file (expand-file-name "doc.el" directory)))
+    (make-directory directory)
+    (copy-file source file)
+    (let ((default-directory directory))
+      (should (eql 0 (call-process "git" nil nil nil "init" "-q")))
+      (should (eql 0 (call-process "git" nil nil nil "add" "--" "doc.el"))))
+    (let ((target (file-truename file)))
+      (lispm-desktop-interaction-check
+       "first-git-file" :p95-ms 2000 :max-ms 2000
+       :action (lambda (_)
+                 (lispm-desktop-automation-type "\C-x\C-f~/repo/doc.el\r" :window 'editor))
+       :ready (lambda (_)
+                (and (lispm-desktop-interaction--showing-p target)
+                     (bound-and-true-p magit-auto-revert-mode)
+                     (buffer-local-value 'auto-revert-mode (get-file-buffer file))))))))
+
 (defun lispm-desktop-interaction--journey ()
   "Exercise one continuous session from the desktop to the busy editor."
   (let ((runtime (lispm-desktop-interaction--start)))
@@ -210,18 +244,20 @@ Require ordered chunks, progress during input and a bounded drain."
     (lispm-desktop-interaction--require-strip 'editor)
     (let ((files (lispm-desktop-interaction--files)))
       (lispm-desktop-interaction--switch files)
-      (prog1 (lispm-desktop-interaction--traffic runtime files)
+      (let ((traffic (lispm-desktop-interaction--traffic runtime files)))
         (lispm-desktop-interaction--tabs)
+        (lispm-desktop-interaction--git-file (aref files 0))
         (lispm-desktop-interaction--require-strip 'finish)
-        (should (eq runtime (lispm-desktop-interaction--kernel)))))))
+        (should (lispm-desktop-interaction--native-jit-p))
+        (should (eq runtime (lispm-desktop-interaction--kernel)))
+        (let ((units (lispm-desktop-interaction--jit-units)))
+          (should (> units 0))
+          (append traffic (list :nativeJitUnits units)))))))
 
 (defun lispm-desktop-interaction-main ()
   "Run the full Desktop session and return whether all budgets held."
-  ;; Keep synchronous native compilation out of the bytecode profile too.
-  (let ((native-comp-enable-subr-trampolines
-         (and (equal (getenv "LISPM_CHECK_JIT") "1") native-comp-enable-subr-trampolines)))
-    (lispm-desktop-interaction-run
-     (getenv "LISPM_CHECK_RUN") #'lispm-desktop-interaction--journey)))
+  (lispm-desktop-interaction-run
+   (getenv "LISPM_CHECK_RUN") #'lispm-desktop-interaction--journey))
 
 (provide 'lispm-desktop-interaction-scenarios)
 ;;; lispm-desktop-interaction-scenarios.el ends here

@@ -57,6 +57,7 @@ test:
 	  -l test/lispm-desktop-welcome-test.el \
 	  -L test/visual -L test/interaction -l test/lispm-desktop-automation-input-test.el \
 	  -l test/lispm-desktop-interaction-test.el \
+	  -l test/lispm-desktop-jit-test.el \
 	  -l test/lispm-desktop-visual-pixels-test.el \
 	  -l test/lispm-desktop-visual-test.el \
 	  -l test/lispm-desktop-visual-controls-test.el \
@@ -88,7 +89,6 @@ test-interaction:
 	python3 -B scripts/test-interaction.py --app "$(LISPM_APP)" --ui "$(LISPM_UI)" \
 	  --agent "$(LISPM_AGENT)" --browser "$(LISPM_BROWSER)" --auth "$(LISPM_AUTH)" \
 	  --kernel "$(LISPM_KERNEL)" --output "$(INTERACTION_OUTPUT)" \
-	  $(if $(filter 1 true,$(INTERACTION_JIT)),--jit) \
 	  $(if $(INTERACTION_ELPA),--elpa "$(INTERACTION_ELPA)") \
 	  --program "$(or $(LISPM_KERNEL_PROGRAM),$(LISPM_KERNEL)/../build/lispm-kernel)"
 

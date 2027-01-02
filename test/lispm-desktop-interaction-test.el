@@ -14,6 +14,34 @@
 (require 'ert-x)
 (require 'lispm-desktop-interaction)
 
+(defvar native-comp-jit-compilation)
+(defvar native-comp-enable-subr-trampolines)
+(defvar comp-loaded-comp-units-h)
+
+(ert-deftest lispm-desktop-interaction-test-requires-jit-and-trampolines ()
+  "Reject a disabled compiler or disabled advice trampolines."
+  (let ((native-comp-jit-compilation nil)
+        (native-comp-enable-subr-trampolines t))
+    (should-not (lispm-desktop-interaction--native-jit-p))
+    (setq native-comp-jit-compilation t)
+    (when (and (fboundp 'native-comp-available-p) (native-comp-available-p))
+      (should (lispm-desktop-interaction--native-jit-p)))
+    (setq native-comp-enable-subr-trampolines nil)
+    (should-not (lispm-desktop-interaction--native-jit-p))))
+
+(ert-deftest lispm-desktop-interaction-test-counts-loaded-native-packages ()
+  "Only count ELNs from the new profile actually loaded by the parent."
+  (ert-with-temp-directory user-emacs-directory
+    (let ((comp-loaded-comp-units-h (make-hash-table :test #'equal)))
+      (dolist (name '("system.eln" "eln-cache/version/subr--trampoline-message.eln"
+                      "eln-cache/version/loaded.eln" "eln-cache/version/unloaded.eln"))
+        (let ((file (expand-file-name name user-emacs-directory)))
+          (make-directory (file-name-directory file) t)
+          (with-temp-file file)
+          (unless (string-suffix-p "/unloaded.eln" file)
+            (puthash file t comp-loaded-comp-units-h))))
+      (should (= 1 (lispm-desktop-interaction--jit-units))))))
+
 (ert-deftest lispm-desktop-interaction-test-nearest-rank-and-inclusive-limits ()
   "Preserve sample order and enforce the tail and single worst stall separately."
   (let* ((samples (vconcat [100] (number-sequence 1 19)))

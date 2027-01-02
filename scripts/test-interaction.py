@@ -39,7 +39,6 @@ def profile(args, home, run):
     env = dict(HOME=str(home), PATH=os.environ["PATH"], SHELL="/bin/sh",
                LISPM_HOME=str(user.parent), LISPM_STATE_DIR=str(user),
                LISPM_CHECK_DESKTOP=str(ROOT), LISPM_CHECK_RUN=str(run),
-               LISPM_CHECK_JIT="1" if args.jit else "0",
                LISPM_CHECK_PATH=os.pathsep.join(str(p.resolve()) for p in paths),
                LISPM_KERNEL_PROGRAM=str(args.program.resolve()),
                CODEX_HOME=str(home / ".codex"))
@@ -98,9 +97,11 @@ def launch(app, home, run, user, settings):
 def summarize(report):
     """Print each gate and fail closed on an incomplete or failed run."""
     cases = report["cases"]
+    units = (report["details"] or {}).get("nativeJitUnits")
     print(f"{report['app']}  Emacs {report['emacs']}  JIT={report['nativeJit']}  "
           f"Control Strip={report['controlStrip']}")
     passed = (report["passed"] is True and bool(cases) and report["display"] == "ns"
+              and report["nativeJit"] is True and type(units) is int and units > 0
               and report["controlStrip"] is True)
     if report["error"]:
         print(report["error"], file=sys.stderr)
@@ -129,8 +130,6 @@ def main():
     for name in ("ui", "agent", "browser", "auth", "kernel", "program", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--elpa", type=Path)
-    parser.add_argument("--jit", action="store_true",
-                        help="Keep the Desktop default for background native compilation")
     args = parser.parse_args()
     for folder, library in [(args.ui, "lispm-ui"), (args.agent, "lispm-agent"),
                             (args.browser, "lispm-browser"), (args.auth, "lispm-auth"),

@@ -18,6 +18,7 @@
 
 (declare-function lispm-desktop-apps-screen "lispm-desktop-apps" ())
 (defvar lispm-desktop-strip-buffer-name)
+(defvar comp-loaded-comp-units-h)
 
 (define-error 'lispm-desktop-interaction-error "Desktop interaction failed")
 (define-error 'lispm-desktop-interaction-timeout "Desktop response timed out"
@@ -25,6 +26,28 @@
 
 (defvar *lispm-desktop-interaction-cases* nil
   "Completed or interrupted steps of this run, newest first.")
+
+(defun lispm-desktop-interaction--native-jit-p ()
+  "Return non-nil when native compilation is available and JIT is enabled."
+  (and (fboundp 'native-comp-available-p)
+       (native-comp-available-p)
+       (bound-and-true-p native-comp-enable-subr-trampolines)
+       (eq (bound-and-true-p native-comp-jit-compilation) t)))
+
+(defun lispm-desktop-interaction--jit-units ()
+  "Count libraries loaded by this process from its initially empty ELN cache.
+Exclude advice trampolines and the native libraries shipped with Emacs."
+  (let ((cache (expand-file-name "eln-cache/" user-emacs-directory))
+        (count 0))
+    (when (bound-and-true-p comp-loaded-comp-units-h)
+      (maphash
+       (lambda (file _unit)
+         (when (and (string-suffix-p ".eln" file)
+                    (not (string-prefix-p "subr--trampoline-" (file-name-nondirectory file)))
+                    (file-in-directory-p file cache))
+           (cl-incf count)))
+       comp-loaded-comp-units-h))
+    count))
 
 (defun lispm-desktop-interaction--control-strip-visible-p ()
   "Check for a visible Control Strip and its rendered Appearance module."
@@ -153,7 +176,7 @@ when at least one measurement completed and all checks passed."
                         (cl-every (lambda (c) (eq (plist-get c :passed) t)) cases)))
            (report (list :passed (if passed t :false) :error (or problem :null)
                          :app (or (getenv "LISPM_CHECK_APP") :null) :emacs emacs-version
-                         :nativeJit (if (bound-and-true-p native-comp-jit-compilation) t :false)
+                         :nativeJit (if (lispm-desktop-interaction--native-jit-p) t :false)
                          :controlStrip (if (lispm-desktop-interaction--control-strip-visible-p) t :false)
                          :display (symbol-name (window-system))
                          :details (or details :null) :cases (vconcat cases)))

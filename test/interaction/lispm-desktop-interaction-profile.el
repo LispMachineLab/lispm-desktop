@@ -23,11 +23,6 @@
 (load (expand-file-name "early-init.el" (getenv "LISPM_CHECK_DESKTOP")) nil t)
 (setq load-path (append (parse-colon-path (getenv "LISPM_CHECK_PATH")) load-path))
 
-;; The disposable profile always starts with an empty native cache.  Use
-;; installed bytecode without rebuilding third-party packages on each run.
-(unless (equal (getenv "LISPM_CHECK_JIT") "1")
-  (setq native-comp-jit-compilation nil))
-
 ;; A returning user with no private data or startup prompts.
 (dolist (option '((lispm-desktop-language . en-US)
                   (lispm-desktop-editing-style . emacs)

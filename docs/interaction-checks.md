@@ -1,8 +1,8 @@
 # Interaction performance in LispM.app
 
-Run on Apple silicon in a logged-in macOS session with LispM.app, Python 3
-and SBCL. Use sibling checkouts of lispm-ui, lispm-agent, lispm-browser,
-lispm-auth and lispm-kernel as for `make test`.
+Run on Apple silicon in a logged-in macOS session with LispM.app, Python 3,
+Git, SBCL and a working native compiler. Use sibling checkouts of lispm-ui,
+lispm-agent, lispm-browser, lispm-auth and lispm-kernel as for `make test`.
 
 ```sh
 make test-interaction INTERACTION_ELPA="$HOME/.lispm/user/elpa"
@@ -28,10 +28,20 @@ LispM.app loads this checkout's early init, init and Desktop setup. The
 [profile](../test/interaction/lispm-desktop-interaction-profile.el) selects
 English, Platinum and Emacs keybindings. It skips onboarding, credential
 prompts, automatic updates, terminal setup and external launchers.
-The editor's Agents and Shells tabs stay active. The default run uses
-installed package bytecode and avoids rebuilding the empty native cache.
-To include native compilation with the same limits, use `INTERACTION_JIT=1`
-or the workflow's JIT option.
+The editor's Agents and Shells tabs stay active.
+
+Every run starts with an empty native cache. Desktop must have native
+JIT compilation and advice trampolines enabled. The report records
+`details.nativeJitUnits`, the number of native libraries the app has
+loaded from that cache by the end of the run. Zero fails the check.
+The count excludes trampolines and libraries shipped with Emacs.
+The test does not wait for the compilation queue to drain.
+
+On macOS, Desktop's compiler workers load new libraries via their late
+entry point first. The main process then loads and registers the compiled
+functions as usual. At startup Desktop also builds missing trampolines
+for Magit's two file-hook dependencies in the background. Both changes
+apply to normal interactive sessions.
 
 The desktop Control Strip must be visible throughout the run. Before and
 after each action the test checks the desktop, its Control Strip child
@@ -42,7 +52,9 @@ minibuffer opens and closes and the editor's scroll bars appear or resize.
 Elisp inside the new application finds the live icon and tab positions.
 It sends press and release events through Desktop's input driver and
 types through the active keymaps. Only the test instance receives input.
-The driver uses no system mouse, screen recording or external UI automation.
+During the icon press the drag tracker reads the simulated pointer's
+window coordinates. The driver uses no system mouse, screen recording
+or external UI automation.
 
 | In order, in one session | Samples | p95 limit | Single worst limit |
 | --- | ---: | ---: | ---: |
@@ -52,6 +64,13 @@ The driver uses no system mouse, screen recording or external UI automation.
 | Cycle through all 16 buffers with C-x left and C-x right | 60 | 50 ms | 250 ms |
 | Repeat with a kernel job submitted on each switch | 60 | 50 ms | 250 ms |
 | Alternate clicks on Shells and Agents | 40 | 100 ms | 500 ms |
+| Visit a tracked 500-line file with C-x C-f and verify auto-revert | 1 | 2,000 ms | 2,000 ms |
+
+The first 16 files live outside Git. After the click burst the suite
+creates a local repository in the disposable home and stages a copy of
+the first file. Timing for this last visit includes Magit's first use of
+the repository. Both Magit's global mode and the buffer's auto-revert
+mode must be active when the file appears.
 
 Each target must initially be absent. Timing starts before dispatch and
 ends after redisplay when the expected buffer's first line or the expected
