@@ -71,6 +71,8 @@
 (declare-function lispm-desktop-sidebar-select "lispm-desktop-sidebar" (view))
 (declare-function lispm-desktop-terminal-buffer-p "lispm-desktop-interface" (buffer))
 (declare-function lispm-desktop-main-area--windows "lispm-desktop-interface" ())
+(declare-function lispm-desktop-main-area--corrupted-p "lispm-desktop-interface" (&optional frame))
+(declare-function lispm-desktop-main-area-ensure "lispm-desktop-interface" (&optional frame fallback-buffer))
 (declare-function lispm-desktop-main-area-display-file "lispm-desktop-interface" (buffer alist))
 (declare-function lispm-desktop-workspace-enter "lispm-desktop-interface" (name &optional directory))
 (declare-function lispm-desktop-workspace-show-alone "lispm-desktop-interface" (buffer))
@@ -378,6 +380,9 @@ tabs are drawn again when its width changed.  This is a buffer-local
 
 (defun lispm-desktop-editor--show-strip ()
   "Put the title strip across the top of the selected frame, once."
+  (when (and (fboundp 'lispm-desktop-main-area--corrupted-p)
+             (lispm-desktop-main-area--corrupted-p))
+    (lispm-desktop-main-area-ensure))
   (let ((buffer (lispm-desktop-editor--strip-buffer)))
     (lispm-desktop-editor--render-strip)
     (unless (get-buffer-window buffer)
@@ -437,6 +442,10 @@ floating editor, are left alone."
                      (not (eq frame lispm-desktop-editor--frame))))
       (let ((strip (get-buffer-window lispm-desktop-editor-strip-buffer-name)))
         (cond ((lispm-desktop-editor--in-workspace-p)
+               (when (and (fboundp 'lispm-desktop-main-area--corrupted-p)
+                          (lispm-desktop-main-area--corrupted-p frame))
+                 (lispm-desktop-main-area-ensure frame)
+                 (setq strip (get-buffer-window lispm-desktop-editor-strip-buffer-name)))
                (unless strip (lispm-desktop-editor--restore-chrome)))
               (strip (delete-window strip)))))))
 

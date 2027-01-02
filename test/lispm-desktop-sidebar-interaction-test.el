@@ -701,5 +701,121 @@
         (push-button)
         (should opened)))))
 
+(defun lispm-desktop-sidebar-test--corrupt-to-side-only (agents-buf)
+  "Reduce the selected frame to a corrupted side-window-only tree with AGENTS-BUF."
+  (require 'lispm-desktop-interface)
+  (let ((ignore-window-parameters t))
+    (delete-other-windows (selected-window)))
+  (let ((left (display-buffer-in-side-window
+               agents-buf
+               '((side . left) (slot . -1) (dedicated . t)
+                 (window-parameters (no-delete-other-windows . t)
+                                    (no-other-window . t))))))
+    (let ((ignore-window-parameters t))
+      (delete-other-windows left))
+    left))
+
+(ert-deftest lispm-desktop-main-area-ensure-recovers-side-window-only-frame ()
+  "Recovering a side-window-only frame clears root `window-side' and avoids recursion."
+  (let ((agents-buf (generate-new-buffer "*Agents*"))
+        (strip-buf (generate-new-buffer " *Emacs-test*"))
+        (chat-buf (generate-new-buffer "*test-chat*")))
+    (unwind-protect
+        (save-window-excursion
+          (lispm-desktop-sidebar-test--corrupt-to-side-only agents-buf)
+          ;; Re-adding a top side window reproduces the corrupted root with side=left.
+          (display-buffer-in-side-window
+           strip-buf '((side . top) (slot . 0) (dedicated . t)
+                       (window-parameters (no-delete-other-windows . t)
+                                          (no-other-window . t))))
+          (should (lispm-desktop-main-area--corrupted-p))
+          (should (eq (window-parameter (frame-root-window) 'window-side) 'left))
+          (let ((main (lispm-desktop-main-area-ensure nil chat-buf)))
+            (should (window-live-p main))
+            (should-not (lispm-desktop-main-area--corrupted-p))
+            (should-not (window-parameter (frame-root-window) 'window-side))
+            (should (eq (window-buffer main) chat-buf))
+            (should (eq (window-parameter (get-buffer-window agents-buf) 'window-side) 'left))
+            ;; `window-state-put' must succeed without `max-lisp-eval-depth' recursion.
+            (let ((ws (window-state-get (frame-root-window) t)))
+              (window-state-put ws (frame-root-window) 'safe)
+              (should (consp (lispm-desktop-platinum-main-windows)))
+              (should-not (window-parameter (frame-root-window) 'window-side)))))
+      (dolist (buf (list agents-buf strip-buf chat-buf))
+        (when (buffer-live-p buf) (kill-buffer buf))))))
+
+(ert-deftest lispm-desktop-editor-show-strip-recovers-corrupted-root ()
+  "Showing the editor title strip repairs a side-window-only frame first."
+  (require 'lispm-desktop-editor)
+  (let ((agents-buf (generate-new-buffer "*Agents*")))
+    (unwind-protect
+        (save-window-excursion
+          (lispm-desktop-sidebar-test--corrupt-to-side-only agents-buf)
+          (should (lispm-desktop-main-area--corrupted-p))
+          (cl-letf (((symbol-function 'lispm-desktop-editor--render-strip) #'ignore)
+                    ((symbol-function 'lispm-desktop-editor--fit-strip) #'ignore))
+            (lispm-desktop-editor--show-strip))
+          (should-not (lispm-desktop-main-area--corrupted-p))
+          (should-not (window-parameter (frame-root-window) 'window-side))
+          (should (consp (lispm-desktop-platinum-main-windows)))
+          (let ((strip-win (get-buffer-window lispm-desktop-editor-strip-buffer-name)))
+            (should (window-live-p strip-win))
+            (should (eq (window-parameter strip-win 'window-side) 'top)))
+          (should-not (window--sides-check-failed (selected-frame))))
+      (when (buffer-live-p agents-buf) (kill-buffer agents-buf)))))
+
+(ert-deftest lispm-desktop-main-area-display-recovers-when-no-main-window ()
+  "Displaying a session or file recovers a main window instead of reusing a side window."
+  (let ((agents-buf (generate-new-buffer "*Agents*"))
+        (session-buf (generate-new-buffer "*test-session*"))
+        (file-buf (generate-new-buffer "*test-file*")))
+    (unwind-protect
+        (save-window-excursion
+          (with-current-buffer session-buf
+            (setq-local lispm-desktop-conversation-buffer t))
+          (lispm-desktop-sidebar-test--corrupt-to-side-only agents-buf)
+          (let ((win (lispm-desktop-main-area-display-session session-buf nil)))
+            (should (window-live-p win))
+            (should-not (window-parameter win 'window-side))
+            (should (eq (window-buffer win) session-buf))
+            (should (window-live-p (get-buffer-window agents-buf))))
+          (lispm-desktop-sidebar-test--corrupt-to-side-only agents-buf)
+          (let ((win (lispm-desktop-main-area-display-file file-buf nil)))
+            (should (window-live-p win))
+            (should-not (window-parameter win 'window-side))
+            (should (eq (window-buffer win) file-buf))))
+      (dolist (buf (list agents-buf session-buf file-buf))
+        (when (buffer-live-p buf) (kill-buffer buf))))))
+
+(ert-deftest lispm-desktop-workspace-enter-recovers-before-tab-switch ()
+  "Entering another workspace repairs a side-window-only frame before switching."
+  (let ((agents-buf (generate-new-buffer "*Agents*"))
+        (corrupted-at-tab-switch :unset)
+        (corrupted-at-activate :unset))
+    (defvar tabspaces-mode)
+    (let ((tabspaces-mode t)
+          (lispm-desktop-workspace-shell-names '("Desktop")))
+      (unwind-protect
+          (save-window-excursion
+            (lispm-desktop-sidebar-test--corrupt-to-side-only agents-buf)
+            (should (lispm-desktop-main-area--corrupted-p))
+            (cl-letf (((symbol-function 'tabspaces--current-tab-name) (lambda () "rings-node"))
+                      ((symbol-function 'tabspaces--list-tabspaces) (lambda () '("rings-node" "Desktop")))
+                      ((symbol-function 'tabspaces-switch-or-create-workspace)
+                       (lambda (_name)
+                         (setq corrupted-at-tab-switch (lispm-desktop-main-area--corrupted-p)))))
+              (lispm-desktop-workspace-enter "Desktop"))
+            (should-not corrupted-at-tab-switch)
+            (should-not (lispm-desktop-main-area--corrupted-p))
+            (lispm-desktop-sidebar-test--corrupt-to-side-only agents-buf)
+            (should (lispm-desktop-main-area--corrupted-p))
+            (cl-letf (((symbol-function 'lispm-desktop-workspace-activate)
+                       (lambda (_name &optional _dir)
+                         (setq corrupted-at-activate (lispm-desktop-main-area--corrupted-p)))))
+              (lispm-desktop-workspace-enter "agents"))
+            (should-not corrupted-at-activate)
+            (should-not (lispm-desktop-main-area--corrupted-p)))
+        (when (buffer-live-p agents-buf) (kill-buffer agents-buf))))))
+
 (provide 'lispm-desktop-sidebar-interaction-test)
 ;;; lispm-desktop-sidebar-interaction-test.el ends here
