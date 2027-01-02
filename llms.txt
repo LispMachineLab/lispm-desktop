@@ -593,7 +593,9 @@ desktop's in one way, the App Store's, at its install and at every start.
 
 ## Development
 
-Run `make test-visual` for the graphical release scenarios. See
+Run `make test-visual` for the graphical checks with a 640×480 PNG limit.
+Use `VISUAL_PROFILE=all` for all release profiles and `VISUAL_RESOLUTION=native`
+for original pixels. The runner discovers `test/visual/*-scenarios.el`. See
 [Visual checks](docs/visual-checks.md) for dependencies, reference PNGs and the ERT API.
 
 `make test` runs the ERT tests, among them that every catalog of `i18n/` translates every message

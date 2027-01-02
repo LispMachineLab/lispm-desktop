@@ -1,0 +1,76 @@
+name: Visual checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Visual profiles to exercise
+        type: choice
+        options: [all, default]
+        default: all
+      resolution:
+        description: Maximum screenshot dimensions
+        type: choice
+        options: [640x480, 1280x960, native]
+        default: 640x480
+  pull_request:
+    paths:
+      - .github/workflows/visual.yml
+      - Makefile
+      - scripts/test-visual.py
+      - skills/automation.org
+      - test/visual/**
+      - lisp/**
+      - builtin/**
+      - i18n/**
+      - icons/**
+      - pictures/**
+      - themes/**
+      - native/lispm-desktop-display/**
+
+permissions:
+  contents: read
+
+jobs:
+  visual:
+    name: Desktop on Xvfb
+    runs-on: ubuntu-latest
+    container: debian:13
+    timeout-minutes: 10
+    env:
+      LANG: C.UTF-8
+    steps:
+      # Debian 13 supplies graphical Emacs with Cairo and SVG, and ImageMagick 7.
+      - name: Install graphical test dependencies
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            ca-certificates git make python3 emacs-gtk imagemagick xvfb xauth \
+            fonts-dejavu-core fonts-dejavu-mono fonts-noto-cjk
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-ui
+          path: .deps/lispm-ui
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: LispMachineLab/lispm-kernel
+          path: .deps/lispm-kernel
+          persist-credentials: false
+      - name: Test visual scenarios
+        env:
+          VISUAL_PROFILE: ${{ inputs.profile || 'default' }}
+          VISUAL_RESOLUTION: ${{ inputs.resolution || '640x480' }}
+        run: >-
+          xvfb-run -a -s '-screen 0 1280x900x24' make test-visual
+          LISPM_UI=.deps/lispm-ui LISPM_KERNEL=.deps/lispm-kernel/lisp
+          VISUAL_OUTPUT=visual-results
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: visual-results
+          path: visual-results/
+          retention-days: 7

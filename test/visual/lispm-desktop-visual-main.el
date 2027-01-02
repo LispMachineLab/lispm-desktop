@@ -14,7 +14,23 @@
 
 (declare-function lispm-desktop-visual-run "lispm-desktop-visual" (output &optional baseline))
 (declare-function lispm-ui-look-apply "lispm-ui-look-presets" (look &optional palette))
+(declare-function lispm-desktop-automation-parse-resolution "lispm-desktop-automation" (value))
 (defvar lispm-desktop-language)
+(defvar lispm-desktop-languages)
+(defvar lispm-ui-language)
+(defvar lispm-finder-language)
+(defvar *lispm-desktop-visual-resolution*)
+
+(defconst lispm-desktop-visual--source
+  (file-name-directory (or load-file-name buffer-file-name))
+  "Directory containing the trusted scenario sources.")
+
+(defun lispm-desktop-visual--discover ()
+  "Load the checkout's scenario files in a stable order."
+  (require 'lispm-desktop-visual)
+  (dolist (file (directory-files lispm-desktop-visual--source t
+                                 "\\`[[:alnum:]_-]+-scenarios\\.el\\'"))
+    (load file nil t t)))
 
 (defun lispm-desktop-visual-main ()
   "Run release scenarios and exit the test process."
@@ -31,11 +47,22 @@
           (dolist (library '("lispm-kit-i18n" "lispm-ui" "lispm-exec"))
             (unless (locate-library library)
               (error "Missing local library %s" library)))
-          (require 'lispm-desktop-visual-scenarios)
-          (lispm-ui-look-apply 'platinum)
-          (message nil)
-          (let ((lispm-desktop-language 'en)
-                (echo-keystrokes 0))
+          (lispm-desktop-visual--discover)
+          (let* ((lispm-desktop-language (intern (getenv "LISPM_VISUAL_LANGUAGE")))
+                 (lispm-ui-language lispm-desktop-language)
+                 (lispm-finder-language lispm-desktop-language)
+                 (look (intern (getenv "LISPM_VISUAL_LOOK")))
+                 (*lispm-desktop-visual-resolution*
+                  (lispm-desktop-automation-parse-resolution (getenv "LISPM_VISUAL_RESOLUTION")))
+                 (echo-keystrokes 0))
+            (unless (assq lispm-desktop-language lispm-desktop-languages)
+              (error "Unknown visual language %s" lispm-desktop-language))
+            (pcase look
+              ('win3 (require 'lispm-desktop-win3))
+              ('os2 (require 'lispm-desktop-os2))
+              ((or 'phosphor 'neon) (require 'lispm-desktop-glow)))
+            (lispm-ui-look-apply look)
+            (let ((inhibit-message nil)) (message nil))
             (cl-letf (((symbol-function 'lispm-desktop-agent-enabled-p) #'ignore))
               (kill-emacs (if (lispm-desktop-visual-run output baseline) 0 1)))))
       (error
