@@ -26,10 +26,11 @@ FINDER_SOURCES = $(if $(LISPM_FINDER_DIR),$(wildcard $(LISPM_FINDER_DIR)/*.el $(
 FINDER_ELCS = $(FINDER_SOURCES:.el=.elc)
 # Package workflow tests must never discover the user's installed packages.
 TEST_PROFILE = --eval '(setq user-emacs-directory (file-name-as-directory (make-temp-file "lispm-desktop-test-profile-" t)) package-user-dir (expand-file-name "elpa" user-emacs-directory) package-directory-list nil package-alist nil)'
+VISUAL_OUTPUT ?= .cache/visual
 BENCH_REPEATS ?= 4
 BENCH_OUTPUT ?= docs/frp-csp-benchmark.json
 
-.PHONY: test compile i18n native native-test pin bench
+.PHONY: test test-visual compile i18n native native-test pin bench
 
 # Tests stub a few primitives; the code they test runs uncompiled, so the
 # native compiler need not build trampolines for them, which takes seconds.
@@ -52,6 +53,9 @@ test:
 	  -l test/lispm-desktop-bundles-test.el \
 	  -l test/lispm-desktop-split-compat-test.el \
 	  -l test/lispm-desktop-welcome-test.el \
+	  -L test/visual -l test/lispm-desktop-automation-input-test.el \
+	  -l test/lispm-desktop-visual-pixels-test.el \
+	  -l test/lispm-desktop-visual-test.el \
 	  -l test/lispm-desktop-visual-controls-test.el \
 	  -l test/lispm-desktop-visual-genera-test.el \
 	  -l test/lispm-desktop-visual-sidebar-test.el \
@@ -68,6 +72,12 @@ test:
 	  $(FINDER_LOAD) $(LISPM_UI_LOAD) \
 	  -l $(LISPM_FINDER_DIR)/test/lispm-finder-test.el -f ert-run-tests-batch-and-exit
 	EMACS="$(EMACS)" sh test/install-update-safety.sh
+
+# Graphical release checks.  Keep them separate from the batch ERT suite.
+test-visual:
+	python3 scripts/test-visual.py --emacs "$(EMACS)" --ui "$(LISPM_UI)" \
+	  --kernel "$(LISPM_KERNEL)" --output "$(VISUAL_OUTPUT)" \
+	  $(if $(VISUAL_BASELINE),--baseline "$(VISUAL_BASELINE)")
 
 # The messages each catalog of i18n/ lacks, and those it holds that the code
 # no longer gives; the tests fail on either.
