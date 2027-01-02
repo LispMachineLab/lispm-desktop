@@ -881,7 +881,11 @@ install_bsd_emacs() {
   command -v curl >/dev/null 2>&1 || need_curl=curl
   if ! freebsd_emacs_ok "$EMACS_PROGRAM"; then
     [ -z "${LISPM_EMACS_BIN:-}" ] || fail "LISPM_EMACS_BIN ($LISPM_EMACS_BIN) is not GNU Emacs 30.1 or later"
-    case $bsd_os.${LISPM_EMACS:-} in freebsd.31 | freebsd.32) need_emacs=emacs-devel ;; *) need_emacs=emacs ;; esac
+    case $bsd_os.${LISPM_EMACS:-} in
+      freebsd.31 | freebsd.32) need_emacs=emacs-devel ;;
+      netbsd.*) if [ -d /usr/X11R7/lib ]; then need_emacs=emacs; else need_emacs=emacs30-nox11; fi ;;
+      *) need_emacs=emacs ;;
+    esac
   fi
   if [ -n "$need_git" ] || [ -n "$need_curl" ] || [ -n "$need_emacs" ]; then
     # shellcheck disable=SC2086
