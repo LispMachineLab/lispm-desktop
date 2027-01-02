@@ -1,6 +1,8 @@
 #+title: LispM Desktop
+#+startup: content
 
 #+HTML: <p align="center"><a href="https://github.com/LispMachineLab/lispm-desktop/actions/workflows/test.yml"><img src="https://github.com/LispMachineLab/lispm-desktop/actions/workflows/test.yml/badge.svg" alt="test" /></a></p>
+#+HTML: <p align="center"><a href="https://lispm.ai">Website</a> · <a href="https://github.com/LispMachineLab/lispm">LispM</a> · <a href="https://github.com/LispMachineLab/lispm-agent">LispM Agent</a> · <a href="https://github.com/LispMachineLab/lispm-ui">LispM UI</a></p>
 
 *LispM is an AI agent harness built on GNU Emacs and the ideas of the Lisp Machine, fifty years in the making.*
 
@@ -8,6 +10,14 @@ LispM Desktop is LispM's Emacs distribution: Emacs laid out as a classic-style d
 as a workspace for coding agents, ready from the first start.  [[https://github.com/LispMachineLab/lispm-agent][LispM Agent]]'s agents, Claude Code and Codex
 share its sidebar, [[https://github.com/LispMachineLab/lispm-browser][LispM Browser]] is its web browser, and its App Store installs more.  In
 code, the prefix is ~lispm-desktop-~.
+
+#+HTML: <p align="center"><img src="https://lispm.ai/assets/demo/lispm-demo.gif" alt="LispM Desktop running an AI coding agent inside GNU Emacs" width="880" /></p>
+
+#+HTML: <table><tr><td align="center" width="33%"><img src="https://lispm.ai/assets/screenshots/theme-platinum.webp" alt="Mac OS 9 Platinum desktop in Emacs" /><br /><sub><b>Platinum</b> (Mac OS 9)</sub></td><td align="center" width="33%"><img src="https://lispm.ai/assets/screenshots/theme-genera.webp" alt="Symbolics Genera desktop in Emacs" /><br /><sub><b>Genera</b> (Lisp Machine)</sub></td><td align="center" width="33%"><img src="https://lispm.ai/assets/screenshots/theme-win3.webp" alt="Windows 3.2 desktop in Emacs" /><br /><sub><b>Windows 3.2</b></sub></td></tr></table>
+
+#+begin_src sh
+curl -fsSL https://lispm.ai/install.sh | sh
+#+end_src
 
 In the Agents sidebar, a folder's left triangle folds its sessions; clicking
 the folder opens the project's live agents through LispM Agent. Worktrees and
