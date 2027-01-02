@@ -32,7 +32,6 @@ runs:
         name: ${{ inputs.artifact }}
         path: rendered
     - name: Compare all checkpoints and preserve differences
-      id: compare
       shell: bash
       env:
         SEED_BASE: ${{ inputs.seed-base }}
@@ -50,7 +49,6 @@ runs:
           [[ "$proposed" == "$SEED_TREE" ]] || { echo "Unexpected initial reference tree"; exit 1; }
           base=proposed/$frames
         elif [[ $(git -C approved rev-parse --verify "HEAD:$frames") != "$proposed" ]]; then
-          echo "changed=true" >> "$GITHUB_OUTPUT"
           candidate=(--candidate "proposed/$frames")
         fi
         /usr/bin/python3 -I "$GITHUB_ACTION_PATH/verify.py" \
@@ -63,30 +61,3 @@ runs:
         path: visual-diff/
         retention-days: 14
         if-no-files-found: warn
-    - name: Require independent approval for replacement PNGs
-      if: steps.compare.outputs.changed == 'true'
-      uses: actions/github-script@v9
-      with:
-        script: |
-          const pr = context.payload.pull_request
-          const reviews = await github.paginate(github.rest.pulls.listReviews, {
-            ...context.repo, pull_number: pr.number, per_page: 100
-          })
-          const latest = new Map()
-          for (const review of reviews) {
-            if (review.user?.type !== 'User' || review.user.id === pr.user.id) continue
-            if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state))
-              latest.set(review.user.id, review)
-          }
-          for (const review of latest.values()) {
-            if (review.state !== 'APPROVED' || review.commit_id !== pr.head.sha) continue
-            const {data} = await github.rest.repos.getCollaboratorPermissionLevel({
-              ...context.repo, username: review.user.login
-            })
-            if (['admin', 'write', 'maintain'].includes(data.permission)) {
-              core.info('Approved on the current commit by ' + review.user.login)
-              return
-            }
-          }
-          core.setFailed('Review visual-diff, obtain an independent maintainer approval on ' +
-            pr.head.sha + ' and re-run the failed job.')

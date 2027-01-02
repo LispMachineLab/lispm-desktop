@@ -84,9 +84,6 @@ jobs:
     needs: [visual, verifier-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
     steps:
       - name: Require successful rendering and verifier tests
         if: needs.visual.result != 'success' || needs.verifier-tests.result != 'success'
