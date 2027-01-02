@@ -14,6 +14,7 @@
 (require 'ert)
 (require 'dom)
 (require 'xml)
+(require 'lispm-desktop-deps)
 (require 'lispm-desktop-installer-screen)
 (require 'lispm-desktop-visual)
 (require 'lispm-desktop-automation-input)
@@ -74,41 +75,82 @@
                  (if fill (string-to-number (dom-attr fill 'width)) 0)))
       (list (+ (car edges) x) (+ (cadr edges) y) width height))))
 
+(defconst lispm-desktop-visual--install-order '(lispm-ui lispm-browser lispm-auth lispm desktop)
+  "Expected successful startup order, independent of the progress registry.")
+
+(defun lispm-desktop-visual--replay-install (visit)
+  "Run the production startup sequence and VISIT each new stage and count.
+Stub the package operations before installing the real dependency advice.
+Ignore repeated completions, such as UI after a successful prefetch."
+  (let ((complete (symbol-function 'lispm-desktop-installer-screen-complete))
+        seen)
+    (cl-letf (((symbol-function 'lispm-desktop-deps-prefetch-projects) #'ignore)
+              ((symbol-function 'lispm-desktop-deps-ensure) #'ignore)
+              ((symbol-function 'lispm-desktop-deps-ensure-auth) #'ignore)
+              ((symbol-function 'lispm-desktop-installer-screen-complete)
+               (lambda (stage)
+                 (let ((before (lispm-desktop-installer-screen--progress)))
+                   (funcall complete stage)
+                   (when (> (lispm-desktop-installer-screen--progress) before)
+                     (funcall visit stage (1+ before))
+                     (push stage seen))))))
+      (unwind-protect
+          (lispm-desktop-deps-bootstrap #'lispm-desktop-deps-ensure-startup)
+        (advice-remove 'lispm-desktop-deps-ensure #'lispm-desktop-installer-screen--ensure)))
+    (setq seen (nreverse seen))
+    (unless (equal seen lispm-desktop-visual--install-order)
+      (signal 'lispm-desktop-visual-error
+              (list "Unexpected startup stages" seen lispm-desktop-visual--install-order)))))
+
+(defun lispm-desktop-visual--reject-missing-auth ()
+  "Suppress the Auth completion and require the replay to reject the gap."
+  (let ((lispm-desktop-installer-screen--finished nil)
+        (complete (symbol-function 'lispm-desktop-installer-screen-complete)))
+    (cl-letf (((symbol-function 'lispm-desktop-installer-screen-report) #'ignore)
+              ((symbol-function 'lispm-desktop-installer-screen-complete)
+               (lambda (stage) (unless (eq stage 'lispm-auth) (funcall complete stage)))))
+      (let ((failure (should-error (lispm-desktop-visual--replay-install #'ignore)
+                                   :type 'lispm-desktop-visual-error)))
+        (should (equal (nth 2 failure) '(lispm-ui lispm-browser lispm desktop)))))))
+
 (ert-deftest lispm-desktop-visual-install-progress ()
   "Verify each completed stage advances the bar without moving the header."
   :tags '(lispm-visual)
   (lispm-desktop-visual--with-installer
    (lambda ()
      (lispm-desktop-installer-screen-start)
-     (let* ((stages lispm-desktop-installer-screen--stages)
+     (let* ((stages lispm-desktop-visual--install-order)
             (total (length stages))
             (bar (lispm-desktop-visual--installer-bar
                   (lispm-desktop-installer-screen--tr "Preparing installation...") 0 total))
             (start (lispm-desktop-visual-capture "preparing"))
             (previous start))
        (lispm-desktop-visual-expect-coverage 'stage stages)
-       (cl-loop for stage in stages for done from 1 do
-                (lispm-desktop-installer-screen-complete stage)
-                (should (equal bar (lispm-desktop-visual--installer-bar
-                                    (lispm-desktop-installer-screen--tr "Completed: %s" stage)
-                                    done total)))
-                (setq previous (lispm-desktop-visual-step
-                                (symbol-name stage) :changed previous :region bar :min 16))
-                (lispm-desktop-visual-cover 'stage stage))
+       (lispm-desktop-visual--replay-install
+        (lambda (stage done)
+          (should (equal bar (lispm-desktop-visual--installer-bar
+                              (lispm-desktop-installer-screen--tr "Completed: %s" stage)
+                              done total)))
+          (setq previous (lispm-desktop-visual-step
+                          (symbol-name stage) :changed previous :region bar :min 16))
+          (lispm-desktop-visual-cover 'stage stage)))
        (lispm-desktop-visual-compare start previous
                                      :region (list 0 0 (window-body-width nil t)
                                                    (- (cadr bar) 12)))
        (lispm-desktop-installer-screen-complete (car stages))
-       (lispm-desktop-visual-step "repeated" :same previous)))))
+       (lispm-desktop-visual-step "repeated" :same previous)
+       (lispm-desktop-visual--reject-missing-auth)))))
 
 (ert-deftest lispm-desktop-visual-install-small-pane ()
   "Keep the progress card inside a small startup pane and its neighbour intact."
   :tags '(lispm-visual)
   (lispm-desktop-visual--with-installer
    (lambda ()
-     (let ((peer (split-window-right 36)))
+     (let ((peer (split-window-right 36))
+           (previous (window-buffer)) before)
        (split-window-below 14)
        (redisplay t)
+       (setq before (lispm-desktop-visual-capture "before"))
        (lispm-desktop-installer-screen-start)
        (let ((initial (lispm-desktop-visual-capture "initial")))
          (lispm-desktop-visual--installer-svg)
@@ -120,7 +162,11 @@
                            (mapcar #'caddr (dom-by-tag svg 'text))))
            (pcase-let ((`(,x ,y ,right ,bottom) (window-inside-pixel-edges peer)))
              (lispm-desktop-visual-compare initial next
-                                           :region (list x y (- right x) (- bottom y))))))))))
+                                           :region (list x y (- right x) (- bottom y))))
+           ;; A callback from the peer must still use the installer's dimensions.
+           (with-selected-window peer
+             (lispm-desktop-installer-screen-fail "Preparing: lispm-ui"))
+           (lispm-desktop-visual--small-recovery before previous next)))))))
 
 (defun lispm-desktop-visual--installer-notice (&rest expected)
   "Require EXPECTED phrases and check each rendered line, including wrapped text."
@@ -128,8 +174,31 @@
          (flat (replace-regexp-in-string "[ \n]+" "" text)))
     (dolist (phrase expected)
       (should (string-search (string-replace " " "" phrase) flat)))
-    (dolist (line (split-string text "\n" t))
-      (lispm-desktop-visual-require-visible (concat line "\n")))))
+    ;; Multiple wrapped instructions can end with an identical last line.
+    (lispm-desktop-visual-require-visible text)))
+
+(defun lispm-desktop-visual--small-recovery (before previous progress)
+  "Exercise both notices after PROGRESS and restore BEFORE and PREVIOUS."
+  (let ((failed (lispm-desktop-visual-step "failed" :changed progress :min 100))
+        retried)
+    (lispm-desktop-visual--installer-notice
+     (lispm-desktop-installer-screen--tr "INSTALLATION STOPPED")
+     "lispm-ui"
+     (lispm-desktop-installer-screen--tr "Check network access and available disk space.")
+     (lispm-desktop-installer-screen--tr "Press q to dismiss this page."))
+    (lispm-desktop-visual-step "dismissed" :key "q" :same before)
+    (should (eq previous (window-buffer)))
+    (lispm-desktop-installer-screen-locked (lambda () (setq retried t)) #'ignore)
+    (lispm-desktop-visual-step "locked" :changed failed :min 100)
+    (lispm-desktop-visual--installer-notice
+     (lispm-desktop-installer-screen--tr "LISPM IS LOCKED")
+     (lispm-desktop-installer-screen--tr "Press Return or r to unlock and start LispM.")
+     (lispm-desktop-installer-screen--tr "Press C-r to reset a forgotten password and start LispM.")
+     (lispm-desktop-installer-screen--tr "Press q to quit."))
+    (lispm-desktop-visual-step "retry" :key "r" :same before)
+    (should retried)
+    (should (eq previous (window-buffer)))
+    (should-not lispm-desktop-installer-screen--active)))
 
 (ert-deftest lispm-desktop-visual-install-notices ()
   "Show recovery instructions and return safely after both notices."

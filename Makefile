@@ -80,7 +80,7 @@ test:
 # Graphical release checks.  Keep them separate from the batch ERT suite.
 test-visual:
 	python3 scripts/test-visual.py --emacs "$(EMACS)" --ui "$(LISPM_UI)" \
-	  --kernel "$(LISPM_KERNEL)" --output "$(VISUAL_OUTPUT)" \
+	  --kernel "$(LISPM_KERNEL)" --auth "$(LISPM_AUTH)" --output "$(VISUAL_OUTPUT)" \
 	  $(if $(VISUAL_BASELINE),--baseline "$(VISUAL_BASELINE)")
 
 # Use the kernel built from the same checkout as the Emacs client.

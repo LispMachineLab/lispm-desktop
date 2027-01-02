@@ -6,8 +6,9 @@
 
 ;;; Commentary:
 
-;; Inspect the image actually mounted in the assistant's window.  Exercise
-;; only the graphical callbacks, without installing packages or starting Auth.
+;; Inspect the image actually mounted in the assistant's window.  Feed
+;; synthetic keys to Setup and Auth without installing packages, starting
+;; the Auth service, storing a password or saving any preferences.
 
 ;;; Code:
 
@@ -15,6 +16,7 @@
 (require 'xml)
 (require 'lispm-desktop-assistant-scenarios)
 (require 'lispm-desktop-auth)
+(require 'lispm-auth)
 
 (defun lispm-desktop-visual--setup-svg ()
   "Read the SVG in the setup window and require an exact fit."
@@ -42,6 +44,42 @@
       (should (<= 0 y (+ y h) (window-body-height nil t)))
       (list (+ left x) (+ top y) w h))))
 
+(defun lispm-desktop-visual--start-progress ()
+  "Reach the progress page by choosing the profile language, Vim and Platinum."
+  (let* ((language lispm-desktop-language)
+         (keys (list (lispm-desktop-visual--language-key language) ?v ?m)))
+    (setq lispm-desktop-language nil)
+    (cl-letf (((symbol-function 'lispm-kit-system-language)
+               (lambda () (if (eq language 'en-US) 'zh-Hans 'en-US)))
+              ((symbol-function 'lispm-desktop-assistant--read)
+               (lambda () (should keys) (pop keys)))
+              ((symbol-function 'lispm-desktop-assistant--ask-in-minibuffer)
+               (lambda (_) (ert-fail "Setup fell back to the minibuffer"))))
+      (should (equal (lispm-desktop-assistant-ask (lispm-desktop-visual--setup-questions))
+                     `((lispm-desktop-language . ,language)
+                       (lispm-desktop-editing-style . vim)
+                       (lispm-desktop-theme . platinum))))
+      (should-not keys)
+      (should (eq lispm-desktop-language language)))))
+
+(defun lispm-desktop-visual--setup-summary (svg)
+  "Require all three choices between the heading and logo in SVG."
+  (let* ((chosen (string-join (list (lispm-desktop-language-name lispm-desktop-language)
+                                    (lispm-desktop-tr "Vim keys")
+                                    (lispm-desktop-tr "Classic Mac OS")) ", "))
+         (expected (lispm-desktop-tr "%s.  This takes a moment." chosen))
+         (texts (dom-by-tag svg 'text))
+         (title (seq-find (lambda (node) (equal (caddr node) (lispm-desktop-tr "Setting LispM up…")))
+                          texts))
+         (logo (seq-find (lambda (node) (equal "96" (dom-attr node 'width)))
+                         (dom-by-tag svg 'image))))
+    (should title)
+    (should logo)
+    (cl-flet ((y (node) (string-to-number (dom-attr node 'y)))
+              (compact (s) (replace-regexp-in-string "[[:space:]]+" "" s)))
+      (let ((lines (seq-filter (lambda (node) (< (y title) (y node) (y logo))) texts)))
+        (should (equal (compact expected) (compact (mapconcat #'caddr lines ""))))))))
+
 (ert-deftest lispm-desktop-visual-setup-progress ()
   "Check the setup counter, translated stage and progress bar independently."
   :tags '(lispm-visual)
@@ -51,11 +89,7 @@
            (lispm-desktop-assistant--last-total 4)
            (lispm-desktop-assistant--setup-stage nil)
            (lispm-desktop-assistant--package-count nil)
-           (page (lispm-desktop-assistant--done-page
-                  lispm-desktop-assistant-questions
-                  '((lispm-desktop-editing-style . vim) (lispm-desktop-theme . platinum))))
            first previous bar)
-       (lispm-desktop-assistant--show page nil nil)
        (pcase-dolist (`(,id ,done ,status)
                       '(("preparing" 0 "Preparing common packages")
                         ("desktop" 1 "Setting up the desktop")
@@ -68,7 +102,7 @@
                 (texts (mapcar #'caddr (dom-by-tag svg 'text)))
                 (track (lispm-desktop-visual--setup-rect svg 18))
                 (shot (lispm-desktop-visual-capture id)))
-           (should (member (lispm-desktop-tr "Setting LispM up…") texts))
+           (lispm-desktop-visual--setup-summary svg)
            (should (member (format "%d / 4" done) texts))
            (should (member (lispm-desktop-assistant--tr-status status) texts))
            (if (zerop done)
@@ -86,7 +120,8 @@
            (setq previous shot)))
        ;; Leave room above the track for the resampling filter at 320x240.
        (lispm-desktop-visual-compare
-        first previous :region (list 0 0 (window-body-width nil t) (- (cadr bar) 12)))))))
+        first previous :region (list 0 0 (window-body-width nil t) (- (cadr bar) 12)))))
+   #'lispm-desktop-visual--start-progress))
 
 (defun lispm-desktop-visual--password-feedback (svg expected)
   "Require the full EXPECTED hint or error between the field and footer in SVG."
@@ -112,13 +147,13 @@
         (should (>= (lispm-desktop-platinum--text-contrast
                      (dom-attr line 'fill) (dom-attr paper 'fill)) 4.5))))))
 
-(defun lispm-desktop-visual--password-page (stage input &optional message)
-  "Show synthetic INPUT at STAGE with optional MESSAGE and return the field."
-  (with-current-buffer (window-buffer)
-    (erase-buffer)
-    (lispm-desktop-auth--setup-page-draw
-     (list :frame (selected-frame) :operation 'setup :stage stage
-           :password input :message message)))
+(defun lispm-desktop-visual--password-page (page stage length &optional message)
+  "Check Auth PAGE at STAGE for LENGTH masked characters and optional MESSAGE."
+  (should (eq 'setup (plist-get page :operation)))
+  (should (eq stage (plist-get page :stage)))
+  (should (= length (length (plist-get page :password))))
+  (should (eq (eq stage 'new) (null (plist-get page :first))))
+  (should (equal (plist-get page :message) (and message (lispm-desktop-tr message))))
   (let* ((svg (lispm-desktop-visual--setup-svg))
          (labels (mapcar #'caddr (dom-by-tag svg 'text)))
          (dots (seq-filter (lambda (node) (equal "3" (dom-attr node 'r)))
@@ -130,7 +165,7 @@
           (or message (if (eq stage 'new)
                           "It is asked for at each start, and cannot be recovered."
                         "It is asked for at each start."))))
-    (should (= (length input) (length dots)))
+    (should (= length (length dots)))
     (lispm-desktop-visual--setup-rect svg 22)))
 
 (ert-deftest lispm-desktop-visual-setup-password ()
@@ -138,17 +173,44 @@
   :tags '(lispm-visual)
   (lispm-desktop-visual--with-assistant
    (lambda ()
-     (let* ((field (lispm-desktop-visual--password-page 'new ""))
-            (empty (lispm-desktop-visual-capture "new")))
-       (should (equal field (lispm-desktop-visual--password-page 'new "sample")))
-       (let ((filled (lispm-desktop-visual-step "masked" :changed empty :region field)))
-         (lispm-desktop-visual--password-page 'new "ABC123")
-         (lispm-desktop-visual-step "same-length" :same filled)
-         (lispm-desktop-visual--password-page 'again "")
-         (let ((again (lispm-desktop-visual-step "confirm" :changed empty :min 32)))
-           (lispm-desktop-visual--password-page
-            'again "" "The passwords do not match.  Try again.")
-           (lispm-desktop-visual-step "mismatch" :changed again :min 32)))))))
+     (should-not (get-buffer " *LispM Password*"))
+     (let* (page field empty filled keys
+            (steps '(("new" new 0 "sample")
+                     ("masked" new 6 "\d\d\d\d\d\dABC123")
+                     ("same-length" new 6 "\r")
+                     ("confirm" again 0 "sample\r")
+                     ("mismatch" new 0 "\e" "The passwords do not match.  Try again.")))
+            (lispm-auth-translate-function #'lispm-desktop-auth--tr)
+            (lispm-auth-page-window-draw-function
+             (lambda (current)
+               (setq page current)
+               (lispm-desktop-auth--setup-page-draw current)))
+            (lispm-auth--page-event-function
+             (lambda ()
+               (unless keys
+                 (should steps)
+                 (pcase-let* ((`(,id ,stage ,count ,input . ,feedback) (pop steps))
+                              (rect (lispm-desktop-visual--password-page
+                                     page stage count (car feedback))))
+                   (pcase id
+                     ("new" (setq field rect empty (lispm-desktop-visual-capture id)))
+                     ("masked"
+                      (should (equal rect field))
+                      (setq filled (lispm-desktop-visual-step id :changed empty :region field)))
+                     ("same-length" (lispm-desktop-visual-step id :same filled))
+                     ("confirm" (lispm-desktop-visual-step id :changed empty :min 32))
+                     ("mismatch"
+                      ;; Auth must clear both entries and return to the initial
+                      ;; field.  Compare only the feedback below the field.
+                      (should (equal rect field))
+                      (pcase-let ((`(,x ,y ,width ,height) field))
+                        (lispm-desktop-visual-step id :changed empty :min 8
+                                                   :region (list x (+ y height) width 32)))))
+                   (setq keys (string-to-list input))))
+               (pop keys))))
+       (should-not (lispm-auth--page-read-1 "New LispM password: " t nil))
+       (should-not steps)
+       (should-not keys)))))
 
 (ert-deftest lispm-desktop-visual-setup-small-password ()
   "A short, narrow setup window must still show two working buttons."

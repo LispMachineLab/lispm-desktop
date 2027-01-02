@@ -66,7 +66,7 @@
                            :items lispm-desktop-settings--folder-items)))
         (ids (mapcar #'car (lispm-desktop-settings--categories))))
     (should-not (seq-difference '(settings-appearance settings-general settings-internet
-                                 settings-system settings-apps) ids))
+                                 settings-system settings-apps settings-security) ids))
     (lispm-desktop-visual-expect-coverage 'panel ids)
     (save-window-excursion
       (with-temp-buffer

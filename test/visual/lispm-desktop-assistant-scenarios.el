@@ -17,8 +17,9 @@
 (require 'lispm-desktop-assistant)
 (require 'lispm-ui-look-presets)
 
-(defun lispm-desktop-visual--with-assistant (fn)
-  "Run FN in the real setup window and restore the previous theme and layout."
+(defun lispm-desktop-visual--with-assistant (fn &optional open)
+  "Run FN in the setup window and restore the previous theme and layout.
+OPEN may supply the interactive first-start flow instead of an empty page."
   (let ((custom-theme-load-path custom-theme-load-path)
         (themes custom-enabled-themes)
         (look lispm-ui-look)
@@ -33,7 +34,7 @@
     (save-window-excursion
       (unwind-protect
           (progn
-            (lispm-desktop-assistant--open)
+            (funcall (or open #'lispm-desktop-assistant--open))
             (funcall fn))
         (lispm-desktop-assistant-close)
         (unless (equal tabs (frame-parameter nil 'tab-bar-lines))
@@ -87,13 +88,20 @@
     (lispm-desktop-visual-compare before after
                                   :region (list (+ left 8) (+ top 8) (- w 16) (- h 16)))))
 
+(defun lispm-desktop-visual--setup-questions ()
+  "Return all three questions asked on an unconfigured first start."
+  (cons lispm-desktop-assistant-language-question lispm-desktop-assistant-questions))
+
+(defun lispm-desktop-visual--language-key (language)
+  "Return the digit that selects LANGUAGE in the assistant."
+  (+ ?2 (cl-position language lispm-desktop-languages :key #'car)))
+
 (ert-deftest lispm-desktop-visual-setup-assistant ()
   "Choose a language and Vim, go back, then accept the second appearance."
   :tags '(lispm-visual)
   (let* ((language lispm-desktop-language)
-         (questions (cons lispm-desktop-assistant-language-question
-                          lispm-desktop-assistant-questions))
-         (digit (+ ?2 (cl-position language lispm-desktop-languages :key #'car)))
+         (questions (lispm-desktop-visual--setup-questions))
+         (digit (lispm-desktop-visual--language-key language))
          (steps `(("language" 1 0 backtab) ("last" 1 7 ,digit)
                   ("keyboard" 2 0 tab) ("vim" 2 1 return)
                   ("looks" 3 0 ?\d) ("back" 2 1 return "vim")
