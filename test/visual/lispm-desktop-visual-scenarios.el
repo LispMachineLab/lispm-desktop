@@ -161,26 +161,23 @@
 (ert-deftest lispm-desktop-visual-genera-welcome ()
   "Capture the full native Genera workstation welcome screen and Who-Line."
   :tags '(lispm-visual)
-  (let ((saved-look lispm-desktop-look)
-        (clock (symbol-function 'format-time-string))
-        (lispm-desktop-directory "/opt/lispm-desktop/"))
-    (unwind-protect
-        (progn
-          (lispm-desktop-set-look 'genera)
-          (cl-letf (((symbol-function 'system-name) (lambda () "LISPM-HOST"))
-                    ((symbol-function 'user-login-name) (lambda (&optional _uid) "tester"))
-                    ((symbol-function 'format-time-string)
-                     (lambda (format &optional time zone)
-                       (if (equal format "%a %e %b %H:%M:%S") "Thu  1 Jan 00:00:00"
-                         (funcall clock format time zone)))))
-            (lispm-desktop-visual--with-listener
-             'desktop
-             (lambda (prompt)
-               (lispm-desktop-visual-wait-for-text "This machine is LISPM-HOST")
-               (lispm-desktop-visual-wait-for-text "Dynamic Lisp Listener 1")
-               (lispm-desktop-visual-wait-for-text (concat prompt "█"))
-               (lispm-desktop-visual-capture "ready")))))
-      (lispm-desktop-set-look saved-look))))
+  (let ((lispm-desktop-look 'genera)
+        (lispm-desktop-theme 'genera)
+        (lispm-desktop-directory "/opt/lispm-desktop/")
+        (clock (symbol-function 'format-time-string)))
+    (cl-letf (((symbol-function 'system-name) (lambda () "LISPM-HOST"))
+              ((symbol-function 'user-login-name) (lambda (&optional _uid) "tester"))
+              ((symbol-function 'format-time-string)
+               (lambda (format &optional time zone)
+                 (if (equal format "%a %e %b %H:%M:%S") "Thu  1 Jan 00:00:00"
+                   (funcall clock format time zone)))))
+      (lispm-desktop-visual--with-listener
+       'desktop
+       (lambda (prompt)
+         (lispm-desktop-visual-wait-for-text "This machine is LISPM-HOST")
+         (lispm-desktop-visual-wait-for-text "Dynamic Lisp Listener 1")
+         (lispm-desktop-visual-wait-for-text (concat prompt "█"))
+         (lispm-desktop-visual-capture "ready"))))))
 
 (defun lispm-desktop-visual--focus-action (action ready previous)
   "Focus ACTION and check its pixels and those of PREVIOUS against READY."
