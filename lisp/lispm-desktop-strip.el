@@ -466,7 +466,8 @@ above the bottom: (X . Y), kept within the bounds."
                              (lispm-desktop-strip--bounds (frame-parent lispm-desktop-strip--frame))
                              (lispm-desktop-strip--width) (lispm-desktop-strip--side)
                              lispm-desktop-strip-raised)))
-      (set-frame-position lispm-desktop-strip--frame x y))))
+      (unless (equal (frame-position lispm-desktop-strip--frame) (cons x y))
+        (set-frame-position lispm-desktop-strip--frame x y)))))
 
 (defun lispm-desktop-strip--render ()
   "Draw the strip again, sized to its parts and placed in its corner."
@@ -534,11 +535,26 @@ floating window.  This is advice after `raise-frame' and
   (when (and (framep frame) (frame-parameter frame 'lispm-desktop-window))
     (lispm-desktop-strip--keep-above)))
 
+(defvar lispm-desktop-strip--place-timer nil
+  "Pending placement after the desktop windows have been laid out.")
+
 (defun lispm-desktop-strip--screen-changed (frame)
   "Put the strip back in its corner once its screen FRAME changed size.
 This is a `window-size-change-functions' function."
   (when (and (lispm-desktop-strip--live-p) (eq frame (frame-parent lispm-desktop-strip--frame)))
-    (lispm-desktop-strip--place)))
+    ;; The minibuffer changes the available height during redisplay.
+    ;; Moving a child window here on NS can crash AppKit the next time
+    ;; a scroll bar is mapped or resized.  Coalesce these notifications
+    ;; and read the current geometry outside the redisplay hook.
+    (if (not (eq (framep frame) 'ns))
+        (lispm-desktop-strip--place)
+      (unless (timerp lispm-desktop-strip--place-timer)
+        (setq lispm-desktop-strip--place-timer
+              (run-with-idle-timer
+               0.025 nil
+               (lambda ()
+                 (setq lispm-desktop-strip--place-timer nil)
+                 (lispm-desktop-strip--place))))))))
 
 (cl-defgeneric lispm-desktop-strip-look-p ()
   "Return non-nil when the current look uses Mac OS 9's Control Strip.
@@ -565,6 +581,9 @@ Configured by `:control-strip' in `lispm-ui-look-define' (by default t)."
 (defun lispm-desktop-strip-hide ()
   "Take the Control Strip away."
   (interactive)
+  (when (timerp lispm-desktop-strip--place-timer)
+    (cancel-timer lispm-desktop-strip--place-timer)
+    (setq lispm-desktop-strip--place-timer nil))
   (when (lispm-desktop-strip--live-p)
     (delete-frame lispm-desktop-strip--frame))
   (setq lispm-desktop-strip--frame nil

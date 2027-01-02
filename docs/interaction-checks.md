@@ -26,18 +26,18 @@ It keeps reports and logs for seven days, including failures.
 
 LispM.app loads this checkout's early init, init and Desktop setup. The
 [profile](../test/interaction/lispm-desktop-interaction-profile.el) selects
-English, Platinum and Emacs keybindings, with the desktop Control Strip
-hidden. It skips onboarding, credential prompts, automatic updates,
-terminal setup and external launchers. The editor's Agents and Shells
-tabs stay active. The default run uses installed package bytecode and
-avoids rebuilding the empty native cache. To include native compilation
-with the same limits, use `INTERACTION_JIT=1` or the workflow's JIT option.
+English, Platinum and Emacs keybindings. It skips onboarding, credential
+prompts, automatic updates, terminal setup and external launchers.
+The editor's Agents and Shells tabs stay active. The default run uses
+installed package bytecode and avoids rebuilding the empty native cache.
+To include native compilation with the same limits, use `INTERACTION_JIT=1`
+or the workflow's JIT option.
 
-Use `INTERACTION_CONTROL_STRIP=1` or the manual workflow option to include
-the desktop Control Strip. With it shown, some local Emacs 31.1 runs
-crashed in AppKit while creating or releasing a child window during the
-first file visit. The cause is still under investigation. Check the
-last entry in `app.log` alongside the macOS crash report.
+The desktop Control Strip must be visible throughout the run. Before and
+after each action the test checks the desktop, its Control Strip child
+frame and the rendered Appearance icon. A missing or hidden strip fails
+the run. Visiting files repeatedly exercises the layout changes as the
+minibuffer opens and closes and the editor's scroll bars appear or resize.
 
 Elisp inside the new application finds the live icon and tab positions.
 It sends press and release events through Desktop's input driver and

@@ -173,6 +173,50 @@ the root window, under the menu bar."
             (should (equal placed
                            (cons 0 (max top (- bottom lispm-desktop-platinum-strip-height)))))))))))
 
+(ert-deftest lispm-desktop-test-strip-ns-defers-layout ()
+  "Coalesce minibuffer changes and move only after redisplay, if needed."
+  (lispm-desktop-test--with-strip
+    (let ((lispm-desktop-strip--frame 'strip)
+          (lispm-desktop-strip--place-timer nil)
+          (bottom 600) (position '(0 . 100)) callbacks moves)
+      (cl-letf (((symbol-function 'lispm-desktop-strip--live-p) #'always)
+                ((symbol-function 'framep) (lambda (_) 'ns))
+                ((symbol-function 'frame-parent) (lambda (_) 'screen))
+                ((symbol-function 'frame-position) (lambda (_) position))
+                ((symbol-function 'lispm-desktop-strip--bounds)
+                 (lambda (_) (list 0 20 800 bottom)))
+                ((symbol-function 'set-frame-position)
+                 (lambda (_ x y) (push (setq position (cons x y)) moves)))
+                ((symbol-function 'run-with-idle-timer)
+                 (lambda (_delay repeat function)
+                   (should-not repeat)
+                   (push function callbacks)
+                   (timer-create))))
+        (lispm-desktop-strip--screen-changed 'other)
+        (should-not callbacks)
+        (dotimes (_ 3) (lispm-desktop-strip--screen-changed 'screen))
+        (should (length= callbacks 1))
+        (should-not moves)
+        (setq bottom 440)
+        (funcall (pop callbacks))
+        (should-not lispm-desktop-strip--place-timer)
+        (should (equal moves (list (cons 0 (- bottom lispm-desktop-platinum-strip-height)))))
+        (lispm-desktop-strip--screen-changed 'screen)
+        (funcall (pop callbacks))
+        (should (length= moves 1))))))
+
+(ert-deftest lispm-desktop-test-strip-hide-cancels-placement ()
+  "A pending resize must not affect a replacement strip."
+  (let* ((timer (timer-create))
+         (lispm-desktop-strip--place-timer timer)
+         (lispm-desktop-strip--frame nil)
+         (lispm-desktop-strip--insets nil)
+         cancelled)
+    (cl-letf (((symbol-function 'cancel-timer) (lambda (arg) (setq cancelled arg))))
+      (lispm-desktop-strip-hide)
+      (should (eq cancelled timer))
+      (should-not lispm-desktop-strip--place-timer))))
+
 (ert-deftest lispm-desktop-test-strip-right-edge-parts ()
   "On the right edge the tab is the strip's left end and the collapse box
 its right end, as Mac OS 9 drew it; collapsed, the tab alone is left."

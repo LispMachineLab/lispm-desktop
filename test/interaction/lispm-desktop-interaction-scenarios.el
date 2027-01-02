@@ -26,6 +26,12 @@
 (declare-function lispm-kernel-desktop-peek-runtime "lispm-kernel-desktop" ())
 (declare-function lispm-desktop-kernel--schedule "lispm-desktop-kernel" (runtime))
 
+(defun lispm-desktop-interaction--require-strip (phase)
+  "Fail if the desktop lost its Control Strip during PHASE."
+  (unless (lispm-desktop-interaction--control-strip-visible-p)
+    (signal 'lispm-desktop-interaction-error
+            (list "Control Strip missing, hidden or unrendered" phase))))
+
 (defun lispm-desktop-interaction--kernel ()
   "Require the shared kernel, managed by the live Desktop frame clock."
   (let ((runtime (lispm-kernel-desktop-peek-runtime)))
@@ -78,6 +84,7 @@
 
 (defun lispm-desktop-interaction--sidebar-p (view)
   "Check the displayed sidebar and main pane for VIEW."
+  (lispm-desktop-interaction--require-strip view)
   (let* ((frame (lispm-desktop-editor-frame))
          (shells (eq view 'shells))
          (side (if shells lispm-desktop-shell-list-buffer-name
@@ -115,6 +122,7 @@
 
 (defun lispm-desktop-interaction--showing-p (path)
   "Check that the selected editor pane displays the first line of PATH."
+  (lispm-desktop-interaction--require-strip path)
   (let ((window (frame-selected-window (lispm-desktop-editor-frame))))
     (and (eq (lispm-desktop-apps-frontmost) 'editor)
          (eq (frame-visible-p (window-frame window)) t)
@@ -193,15 +201,18 @@ Require ordered chunks, progress during input and a bounded drain."
   "Exercise one continuous session from the desktop to the busy editor."
   (let ((runtime (lispm-desktop-interaction--start)))
     (lispm-desktop-interaction--turn 0.25)
+    (lispm-desktop-interaction--require-strip 'desktop)
     (lispm-desktop-interaction-check
      "open-editor" :p95-ms 2000 :max-ms 2000
      :action #'lispm-desktop-interaction--open-editor
      :ready (lambda (_) (lispm-desktop-interaction--sidebar-p 'agents)))
     (lispm-desktop-interaction--turn 0.25)
+    (lispm-desktop-interaction--require-strip 'editor)
     (let ((files (lispm-desktop-interaction--files)))
       (lispm-desktop-interaction--switch files)
       (prog1 (lispm-desktop-interaction--traffic runtime files)
         (lispm-desktop-interaction--tabs)
+        (lispm-desktop-interaction--require-strip 'finish)
         (should (eq runtime (lispm-desktop-interaction--kernel)))))))
 
 (defun lispm-desktop-interaction-main ()

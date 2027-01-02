@@ -40,7 +40,6 @@ def profile(args, home, run):
                LISPM_HOME=str(user.parent), LISPM_STATE_DIR=str(user),
                LISPM_CHECK_DESKTOP=str(ROOT), LISPM_CHECK_RUN=str(run),
                LISPM_CHECK_JIT="1" if args.jit else "0",
-               LISPM_CHECK_CONTROL_STRIP="1" if args.control_strip else "0",
                LISPM_CHECK_PATH=os.pathsep.join(str(p.resolve()) for p in paths),
                LISPM_KERNEL_PROGRAM=str(args.program.resolve()),
                CODEX_HOME=str(home / ".codex"))
@@ -101,7 +100,8 @@ def summarize(report):
     cases = report["cases"]
     print(f"{report['app']}  Emacs {report['emacs']}  JIT={report['nativeJit']}  "
           f"Control Strip={report['controlStrip']}")
-    passed = report["passed"] is True and bool(cases) and report["display"] == "ns"
+    passed = (report["passed"] is True and bool(cases) and report["display"] == "ns"
+              and report["controlStrip"] is True)
     if report["error"]:
         print(report["error"], file=sys.stderr)
         passed = False
@@ -131,8 +131,6 @@ def main():
     parser.add_argument("--elpa", type=Path)
     parser.add_argument("--jit", action="store_true",
                         help="Keep the Desktop default for background native compilation")
-    parser.add_argument("--control-strip", action="store_true",
-                        help="Show the desktop Control Strip")
     args = parser.parse_args()
     for folder, library in [(args.ui, "lispm-ui"), (args.agent, "lispm-agent"),
                             (args.browser, "lispm-browser"), (args.auth, "lispm-auth"),

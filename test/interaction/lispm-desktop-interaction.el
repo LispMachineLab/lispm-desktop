@@ -14,6 +14,10 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'text-property-search)
+
+(declare-function lispm-desktop-apps-screen "lispm-desktop-apps" ())
+(defvar lispm-desktop-strip-buffer-name)
 
 (define-error 'lispm-desktop-interaction-error "Desktop interaction failed")
 (define-error 'lispm-desktop-interaction-timeout "Desktop response timed out"
@@ -21,6 +25,26 @@
 
 (defvar *lispm-desktop-interaction-cases* nil
   "Completed or interrupted steps of this run, newest first.")
+
+(defun lispm-desktop-interaction--control-strip-visible-p ()
+  "Check for a visible Control Strip and its rendered Appearance module."
+  (when-let* (((bound-and-true-p lispm-desktop-strip-shown))
+              (frame (bound-and-true-p lispm-desktop-strip--frame))
+              ((frame-live-p frame))
+              ((frame-parameter frame 'lispm-desktop-control-strip))
+              ((eq (frame-visible-p frame) t))
+              (screen (frame-parent frame))
+              ((eq screen (lispm-desktop-apps-screen)))
+              ((eq (frame-visible-p screen) t))
+              (window (get-buffer-window lispm-desktop-strip-buffer-name frame)))
+    (with-current-buffer (window-buffer window)
+      (save-excursion
+        (goto-char (point-min))
+        (when-let* ((module (text-property-search-forward
+                             'lispm-desktop-strip-part '(module . appearance) t))
+                    (point (prop-match-beginning module))
+                    (position (posn-at-point point window)))
+          (and (eql point (posn-point position)) (posn-image position)))))))
 
 (defun lispm-desktop-interaction--elapsed (start)
   "Return elapsed milliseconds since START, including time in GC."
@@ -130,7 +154,7 @@ when at least one measurement completed and all checks passed."
            (report (list :passed (if passed t :false) :error (or problem :null)
                          :app (or (getenv "LISPM_CHECK_APP") :null) :emacs emacs-version
                          :nativeJit (if (bound-and-true-p native-comp-jit-compilation) t :false)
-                         :controlStrip (if (bound-and-true-p lispm-desktop-strip-shown) t :false)
+                         :controlStrip (if (lispm-desktop-interaction--control-strip-visible-p) t :false)
                          :display (symbol-name (window-system))
                          :details (or details :null) :cases (vconcat cases)))
            (coding-system-for-write 'utf-8-unix))

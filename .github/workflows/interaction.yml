@@ -10,10 +10,6 @@ on:
         description: Include background native compilation in the timing checks
         type: boolean
         default: false
-      control_strip:
-        description: Show the desktop Control Strip during the run
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -80,7 +76,6 @@ jobs:
       - name: Check interactions with the live kernel
         env:
           INTERACTION_JIT: ${{ inputs.jit }}
-          INTERACTION_CONTROL_STRIP: ${{ inputs.control_strip }}
         run: >-
           make test-interaction
           LISPM_APP="$HOME/.lispm/staging/LispM.app"

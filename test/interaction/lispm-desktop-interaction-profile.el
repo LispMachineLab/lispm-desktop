@@ -41,7 +41,6 @@
                   (lispm-mcp-server-autostart . nil)
                   (exec-path-from-shell-arguments . nil)))
   (set-default (car option) (cdr option)))
-(set-default 'lispm-desktop-strip-shown (equal (getenv "LISPM_CHECK_CONTROL_STRIP") "1"))
 (set-default 'lispm-kernel-desktop-program (getenv "LISPM_KERNEL_PROGRAM"))
 (set-default 'server-name (format "lispm-interaction-%s" (emacs-pid)))
 (set-default 'server-socket-dir (expand-file-name "server" user-emacs-directory))
