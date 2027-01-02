@@ -41,6 +41,8 @@
                   "lispm-desktop-display-module" (width height frame &rest children))
 (declare-function x-export-frames "xfns.c" (&optional frames type))
 
+(defvar image-cache-eviction-delay)
+
 (define-error 'lispm-desktop-automation-unavailable
               "LispM Desktop automation capability unavailable")
 (define-error 'lispm-desktop-automation-target-error
@@ -208,7 +210,11 @@ Accept nil, \"native\" or a positive WIDTHxHEIGHT bounding box."
   (let* ((fit (and ns (fboundp 'lispm-desktop-display-module-snapshot-frames-fit)
                    bounds))
          (bytes (if ns (lispm-desktop-automation--ns-snapshot-png layers fit)
-                  (x-export-frames layers 'png)))
+                  ;; X exports the glyph matrices after an internal redisplay.
+                  ;; Evicting even an unrelated image at the end of that
+                  ;; redisplay can clear every matrix sharing the cache.
+                  (let ((image-cache-eviction-delay nil))
+                    (x-export-frames layers 'png))))
          (size (lispm-desktop-automation-png-dimensions bytes)))
     ;; An already loaded older NS module can only capture at backing scale.
     (when (and size (not fit) (not (lispm-desktop-automation--fits-p size bounds)))
