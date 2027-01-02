@@ -765,6 +765,39 @@ LOGO, when supplied, replaces the text logo on graphical displays."
               'face `(:foreground ,fg :background ,bg :weight bold
                       :height 0.85 :box (:line-width (-1 . -1) :color ,fg))))
 
+(defun lispm-desktop-genera--native-herald-lines (width cols bg fg dim)
+  "Return centered Genera workstation herald lines for WIDTH and COLS."
+  (let* ((title-face `(:foreground ,fg :background ,bg :weight bold :slant italic
+                       :height ,(if (>= cols 28) 1.35 1.0)))
+         (body-face `(:foreground ,fg :background ,bg))
+         (emph-face `(:foreground ,fg :background ,bg :weight bold :slant italic))
+         (dim-face `(:foreground ,dim :background ,bg))
+         (center (lambda (str &optional visual-w)
+                   (let* ((lw (or visual-w (string-width str))))
+                     (concat (make-string (max 0 (/ (- width lw) 2)) ?\s) str))))
+         (host (or (system-name) "LISPM-HOST"))
+         (root-dir (abbreviate-file-name (or lispm-desktop-directory default-directory)))
+         (line1 (concat (propertize "This machine is " 'face body-face)
+                        (propertize host 'face emph-face)
+                        (propertize ", a LispM Workstation," 'face body-face)))
+         (line2 (concat (propertize "running on " 'face body-face)
+                        (propertize (format "GNU Emacs %s" emacs-version) 'face emph-face)
+                        (propertize (format " (%s)." system-configuration) 'face body-face)))
+         (sub1 (propertize (format "LispM Desktop Environment - Loaded from %s" root-dir)
+                           'face dim-face))
+         (sub2 (propertize "Multi-agent Lisp workstation with Dynamic Windows, Focus Mode, Editor and Control Panels."
+                           'face dim-face)))
+    (append
+     (list (funcall center (propertize "LispM Desktop™" 'face title-face)
+                    (if (>= cols 28) 19 14)))
+     (when (>= cols 44)
+       (list (funcall center line1)
+             (funcall center line2)))
+     (when (>= cols 60)
+       (list ""
+             (funcall center sub1)
+             (funcall center sub2))))))
+
 (defvar lispm-desktop-genera--desktop-version-cache nil
   "Cached version string of LispM Desktop read from `lispm-desktop.el'.")
 
@@ -780,36 +813,73 @@ LOGO, when supplied, replaces the text logo on graphical displays."
                         (match-string 1))))))
         (setq lispm-desktop-genera--desktop-version-cache (or ver "0.1")))))
 
-(defun lispm-desktop-genera--native-herald-lines (width cols bg fg dim)
-  "Center the workstation name and versions in COLS of WIDTH using BG, FG and DIM."
-  (let* ((large (>= cols 28))
-         (title (propertize "LispM Desktop™"
-                            'face `(:foreground ,fg :background ,bg :weight bold
-                                    :slant italic :height ,(if large 1.35 1.0))))
-         (desktop (concat "LispM " (lispm-desktop-genera--desktop-version)))
-         (both (concat desktop "  ·  GNU Emacs " emacs-version))
-         (versions (if (<= (+ 10 (string-width both)) cols) both desktop))
-         (room (- cols (string-width versions) 5))
-         (host (when (>= room 5)
-                 (truncate-string-to-width (or (system-name) "LISPM-HOST") room nil nil "…")))
-         (line (concat (when host (concat host "  ·  ")) versions))
-         (center (lambda (size) (make-string (max 0 (/ (- width size) 2)) ?\s))))
-    (list (concat (funcall center (if large 19 (string-width title))) title)
-          (concat (funcall center (string-width line))
-                  (propertize (truncate-string-to-width line cols nil nil "…")
-                              'face `(:foreground ,dim :background ,bg))))))
+(defun lispm-desktop-genera--native-table-lines (left cols bg fg dim)
+  "Return the Genera version table lines (LispM Desktop and GNU Emacs) in COLS."
+  (when (>= cols 56)
+    (let ((sys-face `(:foreground ,fg :background ,bg))
+          (dim-face `(:foreground ,dim :background ,bg)))
+      (mapcar
+       (pcase-lambda (`(,sys ,ver ,note))
+         (concat left
+                 (propertize (format "%-16s" sys) 'face sys-face)
+                 (propertize (format "%-9s" ver) 'face dim-face)
+                 (propertize (truncate-string-to-width note (max 10 (- cols 25)) nil nil "…")
+                             'face dim-face)))
+       `(("LispM Desktop" ,(lispm-desktop-genera--desktop-version)
+          "Dynamic Windows, Who-Line and workstation chrome")
+         ("GNU Emacs" ,emacs-version
+          "Native Elisp runtime, Zmacs buffers and Listener"))))))
 
-(defun lispm-desktop-genera--native-examples (cols bg fg)
-  "Fit complete example commands and return keycaps in COLS using BG and FG."
-  (let ((ret (lispm-desktop-genera--native-keycap "RET" bg fg)))
-    (lispm-desktop-genera--doc-hints
-     cols (concat "(+ 1 2) " ret) (concat "Help Commands " ret))))
+(defun lispm-desktop-genera--native-rules-lines (left cols bg fg)
+  "Return the Genera Listener keycap instructions block in COLS."
+  (when (>= cols 52)
+    (let* ((body `(:foreground ,fg :background ,bg))
+           (ital `(:foreground ,fg :background ,bg :slant italic))
+           (rule (concat left (propertize (make-string cols ?─) 'face body)))
+           (ret (lispm-desktop-genera--native-keycap "RET" bg fg))
+           (guide (lispm-desktop-genera--native-keycap "C-c ?" bg fg))
+           (focus (lispm-desktop-genera--native-keycap "C-c T" bg fg))
+           (agent (lispm-desktop-genera--native-keycap "C-c a" bg fg))
+           (help (lispm-desktop-genera--native-keycap "C-h ?" bg fg)))
+      (list
+       rule
+       (concat left (propertize "You are typing to " 'face body)
+               (propertize "Dynamic Lisp Listener 1." 'face ital))
+       (concat left (propertize "Press " 'face body) ret
+               (propertize " to run a command, evaluate a Lisp form, or ask LispM." 'face body))
+       (concat left (propertize "Type \"Help Commands\" to list Command Processor commands, or \"clear\" to clear." 'face body))
+       (concat left (propertize "Press " 'face body) guide
+               (propertize " for the LispM Desktop Guide." 'face body))
+       (concat left (propertize "Press " 'face body) focus
+               (propertize " to enter Focus Mode (full-screen Agent & Lisp Listener)." 'face body))
+       (concat left (propertize "Press " 'face body) agent
+               (propertize " to switch or create an AI Agent session." 'face body))
+       (concat left (propertize "Press " 'face body) help
+               (propertize " for Emacs help and editing commands." 'face body))
+       (concat left (propertize "Right-click (or click [Select] on the Who-Line) to open the LispM System Menu." 'face body))
+       rule))))
+
+(defun lispm-desktop-genera--native-notice-lines (left cols bg fg dim)
+  "Return the classic Genera configuration tip and status lines in COLS."
+  (when (>= cols 52)
+    (let ((bold `(:foreground ,fg :background ,bg :weight bold))
+          (dim-face `(:foreground ,dim :background ,bg))
+          (ret-hint (if (lispm-desktop-genera-agent-ready-p)
+                        "or press Return to ask LispM, run a command, or evaluate a Lisp form."
+                      "or press Return to evaluate a command or Lisp form.")))
+      (list
+       (concat left (propertize "Use Control Panels or Configure to customize your workstation:" 'face bold))
+       (concat left (propertize "Appearance, Language, Security, AI Providers & Sandboxed Tools." 'face bold))
+       (concat left (propertize "Right-click or double-click anywhere for the LispM System Menu," 'face bold))
+       (concat left (propertize ret-hint 'face bold))
+       ""
+       (concat left (propertize "Status: All LispM Desktop subsystems are initialized and ready (AGPL-3.0-or-later)." 'face dim-face))))))
 
 (defun lispm-desktop-genera--native-transcript-lines (cols left body bold)
-  "Wrap the transcript in COLS with LEFT padding and BODY and BOLD faces."
+  "Return formatted lines for `lispm-desktop-genera--listener-transcript' in COLS."
   (let ((rows nil))
     (pcase-dolist (`(,cmd . ,out) lispm-desktop-genera--listener-transcript)
-      (dolist (line (lispm-desktop-genera--wrap-lines (lispm-desktop-tr "Command: %s" cmd) cols))
+      (dolist (line (lispm-desktop-genera--wrap-lines (format "Command: %s" cmd) cols))
         (push (concat left (propertize line 'face bold)) rows))
       (dolist (line (lispm-desktop-genera--wrap-lines (or out "") cols))
         (push (concat left (propertize line 'face body)) rows))
@@ -822,25 +892,23 @@ LOGO, when supplied, is a centered rainbow lambda image on graphical displays.
 Unlike the fixed SVG splash, output and transcript are never truncated to 12
 lines so long replies and multi-command sessions scroll natively."
   (pcase-let* ((`(,bg ,fg ,dim . ,_) (lispm-desktop-genera--welcome-colors))
-               (width (max 1 width))
-               (cols (max 1 (min 84 (- width 6))))
+               (width (max 24 width))
+               (cols (max 20 (min 84 (- width 6))))
                (left (make-string (max 0 (/ (- width cols) 2)) ?\s))
                (body `(:foreground ,fg :background ,bg))
                (bold `(:foreground ,fg :background ,bg :weight bold))
-               (brand (when (and (>= cols 16) (>= height 18))
+               (brand (when (and (>= cols 16) (>= height 10))
                         (if logo (list logo "")
                           (append
                            (mapcar (lambda (s)
                                      (concat (make-string (max 0 (/ (- width (string-width s)) 2)) ?\s) s))
                                    (lispm-desktop-genera--lambda-text-lines nil bg))
                            '("")))))
-               (herald (when (and (>= cols 16) (>= height 12))
+               (herald (when (>= height 6)
                          (lispm-desktop-genera--native-herald-lines width cols bg fg dim)))
-               ;; The graphical footer already labels the Listener.
-               (label (when (and (not (display-images-p)) (>= cols 23) (>= height 12))
-                        (concat left (propertize "Dynamic Lisp Listener 1"
-                                                 'face `(:inherit default :slant italic
-                                                         :foreground ,fg :background ,bg)))))
+               (table (lispm-desktop-genera--native-table-lines left cols bg fg dim))
+               (rules (lispm-desktop-genera--native-rules-lines left cols bg fg))
+               (notice (lispm-desktop-genera--native-notice-lines left cols bg fg dim))
                (transcript (lispm-desktop-genera--native-transcript-lines cols left body bold))
                (raw (or lispm-desktop-genera--listener-output "Ready."))
                (token (lispm-desktop-genera--approval-token))
@@ -851,14 +919,12 @@ lines so long replies and multi-command sessions scroll natively."
                                           (propertize line 'lispm-listener-approval token)
                                         line)))
                                   (lispm-desktop-genera--wrap-lines display-out cols)))
-               (examples (when (and (equal raw "Ready.") (null transcript)
-                                    (>= cols 13) (>= height 8))
-                           (concat left (lispm-desktop-genera--native-examples cols bg fg))))
                (prompt (lispm-desktop-genera--welcome-input width cols))
-               (rows (append brand herald (when herald '(""))
-                             (when label (list label))
-                             transcript out-lines (when examples (list examples))
-                             '("") (list prompt)))
+               (rows (append brand herald
+                             (when table (cons "" table))
+                             (when rules (cons "" rules))
+                             (when notice (cons "" notice))
+                             '("") transcript out-lines '("") (list prompt)))
                (extra (if (and logo brand) 2 0))
                (pad (if (<= (+ (length rows) extra) height)
                         (max 1 (/ (- height (length rows) extra) 4))
