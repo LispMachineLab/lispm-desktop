@@ -42,8 +42,8 @@ It does not cover every permutation of fonts, platforms, languages and sizes.
 
 ## Default coverage
 
-The default run checks 15 scenarios, with 102 screenshot checkpoints and
-106 comparisons between states. The counts below describe the English
+The default run checks 23 scenarios, with 152 screenshot checkpoints and
+154 comparisons between states. The counts below describe the English
 Platinum profile. Genera uses a Listener in place of the desktop icons.
 
 | Surface | Actions and assertions | PNGs |
@@ -53,11 +53,17 @@ Platinum profile. Genera uses a Listener in place of the desktop icons.
 | Applications and Control Panels | Rename and remove entries, select each panel icon, navigate General tabs, change and restore keyboard preferences, focus each theme | 26 |
 | Workspaces and previews | Restore a split, preserve the sidebar, edit and refresh Markdown and SVG previews, close the preview | 15 |
 | Console | Filter errors, warnings and notes, then restore and refresh the full list | 6 |
+| Guide | Walk all 11 topics, check readable text, key captions, button alignment, keyboard focus, back and finish | 14 |
+| Early installer | Advance through the five stages, update a small pane while another has focus, dismiss a failure and retry a locked install | 16 |
+| Setup Assistant | Choose a language, keyboard and appearance, go back and check progress through completion | 14 |
+| Password setup | Check masking and mismatch feedback, then hit both buttons in a small pane | 6 |
 
 The scenarios use temporary files, synthetic application entries and
 fixed Console events. They exercise the chooser inside the test frame.
 General changes preferences in memory. Appearance moves focus across
 theme options without applying a new system theme.
+First-run cases feed synthetic progress and input to the actual displays.
+They never download packages, set a password or persist onboarding choices.
 
 ## Independent PR baseline
 
@@ -224,6 +230,10 @@ or reset any extra state your scenario introduces.
   Both time out after two seconds by default. Use
   `lispm-desktop-visual-glyph-region` on an image button's position to
   check its focus ring independently of the prompt cursor.
+- `lispm-desktop-visual-require-visible` requires one literal occurrence
+  and checks each non-space glyph against the window body. It catches
+  missing, hidden and partially clipped text. For an SVG, inspect the
+  displayed image and compare the pixels in the relevant region.
 - Input and capture default to `:window 'selected`. Target a frame,
   `'desktop` or a visible application ID explicitly. Capture defaults to
   the content frame. On NS, `:composite t` includes the surrounding

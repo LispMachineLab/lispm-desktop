@@ -9,6 +9,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'dom)
 (add-to-list 'load-path
              (expand-file-name "../lisp" (file-name-directory (or load-file-name buffer-file-name))))
 (require 'lispm-desktop-installer-screen)
@@ -133,6 +134,45 @@
             ((symbol-function 'image-type-available-p)
              (lambda (type) (eq type 'svg))))
     (should (lispm-desktop-installer-screen--svg-available-p))))
+
+(ert-deftest lispm-desktop-installer-screen-test-small-viewport ()
+  "A short window must show the full page down to the last line."
+  (let* ((svg (lispm-desktop-installer-screen--draw 290 230 "Starting"))
+         (view (mapcar #'string-to-number (split-string (or (dom-attr svg 'viewBox) ""))))
+         (height (or (nth 3 view) (dom-attr svg 'height))))
+    (should (= 290 (dom-attr svg 'width)))
+    (should (= 230 (dom-attr svg 'height)))
+    (dolist (label (dom-by-tag svg 'text))
+      (should (< (dom-attr label 'y) height)))))
+
+(ert-deftest lispm-desktop-installer-screen-test-title-clearance ()
+  "The installer title must clear the decorative horizontal stripes."
+  (let* ((lispm-desktop-installer-screen-language 'fr)
+         (svg (lispm-desktop-installer-screen--draw 800 500 "Starting"))
+         (title (car (dom-by-tag svg 'text)))
+         (gap (seq-find (lambda (rect) (eq (dom-attr rect 'height) 20))
+                        (dom-by-tag svg 'rect))))
+    ;; At 14 px, DejaVu Sans Bold needs 166 pixels for the French title.
+    (should (equal (caddr title) "Installation de LispM"))
+    (should (>= (dom-attr gap 'width) 178))
+    (should (= (dom-attr title 'x)
+               (+ (dom-attr gap 'x) (/ (dom-attr gap 'width) 2))))))
+
+(ert-deftest lispm-desktop-installer-screen-test-retain-window ()
+  "An update from another window must use the original pane's dimensions."
+  (save-window-excursion
+    (lispm-desktop-installer-screen-test--isolated
+      (let ((lispm-desktop-installer-screen--active t)
+            (lispm-desktop-installer-screen--failure nil)
+            (lispm-desktop-installer-screen--locked nil)
+            (peer (split-window-right 30)))
+        (cl-letf (((symbol-function 'lispm-desktop-installer-screen--svg-available-p) #'ignore))
+          (lispm-desktop-installer-screen-report "Starting")
+          (with-selected-window peer (lispm-desktop-installer-screen-report "Working"))
+          (with-current-buffer (window-buffer)
+            (should (string-search "Working" (buffer-string)))
+            (dolist (line (split-string (buffer-string) "\n" t))
+              (should (<= (string-width line) (window-body-width))))))))))
 
 (ert-deftest lispm-desktop-installer-screen-test-stage-success-and-failure ()
   (lispm-desktop-installer-screen-test--isolated

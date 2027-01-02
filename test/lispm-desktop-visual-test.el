@@ -14,6 +14,32 @@
 (require 'lispm-desktop-visual)
 (require 'lispm-desktop-visual-main)
 
+(ert-deftest lispm-desktop-visual-test-require-whole-text ()
+  "Reject one obscured interior character even when both ends remain visible."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (insert "Guide\n")
+      (let ((x 0) (y 0))
+        (cl-letf (((symbol-function 'posn-at-point)
+                   (lambda (p w)
+                     (list w p (if (= p 3) (cons x y) '(0 . 0))
+                           0 nil p nil nil '(0 . 0) '(2 . 2)))))
+          (should (= 1 (posn-point (lispm-desktop-visual-require-visible "Guide\n"))))
+          (setq x (1- (window-body-width nil t)))
+          (should-error (lispm-desktop-visual-require-visible "Guide")
+                        :type 'lispm-desktop-visual-error)
+          (setq x 0 y (1- (window-body-height nil t)))
+          (should-error (lispm-desktop-visual-require-visible "Guide")
+                        :type 'lispm-desktop-visual-error)
+          (setq y 0)
+          (put-text-property 3 4 'invisible t)
+          (should-error (lispm-desktop-visual-require-visible "Guide")
+                        :type 'lispm-desktop-visual-error)
+          (insert "Guide")
+          (should-error (lispm-desktop-visual-require-visible "Guide")
+                        :type 'lispm-desktop-visual-error))))))
+
 (ert-deftest lispm-desktop-visual-test-rejects-missing-localized-catalogs ()
   "Reject a silent fallback to source strings in any rendered domain."
   (dolist (missing '(lispm-desktop lispm-ui lispm-finder nil))

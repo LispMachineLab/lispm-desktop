@@ -184,6 +184,37 @@ inside it, as wide as one another, and Go Back at its bottom right."
     (should (equal (seq-take (plist-get (lispm-desktop-assistant--layout 300 200 page) :window) 2)
                    '(0 0)))))
 
+(ert-deftest lispm-desktop-test-assistant-small-viewport ()
+  "Long labels wrap, and each scaled button responds where it is painted."
+  (let* ((lispm-desktop-language 'en-US)
+         (palette (lispm-desktop-test--platinum-palette))
+         (lispm-ui-current-palette palette)
+         (page (lispm-desktop-assistant--page (nth 1 lispm-desktop-assistant-questions) 2 3)))
+    ;; Batch Emacs measures in cells.  Simulate a nine-pixel font to force
+    ;; both the Genera label and the keyboard instructions onto two lines.
+    (cl-letf (((symbol-function 'string-pixel-width) (lambda (s) (* 9 (string-width s)))))
+      (let* ((layout (lispm-desktop-assistant--layout 430 290 page))
+             (svg (lispm-desktop-assistant-draw palette 430 290 page 0 nil))
+             (text (mapconcat #'dom-text (dom-by-tag svg 'text) " "))
+             (view (mapcar #'string-to-number (split-string (dom-attr svg 'viewBox))))
+             (w (nth 2 view)) (h (nth 3 view))
+             (scale (min (/ 430.0 w) (/ 290.0 h))))
+        (should (string-search "Classic Lisp Machine" text))
+        (should (> (length (plist-get layout :hints)) 1))
+        (should (< (+ (plist-get layout :hint-top) (* 16 (length (plist-get layout :hints))))
+                   (cadr (plist-get layout :back))))
+        (should (< scale 1))
+        ;; Project each button's centre using SVG's default xMidYMid meet.
+        (cl-mapc
+         (pcase-lambda (target `(,left ,top ,width ,height))
+           (should (<= 0 left (+ left width) w))
+           (should (<= 0 top (+ top height) h))
+           (let ((x (round (+ 215 (* scale (- (+ left (/ width 2.0)) (/ w 2.0))))))
+                 (y (round (+ 145 (* scale (- (+ top (/ height 2.0)) (/ h 2.0)))))))
+             (should (eq target (lispm-desktop-assistant--target-at layout x y)))))
+         '(0 1 2 back) (append (plist-get layout :cards) (list (plist-get layout :back))))
+        (should-not (lispm-desktop-assistant--target-at layout 0 0))))))
+
 (ert-deftest lispm-desktop-test-assistant-draw ()
   "The page is a Platinum window on the desktop, titled Welcome to LispM:
 the question, both choices with their keys, how to choose; the last

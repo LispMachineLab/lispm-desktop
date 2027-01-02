@@ -340,6 +340,37 @@ is.  The keys go from step to step."
         (should (eq (keymap-lookup lispm-desktop-guide-mode-map key) 'lispm-desktop-guide-previous)))
       (should (eq (keymap-lookup lispm-desktop-guide-mode-map "q") 'lispm-desktop-guide-close)))))
 
+(ert-deftest lispm-desktop-test-guide-long-buttons ()
+  "Keep the usual width in English and make room for all four German buttons."
+  (let ((lispm-desktop-language 'en-US)
+        requested)
+    (cl-letf (((symbol-function 'window-body-width) (lambda (&rest _) 384))
+              ((symbol-function 'frame-text-width) (lambda (&rest _) 400))
+              ((symbol-function 'lispm-ui-push-button-width)
+               (lambda (label) (+ 24 (* 10 (string-width label)))))
+              ((symbol-function 'lispm-desktop-apps-apply-window-geometry)
+               (lambda (_frame place) (setq requested (nth 2 place)))))
+      (lispm-desktop-guide--fit-buttons (selected-frame))
+      (should-not requested)
+      (setq lispm-desktop-language 'de)
+      (lispm-desktop-guide--fit-buttons (selected-frame))
+      ;; The body must fit all four buttons with room for the gaps.
+      (let ((labels (mapcar #'lispm-desktop-tr '("Skip" "Show Me" "Back" "Next"))))
+        (should (> (- requested 16) (apply #'+ (mapcar #'lispm-ui-push-button-width labels))))))))
+
+(ert-deftest lispm-desktop-test-guide-dark-caption-ink ()
+  "Render the explanation and the key captions in the dark look's text colour."
+  (require 'lispm-ui-look-presets)
+  (dolist (look '(neon phosphor))
+    (let ((lispm-ui-current-palette (lispm-ui-look-palette look)))
+      (with-temp-buffer
+        (lispm-desktop-guide--insert-step (assq 'welcome lispm-desktop-guide-steps) t nil)
+        (goto-char (point-min))
+        (dolist (part '("LispM is a desktop" "the next step" "brings it back"))
+          (search-forward part)
+          (should (equal (lispm-ui-color :text)
+                         (plist-get (get-text-property (1- (point)) 'face) :foreground))))))))
+
 (ert-deftest lispm-desktop-test-guide-is-an-application ()
   "The guide is an application built in: the Applications folder holds it
 after the App Store, the λ menu's Applications lists it, and the

@@ -82,12 +82,52 @@ See `lispm-desktop-automation-text-positions' for the matching rules."
             (and (length= hits 1) (car hits))))
    seconds))
 
+(defun lispm-desktop-visual-require-visible (text &optional window)
+  "Require every non-space glyph of literal TEXT to fit in WINDOW.
+Return the first position.  Fail on missing or ambiguous text, clipped
+rows or hidden internal glyphs, even if both ends are still on screen."
+  (setq window (or window (selected-window)))
+  (redisplay t)
+  (with-current-buffer (window-buffer window)
+    (save-excursion
+      (save-match-data
+        (let ((case-fold-search nil)
+              (width (window-body-width window t))
+              (height (window-body-height window t))
+              first)
+          (goto-char (point-min))
+          (unless (and (string-match-p "[^[:space:]\n\r]" text)
+                       (search-forward text nil t))
+            (signal 'lispm-desktop-visual-error (list "Missing text" text)))
+          (let ((start (- (point) (length text))))
+            (goto-char (1+ start))
+            (when (search-forward text nil t)
+              (signal 'lispm-desktop-visual-error (list "Ambiguous text" text)))
+            (dotimes (i (length text))
+              (unless (memq (aref text i) '(?\s ?\t ?\r ?\n))
+                (let ((hit (lispm-desktop-automation--glyph (+ start i) window)))
+                  (unless hit
+                    (signal 'lispm-desktop-visual-error (list "Hidden glyph" text i)))
+                  (pcase-let ((`(,x . ,y) (posn-x-y hit))
+                              (`(,w . ,h) (posn-object-width-height hit)))
+                    (unless (and (<= 0 x (+ x w) width) (<= 0 y (+ y h) height))
+                      (signal 'lispm-desktop-visual-error
+                              (list "Clipped glyph" text i (list x y w h) width height))))
+                  (unless first (setq first hit))))))
+          first)))))
+
 (defun lispm-desktop-visual-glyph-region (position)
   "Return the logical content-frame rectangle of the glyph at POSITION.
 Use the visible position of an image button to check just that control."
-  (pcase-let ((`(,x . ,y) (posn-x-y position))
-              (`(,left ,top . ,_) (window-inside-pixel-edges (posn-window position)))
-              (`(,width . ,height) (posn-object-width-height position)))
+  ;; Emacs 30's inside edges account for the header line but omit the tab
+  ;; line.  A glyph's Y starts below both, including in child frames.
+  (pcase-let* ((window (posn-window position))
+               (`(,x . ,y) (posn-x-y position))
+               (left (car (window-inside-pixel-edges window)))
+               (top (+ (cadr (window-pixel-edges window))
+                       (window-tab-line-height window)
+                       (window-header-line-height window)))
+               (`(,width . ,height) (posn-object-width-height position)))
     (list (+ left x) (+ top y) width height)))
 
 (defun lispm-desktop-visual--pixels (capture region)
