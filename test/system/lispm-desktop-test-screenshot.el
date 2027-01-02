@@ -14,6 +14,8 @@
 (require 'cl-lib)
 (require 'lispm-desktop-automation)
 
+(defvar image-cache-eviction-delay)
+
 (defconst lispm-desktop-test--png
   (base64-decode-string
    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGMQUDjwH4QZYAwAPtQHvVsMOr0AAAAASUVORK5CYII=")
@@ -168,6 +170,24 @@
   (let ((lispm-desktop-app-window--frames nil))
     (should-error (lispm-desktop-automation-screenshot :window "editor")
                   :type 'lispm-desktop-automation-target-error)))
+
+(ert-deftest lispm-desktop-test-screenshot-preserves-glyphs-during-x-export ()
+  "Protect the export redisplay and restore eviction even on an error."
+  (let ((image-cache-eviction-delay 17)
+        (fail nil)
+        delays)
+    (cl-letf (((symbol-function 'x-export-frames)
+               (lambda (_frames _type)
+                 (push image-cache-eviction-delay delays)
+                 (when fail (error "Export failed"))
+                 lispm-desktop-test--png)))
+      (should (equal (cdr (lispm-desktop-automation--snapshot '(content) nil nil))
+                     lispm-desktop-test--png))
+      (should (eql image-cache-eviction-delay 17))
+      (setq fail t)
+      (should-error (lispm-desktop-automation--snapshot '(content) nil nil))
+      (should (eql image-cache-eviction-delay 17))
+      (should (equal delays '(nil nil))))))
 
 (ert-deftest lispm-desktop-test-screenshot-other-backends ()
   "Reject a terminal and use the PNG exporter on a graphical X frame."
